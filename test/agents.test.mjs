@@ -130,3 +130,154 @@ test('approve-mcp: a hub that answers after 2 s is waited for', async (t) => {
   const d = decisionOf(await b.call(2, 'tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'x' } } }));
   assert.deepEqual(d, { behavior: 'allow', updatedInput: { command: 'x' } });
 });
+
+// ---- the Claude agent run (Task 3), tested against the live fixtures ----------------------------
+import fs from 'node:fs';
+import os from 'node:os';
+import { PassThrough, Writable } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { runAgentTask, agentArgs, parseAgentLine, MAX_TURNS, TOOL_RESULT_CAP } from '../src/agents/claude-agent.mjs';
+
+const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'claude-agent');
+const fixtureLines = (name) => fs.readFileSync(path.join(FIX, `${name}.jsonl`), 'utf8').split(/\r?\n/).filter(Boolean);
+const parseAll = (lines) => { const state = {}; return lines.flatMap((l) => { let j; try { j = JSON.parse(l); } catch { return []; } return parseAgentLine(j, state); }); };
+
+/** A fake child: on stdin end it replays `lines` on stdout, writes `stderr`, then closes with `code` (unless held). */
+function fakeSpawn({ lines = [], code = 0, stderr = '', hold = false } = {}) {
+  const calls = [];
+  const spawnFn = (command, args, opts) => {
+    const child = new EventEmitter();
+    child.pid = 4242;
+    child.exitCode = null;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    let input = '';
+    child.stdin = new Writable({ write(c, _e, cb) { input += c; cb(); }, final(cb) { cb(); finish(); } });
+    const close = (c) => { if (child.exitCode !== null) return; child.exitCode = c; child.stdout.end(); child.stderr.end(); setImmediate(() => child.emit('close', c)); };
+    child.kill = (sig) => { calls.push({ kill: sig }); close(null); return true; };
+    const finish = () => {
+      if (hold) return;
+      for (const l of lines) child.stdout.write(`${l}\n`);
+      if (stderr) child.stderr.write(stderr);
+      close(code);
+    };
+    const call = { command, args, opts, child, get input() { return input; } };
+    if (command === 'taskkill') { calls.push(call); setImmediate(() => { for (const c of calls) if (c.child && c.command !== 'taskkill') c.child.kill('TREE'); child.emit('close', 0); }); child.stdin.end(); return child; }
+    calls.push(call);
+    return child;
+  };
+  return { spawnFn, calls };
+}
+const launch = { command: 'claude', prefix: [], env: {} };
+const approve = { url: 'http://127.0.0.1:9/agent/approve', token: 'agent-token' };
+async function collect(run) { const out = []; for await (const e of run.events) out.push(e); return out; }
+
+test('agent run: args are headless stream-json with the hub approval tool, the step cap and the session', () => {
+  const a = agentArgs({ sessionId: 'S', resume: false, model: null, mcpConfigFile: 'F' });
+  const after = (flag) => a[a.indexOf(flag) + 1];
+  assert.equal(a[0], '-p');
+  assert.equal(after('--output-format'), 'stream-json');
+  assert.ok(a.includes('--verbose'));
+  assert.equal(after('--session-id'), 'S');
+  assert.ok(!a.includes('--resume'));
+  assert.equal(after('--mcp-config'), 'F');
+  assert.equal(after('--permission-prompt-tool'), 'mcp__hub__approve');
+  assert.equal(after('--permission-mode'), 'default');
+  assert.equal(after('--max-turns'), String(MAX_TURNS));
+  assert.equal(MAX_TURNS, 40);
+  for (const banned of ['--tools', '--strict-mcp-config', '--setting-sources', '--input-format', '--model']) assert.ok(!a.includes(banned), banned);
+  const r = agentArgs({ sessionId: 'S', resume: true, model: 'opus', mcpConfigFile: 'F' });
+  assert.equal(r[r.indexOf('--resume') + 1], 'S');
+  assert.ok(!r.includes('--session-id'));
+  assert.equal(r[r.indexOf('--model') + 1], 'opus');
+});
+
+test('agent run: the fixtures parse into init, hook, text, tool:call, tool:result and turn:end, in stream order', () => {
+  const ev = parseAll(fixtureLines('allow'));
+  const types = ev.map((e) => e.type);
+  assert.ok(types.includes('hook'));
+  const order = ['init', 'tool:call', 'tool:result', 'text', 'turn:end'].map((t) => types.indexOf(t));
+  assert.ok(order.every((i) => i >= 0), `all present: ${types.join(',')}`);
+  assert.deepEqual([...order].sort((x, y) => x - y), order, 'in stream order');
+  const init = ev.find((e) => e.type === 'init');
+  assert.equal(init.sessionId, 'SESSION');
+  assert.equal(init.billed, false, "apiKeySource 'none' is a plan, not billed");
+  assert.ok(init.mcpServers.some((s) => s.name === 'hub' && s.status === 'connected'));
+  const call = ev.find((e) => e.type === 'tool:call');
+  assert.equal(call.name, 'Write');
+  assert.equal(call.input.content, 'hub-ok');
+  const res = ev.find((e) => e.type === 'tool:result');
+  assert.equal(res.toolUseId, call.toolUseId);
+  assert.equal(res.isError, false);
+  const end = ev.at(-1);
+  assert.equal(end.type, 'turn:end');
+  assert.equal(end.billed, false);
+  assert.ok(end.costUsd > 0 && end.numTurns >= 1);
+  assert.ok(parseAll(fixtureLines('deny')).some((e) => e.type === 'tool:result' && e.isError), 'a denied call is an error result');
+});
+
+test('agent run: block-array and oversized tool results become capped text; junk lines are skipped', () => {
+  const state = {};
+  const big = 'x'.repeat(9000);
+  const [r] = parseAgentLine({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', is_error: true, content: [{ type: 'text', text: big }, { type: 'image' }] }] } }, state);
+  assert.equal(r.isError, true);
+  assert.ok(r.text.length <= TOOL_RESULT_CAP + 20);
+  assert.ok(r.text.endsWith('…[truncated]'));
+  assert.deepEqual(parseAgentLine({ type: 'something_new', x: 1 }, state), []);
+  assert.deepEqual(parseAgentLine({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '' }] } }, state), []);
+});
+
+test('agent run: the child gets a scrubbed env with MCP_TOOL_TIMEOUT, runs in cwd, and the MCP config file carries only the approve URL and agent token', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agent run é '));
+  const { spawnFn, calls } = fakeSpawn({ lines: fixtureLines('allow') });
+  process.env.XAI_API_KEY = 'xai-should-not-leak';
+  t.after(() => { delete process.env.XAI_API_KEY; });
+  let config = null;
+  const run = runAgentTask({ cwd, sessionId: 'S', resume: false, prompt: 'make it', approve, spawnFn, launch });
+  const c = calls[0];
+  const file = c.args[c.args.indexOf('--mcp-config') + 1];
+  config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  await collect(run);
+  assert.equal(c.opts.cwd, cwd);
+  assert.equal(c.opts.env.MCP_TOOL_TIMEOUT, '86400000');
+  assert.ok(!Object.keys(c.opts.env).some((k) => k.startsWith('XAI_')));
+  assert.equal(c.input, 'make it', 'the prompt goes over stdin');
+  assert.ok(!c.args.includes('make it'), 'never argv');
+  assert.deepEqual(Object.keys(config.mcpServers), ['hub']);
+  assert.deepEqual(config.mcpServers.hub.env, { HUB_APPROVE_URL: approve.url, HUB_APPROVE_TOKEN: approve.token });
+  assert.equal(config.mcpServers.hub.command, process.execPath);
+  assert.equal(fs.existsSync(file), false, 'the config file is removed after the run');
+});
+
+test('agent run: stop() kills the whole tree (taskkill /T /F on Windows, SIGTERM elsewhere)', async () => {
+  for (const platform of ['win32', 'linux']) {
+    const { spawnFn, calls } = fakeSpawn({ hold: true });
+    const run = runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: true, prompt: 'p', approve, spawnFn, launch, platform });
+    const done = collect(run);
+    await run.stop();
+    const events = await done;
+    if (platform === 'win32') {
+      const tk = calls.find((c) => c.command === 'taskkill');
+      assert.deepEqual(tk.args, ['/pid', '4242', '/T', '/F']);
+    } else {
+      assert.ok(calls.some((c) => c.kill === 'SIGTERM'));
+    }
+    assert.equal(events.at(-1).type, 'exit');
+  }
+});
+
+test('agent run: a non-zero exit with no turn:end ends with an exit event carrying the code and stderr', async () => {
+  const { spawnFn } = fakeSpawn({ code: 2, stderr: 'boom' });
+  const ev = await collect(runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: false, prompt: 'p', approve, spawnFn, launch }));
+  assert.deepEqual(ev.at(-1), { type: 'exit', code: 2, stderr: 'boom' });
+});
+
+test('agent run: a --resume that fails before init emits resume:failed', async () => {
+  const extra = JSON.parse(fs.readFileSync(path.join(FIX, 'resume-failed.extra.json'), 'utf8'));
+  const { spawnFn } = fakeSpawn({ lines: fixtureLines('resume-failed'), code: extra.code, stderr: extra.stderr });
+  const ev = await collect(runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: true, prompt: 'p', approve, spawnFn, launch }));
+  const types = ev.map((e) => e.type);
+  assert.ok(types.includes('resume:failed'), types.join(','));
+  assert.ok(!types.includes('turn:end'), 'the error result is not reported as a finished turn');
+  assert.equal(ev.at(-1).type, 'exit');
+});

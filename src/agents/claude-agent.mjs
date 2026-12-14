@@ -1,0 +1,125 @@
+// One Claude agent task = one `claude -p` process in the project folder, using the user's own
+// Claude Code setup (settings, plugins, MCP servers, hooks, CLAUDE.md all load). Permission prompts
+// go to the hub through the approval bridge (approve-mcp.mjs). The first task of a thread starts
+// the session with --session-id; later tasks continue it with --resume. Shapes are pinned by the
+// live fixtures in test/fixtures/claude-agent (see live/agent.live.mjs).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { resolveClaude } from '../providers/claude-bin.mjs';
+import { childEnv } from '../providers/claude-code.mjs';
+
+export const MAX_TURNS = 40;
+export const TOOL_RESULT_CAP = 4000;
+const MCP_TOOL_TIMEOUT_MS = '86400000'; // an approval may wait as long as the user is away (a day)
+const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'approve-mcp.mjs');
+
+/** The CLI arguments for one task. The prompt is not here: it goes over stdin. */
+export function agentArgs({ sessionId, resume, model = null, mcpConfigFile }) {
+  return [
+    '-p', '--output-format', 'stream-json', '--verbose',
+    ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
+    '--mcp-config', mcpConfigFile,
+    '--permission-prompt-tool', 'mcp__hub__approve',
+    '--permission-mode', 'default',
+    '--max-turns', String(MAX_TURNS),
+    ...(model ? ['--model', model] : []),
+  ];
+}
+
+const cap = (s) => (s.length > TOOL_RESULT_CAP ? `${s.slice(0, TOOL_RESULT_CAP)}…[truncated]` : s);
+const resultText = (content) => (typeof content === 'string' ? content
+  : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '');
+
+/**
+ * One stream-json object in, zero or more hub events out. `state` carries what earlier lines told
+ * us (billing, whether the run got as far as init). Unknown shapes are skipped, never thrown on.
+ */
+export function parseAgentLine(j, state) {
+  if (j?.type === 'system' && j.subtype === 'init') {
+    state.sawInit = true;
+    state.billed = j.apiKeySource !== undefined ? j.apiKeySource !== 'none' : null;
+    return [{ type: 'init', sessionId: j.session_id, model: j.model, tools: j.tools ?? [], mcpServers: j.mcp_servers ?? [], billed: state.billed ?? true }];
+  }
+  if (j?.type === 'system' && j.subtype === 'hook_response') {
+    return [{ type: 'hook', name: j.hook_name, event: j.hook_event, outcome: j.outcome ?? (j.exit_code === 0 ? 'success' : 'error') }];
+  }
+  if (j?.type === 'assistant' && Array.isArray(j.message?.content)) {
+    return j.message.content.flatMap((b) => {
+      if (b?.type === 'text' && b.text) return [{ type: 'text', text: b.text }];
+      if (b?.type === 'tool_use') return [{ type: 'tool:call', toolUseId: b.id, name: b.name, input: b.input ?? {} }];
+      return [];
+    });
+  }
+  if (j?.type === 'user' && Array.isArray(j.message?.content)) {
+    return j.message.content.filter((b) => b?.type === 'tool_result')
+      .map((b) => ({ type: 'tool:result', toolUseId: b.tool_use_id, isError: Boolean(b.is_error), text: cap(resultText(b.content)) }));
+  }
+  if (j?.type === 'result') {
+    if (!state.sawInit) return []; // the run never started (e.g. a session that can't be resumed): not a finished turn
+    return [{ type: 'turn:end', costUsd: j.total_cost_usd ?? 0, billed: state.billed ?? true, numTurns: j.num_turns ?? 0, isError: Boolean(j.is_error), result: j.result ?? '' }];
+  }
+  return [];
+}
+
+/**
+ * Run one task. `events` yields parsed events and always ends with
+ * `{ type: 'exit', code, stderr }`; `stop()` kills the whole process tree and resolves once it is gone.
+ */
+export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, spawnFn = spawn, launch = resolveClaude(), platform = process.platform }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-agent-'));
+  const mcpConfigFile = path.join(dir, 'mcp.json');
+  const hub = { command: process.execPath, args: [BRIDGE], env: { HUB_APPROVE_URL: approve.url, HUB_APPROVE_TOKEN: approve.token } };
+  fs.writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: { hub } }), { mode: 0o600 });
+
+  const child = spawnFn(launch.command, [...launch.prefix, ...agentArgs({ sessionId, resume, model, mcpConfigFile })], {
+    cwd,
+    env: { ...childEnv(), ...launch.env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const closed = new Promise((resolve) => {
+    child.on('close', (code) => resolve(code));
+    child.on('error', (e) => { stderr += e.message; resolve(-1); });
+  });
+  child.stdin.on('error', () => {}); // the child may die before reading its prompt
+  child.stdin.end(prompt);
+
+  async function* events() {
+    const state = {};
+    try {
+      for await (const line of readline.createInterface({ input: child.stdout })) {
+        let j;
+        try { j = JSON.parse(line); } catch { continue; }
+        yield* parseAgentLine(j, state);
+      }
+      const code = await closed;
+      const err = stderr.trim();
+      if (resume && !state.sawInit && /No conversation found/i.test(err)) yield { type: 'resume:failed', stderr: err };
+      yield { type: 'exit', code, stderr: err };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  let stopping = null;
+  function stop() {
+    if (stopping) return stopping;
+    if (child.exitCode !== null && child.exitCode !== undefined) return (stopping = closed.then(() => {}));
+    if (platform === 'win32') {
+      // child.kill() would leave Claude's own children (the bridge, tool processes) running.
+      const tk = spawnFn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      tk.on?.('error', () => child.kill());
+    } else {
+      child.kill('SIGTERM');
+    }
+    return (stopping = closed.then(() => {}));
+  }
+
+  return { events: events(), stop };
+}
