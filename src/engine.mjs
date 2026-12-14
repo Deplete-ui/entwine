@@ -9,8 +9,9 @@ import { ClaudeCodeProvider } from './providers/claude-code.mjs';
 import { XaiProvider } from './providers/xai.mjs';
 import { MockProvider } from './providers/mock.mjs';
 import { Keychain, resolveKey } from './keychain.mjs';
-import { exportToVault, resolveVault, titleOf } from './obsidian.mjs';
+import { exportToVault, resolveVault } from './obsidian.mjs';
 import { otherOf } from './router.mjs';
+import { Workspace } from './workspace.mjs';
 
 /** Events a view needs, forwarded from the orchestrator. */
 export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
@@ -38,6 +39,8 @@ export class Engine extends EventEmitter {
     if (this.config.grokModel) this.providers.grok.model = this.config.grokModel;
     this.budget = new Budget({ maxUsd: this.config.maxUsd ?? Number(process.env.DUET_MAX_USD || Infinity) });
     this.task = null; // the running command, if any
+    this.workspace = new Workspace({ home });
+    this.project = 'chats';
     this.open(null);
   }
 
@@ -45,18 +48,24 @@ export class Engine extends EventEmitter {
 
   // --- sessions -------------------------------------------------------------------------------
 
-  /** Open a saved session by file name, or start a new one (name = null). */
+  /** Open a saved Chats session by file name, or start a new one (name = null). Kept for the CLI and old UI. */
   open(name) {
+    if (name && !SESSION_FILE.test(name)) throw new HttpError(400, 'bad session name');
+    return this.openThread('chats', name ? name.replace(/\.jsonl$/, '') : null);
+  }
+
+  /** Open a thread of a project, or start a new one (threadId = null). The file is created on first write. */
+  openThread(projectId, threadId) {
     if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
     let transcript;
-    if (name) {
-      if (!SESSION_FILE.test(name)) throw new HttpError(400, 'bad session name');
-      const file = path.join(this.sessionsDir, name);
-      if (!fs.existsSync(file)) throw new HttpError(404, 'no such session');
+    if (threadId) {
+      const file = this.workspace.threadFile(projectId, threadId);
+      if (!fs.existsSync(file)) throw new HttpError(404, 'no such thread');
       transcript = Transcript.open(file);
     } else {
-      transcript = new Transcript({ file: Transcript.defaultFile(this.sessionsDir) });
+      transcript = new Transcript({ file: this.workspace.newThreadFile(projectId, { claim: false }).file });
     }
+    this.project = projectId;
     this.orch?.removeAllListeners();
     this.transcript?.removeAllListeners('append');
     this.transcript = transcript;
@@ -69,28 +78,32 @@ export class Engine extends EventEmitter {
 
   /** Saved sessions, newest first, titled by their first question. */
   sessions(limit = 100) {
-    if (!fs.existsSync(this.sessionsDir)) return [];
-    return fs.readdirSync(this.sessionsDir)
-      .filter((f) => SESSION_FILE.test(f))
-      .sort().reverse().slice(0, limit)
-      .map((f) => {
-        const file = path.join(this.sessionsDir, f);
-        let first = null; let turns = 0;
-        for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-          if (!line) continue;
-          try {
-            const e = JSON.parse(line);
-            if (e.author === 'user' && !first) first = e.text;
-            if (AGENTS.includes(e.author)) turns++;
-          } catch { /* skip a torn line */ }
-        }
-        return { name: f, title: first ? titleOf(first, 70) : 'Empty conversation', turns, mtime: fs.statSync(file).mtimeMs };
-      })
-      .filter((s) => s.turns > 0 || s.name === path.basename(this.transcript.file ?? ''));
+    const current = path.basename(this.transcript.file ?? '');
+    return this.workspace.listThreads('chats').slice(0, limit)
+      .map(({ id, title, turns, mtime }) => ({ name: `${id}.jsonl`, title, turns, mtime }))
+      .filter((s) => s.turns > 0 || s.name === current);
+  }
+
+  // --- projects -------------------------------------------------------------------------------
+
+  projects() { return this.workspace.listProjects(); }
+
+  createProject(body = {}) {
+    const p = this.workspace.createProject(body);
+    this.#send('projects', this.projects());
+    return p;
+  }
+
+  /** Threads of a project with at least one model turn, plus the open one. */
+  threads(projectId) {
+    const current = this.project === projectId ? path.basename(this.transcript.file ?? '', '.jsonl') : null;
+    return this.workspace.listThreads(projectId).filter((t) => t.turns > 0 || t.id === current);
   }
 
   state() {
     return {
+      project: this.project,
+      thread: this.transcript.file && fs.existsSync(this.transcript.file) ? path.basename(this.transcript.file, '.jsonl') : null,
       session: this.transcript.file ? path.basename(this.transcript.file) : null,
       events: this.transcript.events,
       busy: this.busy,

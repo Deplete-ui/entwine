@@ -63,14 +63,15 @@ export class Workspace {
     return path.join(this.#threadsDir(projectId), `${threadId}.jsonl`);
   }
 
-  newThreadFile(projectId) {
+  /** A fresh thread file name. claim=false only picks the name (the engine creates the file on first write). */
+  newThreadFile(projectId, { claim = true } = {}) {
     const dir = this.#threadsDir(projectId);
     fs.mkdirSync(dir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     let threadId = stamp;
     for (let n = 2; fs.existsSync(path.join(dir, `${threadId}.jsonl`)); n++) threadId = `${stamp}-${n}`;
     const file = path.join(dir, `${threadId}.jsonl`);
-    fs.writeFileSync(file, '', { flag: 'wx' }); // claim the name now, so a second call in the same second can't reuse it
+    if (claim) fs.writeFileSync(file, '', { flag: 'wx' }); // claim the name now, so a second call in the same second can't reuse it
     return { threadId, file };
   }
 

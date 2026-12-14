@@ -232,3 +232,50 @@ test('resolveClaude: DUET_CLAUDE_BIN wins; nothing found falls back to "claude" 
   assert.equal(none.command, 'claude');
   assert.equal(none.missing, true);
 });
+
+// ---- hub step 1: projects and threads ---------------------------------------------------------
+
+const projectDir = () => { const d = path.join(tmp(), 'proj é'); fs.mkdirSync(d); return d; };
+
+test('engine: a project thread writes under projects/<id>/threads and reports its project', async () => {
+  const home = tmp();
+  const e = engine({ home });
+  e.createProject({ name: 'My App', folder: projectDir() });
+  e.openThread('my-app', null);
+  const done = idle(e);
+  e.ask('hello project');
+  await done;
+  assert.equal(path.dirname(e.transcript.file), path.join(home, 'projects', 'my-app', 'threads'));
+  assert.equal(e.state().project, 'my-app');
+  assert.equal(e.state().thread, path.basename(e.transcript.file, '.jsonl'));
+  assert.equal(e.threads('my-app')[0].title, 'hello project');
+});
+
+test('engine: open(null) still starts a Chats thread in sessions/, and launching creates no empty file', async () => {
+  const home = tmp();
+  const e = engine({ home });
+  assert.equal(e.state().project, 'chats');
+  assert.equal(fs.existsSync(path.join(home, 'sessions')) ? fs.readdirSync(path.join(home, 'sessions')).length : 0, 0);
+  const done = idle(e);
+  e.ask('legacy style');
+  await done;
+  assert.equal(path.dirname(e.transcript.file), path.join(home, 'sessions'));
+});
+
+test('engine: switching threads while a turn runs is refused with 409', async () => {
+  const e = engine();
+  e.createProject({ name: 'p', folder: projectDir() });
+  const done = idle(e);
+  e.ask('busy now');
+  assert.throws(() => e.openThread('p', null), (err) => err.status === 409);
+  await done;
+});
+
+test('engine: a thread with a torn last line still opens', () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'sessions', '2026-01-01T00-00-00.jsonl'), JSON.stringify({ author: 'user', text: 'q' }) + '\n{"author":"cla');
+  const e = engine({ home });
+  e.openThread('chats', '2026-01-01T00-00-00');
+  assert.equal(e.transcript.events.length, 1);
+});
