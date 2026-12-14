@@ -24,7 +24,7 @@ are under Settings (the key goes to your OS keychain, never a file).
 ```bash
 cd duet/desktop
 npm install        # once: fetches Electron 45.6.1
-npm start
+npm start          # also fetches the Electron binary if npm skipped its install script (npm 11 can)
 node ../bin/duet.mjs serve      # or: the same screen in your browser (prints a private link)
 ```
 

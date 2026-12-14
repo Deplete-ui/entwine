@@ -6,6 +6,7 @@
   "description": "duet as a desktop app: Claude and Grok as teammates in one window.",
   "main": "main.cjs",
   "scripts": {
+    "prestart": "node -e \"require('fs').existsSync('node_modules/electron/path.txt') || require('child_process').execFileSync(process.execPath, ['node_modules/electron/install.js'], { stdio: 'inherit' })\"",
     "start": "electron ."
   },
   "devDependencies": {
