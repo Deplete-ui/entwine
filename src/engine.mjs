@@ -12,6 +12,8 @@ import { Keychain, resolveKey } from './keychain.mjs';
 import { exportToVault, resolveVault } from './obsidian.mjs';
 import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
+import { AgentManager } from './agents/manager.mjs';
+import { runAgentTask } from './agents/claude-agent.mjs';
 
 /** Events a view needs, forwarded from the orchestrator. */
 export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
@@ -25,7 +27,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Settings that aren't secrets live in ~/.duet/config.json; keys only in the OS keychain.
  */
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = path.join(os.homedir(), '.duet'), keychain = new Keychain(), mock = Boolean(process.env.DUET_MOCK) } = {}) {
+  constructor({ providers = null, home = path.join(os.homedir(), '.duet'), keychain = new Keychain(), mock = Boolean(process.env.DUET_MOCK), runTask = runAgentTask } = {}) {
     super();
     this.home = home;
     this.sessionsDir = path.join(home, 'sessions');
@@ -41,10 +43,17 @@ export class Engine extends EventEmitter {
     this.task = null; // the running command, if any
     this.workspace = new Workspace({ home });
     this.project = 'chats';
+    // Agents work in project folders; the server tells them where to ask for approvals once it listens.
+    this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, runTask, approveUrl: null });
+    // The open thread's events reach the view as 'append' (see openThread); other threads report status only.
+    this.agents.on('status', (d) => this.#send('agent-status', d));
+    this.agents.on('approval', (d) => this.#send('approval', d));
     this.open(null);
   }
 
   get busy() { return this.task !== null; }
+
+  #onAppend = (ev) => this.#send('append', ev);
 
   // --- sessions -------------------------------------------------------------------------------
 
@@ -57,21 +66,26 @@ export class Engine extends EventEmitter {
   /** Open a thread of a project, or start a new one (threadId = null). The file is created on first write. */
   openThread(projectId, threadId) {
     if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
-    let transcript;
+    let transcript; let kind = 'chat';
     if (threadId) {
       const file = this.workspace.threadFile(projectId, threadId);
       if (!fs.existsSync(file)) throw new HttpError(404, 'no such thread');
       transcript = Transcript.open(file);
+      if (transcript.events[0]?.author === 'thread' && transcript.events[0].meta?.kind === 'work') {
+        transcript = this.agents.transcript(projectId, threadId); // the manager is the only writer of a work thread
+        kind = 'work';
+      }
     } else {
       transcript = new Transcript({ file: this.workspace.newThreadFile(projectId, { claim: false }).file });
     }
     this.project = projectId;
+    this.kind = kind;
     this.orch?.removeAllListeners();
-    this.transcript?.removeAllListeners('append');
+    this.transcript?.off('append', this.#onAppend); // only ours: the agent manager listens to work threads too
     this.transcript = transcript;
     this.orch = new Orchestrator({ providers: this.providers, transcript, budget: this.budget, out: null });
     for (const type of ORCH_EVENTS) this.orch.on(type, (data) => this.#send(type, data));
-    transcript.on('append', (ev) => this.#send('append', ev));
+    transcript.on('append', this.#onAppend);
     this.#send('session', this.state());
     return this.state();
   }
@@ -94,16 +108,57 @@ export class Engine extends EventEmitter {
     return p;
   }
 
-  /** Threads of a project with at least one model turn, plus the open one. */
+  /** Threads of a project: chats with at least one model turn, every work thread, and the open one. */
   threads(projectId) {
     const current = this.project === projectId ? path.basename(this.transcript.file ?? '', '.jsonl') : null;
-    return this.workspace.listThreads(projectId).filter((t) => t.turns > 0 || t.id === current);
+    return this.workspace.listThreads(projectId)
+      .filter((t) => t.turns > 0 || t.kind === 'work' || t.id === current)
+      .map((t) => (t.kind === 'work' ? { ...t, status: this.agents.status(projectId, t.id) } : t));
   }
 
+  // --- work threads (an agent working in the project folder) ----------------------------------
+
+  /** Start a work thread in a project and open it. */
+  newWorkThread(projectId) {
+    if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
+    const { threadId } = this.workspace.newWorkThread(String(projectId ?? ''));
+    return this.openThread(projectId, threadId);
+  }
+
+  /** Give the open work thread's agent a task. */
+  work(text, { overCapOnce = false } = {}) {
+    if (this.kind !== 'work') throw new HttpError(409, 'this is a chat thread: start a work thread to give an agent a task');
+    return this.agents.send(this.project, this.state().thread, text, { overCapOnce: Boolean(overCapOnce) });
+  }
+
+  /** Stop the open work thread's agent (a no-op when it isn't running). */
+  async stopAgent() {
+    if (this.kind !== 'work') return { stopped: false };
+    return { stopped: await this.agents.stop(this.project, this.state().thread) };
+  }
+
+  answerApproval(id, decision) {
+    if (decision !== 'allow' && decision !== 'deny') throw new HttpError(400, 'decision must be allow or deny');
+    if (!this.agents.approvals.answer(String(id ?? ''), decision)) throw new HttpError(404, 'that approval is no longer waiting (answered, or its run ended)');
+    return { answered: true };
+  }
+
+  setApproveUrl(url) { this.agents.setApproveUrl(url); }
+
+  /** Stop every agent run (the app is closing). */
+  shutdown() { return this.agents.stopAll(); }
+
   state() {
+    const thread = this.transcript.file && fs.existsSync(this.transcript.file) ? path.basename(this.transcript.file, '.jsonl') : null;
+    const pending = this.agents.approvals.pending();
     return {
       project: this.project,
-      thread: this.transcript.file && fs.existsSync(this.transcript.file) ? path.basename(this.transcript.file, '.jsonl') : null,
+      thread,
+      kind: this.kind,
+      agent: this.kind === 'work' && thread
+        ? { status: this.agents.status(this.project, thread), pending: pending.filter((p) => p.agentKey === `${this.project}/${thread}`) }
+        : null,
+      pendingApprovals: pending.length,
       session: this.transcript.file ? path.basename(this.transcript.file) : null,
       events: this.transcript.events,
       busy: this.busy,
@@ -188,6 +243,7 @@ export class Engine extends EventEmitter {
   // --- internals ------------------------------------------------------------------------------
 
   #run(kind, fn) {
+    if (this.kind === 'work') throw new HttpError(409, 'this is a work thread: give the agent a task instead');
     if (this.busy) throw new HttpError(409, 'a turn is already running');
     this.task = kind;
     this.#send('busy', { busy: true, kind });

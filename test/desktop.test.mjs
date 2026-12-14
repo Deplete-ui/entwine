@@ -324,3 +324,111 @@ test('ui: Enter in the New project dialog creates the project (Create is the for
   const firstSubmit = dlg.match(/<button(?![^>]*type="button")[^>]*>/)?.[0] ?? '';
   assert.match(firstSubmit, /id="createProject"/);
 });
+
+// ---- work threads: the agent lane behind the server (hub step 2) ------------------------------
+
+/** A runTask that starts, reports init, and holds until stopped. `runs` keeps each run's options. */
+function holdingRuns() {
+  const runs = [];
+  const runTask = (opts) => {
+    let stopped; const gone = new Promise((r) => { stopped = r; });
+    const run = { opts, stopCalls: 0 };
+    runs.push(run);
+    async function* events() {
+      yield { type: 'init', sessionId: opts.sessionId, model: 'm', tools: [], mcpServers: [], billed: false };
+      await gone;
+      yield { type: 'exit', code: null, stderr: '' };
+    }
+    return { events: events(), stop: async () => { run.stopCalls++; stopped(); } };
+  };
+  return { runs, runTask };
+}
+const waitFor = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  for (;;) { const v = fn(); if (v) return v; if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 10)); }
+};
+
+async function workServer(t) {
+  const fake = holdingRuns();
+  const e = engine({ runTask: fake.runTask });
+  const s = await startServer({ engine: e });
+  t.after(() => s.close());
+  const json = { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' };
+  const post = (p, body, headers = json) => req(s.port, { method: 'POST', path: p, headers, body });
+  e.createProject({ name: 'Site', folder: projectDir() });
+  return { e, s, json, post, fake };
+}
+
+test('server: /agent/approve refuses no token, the UI token, a wrong token, and any request with an Origin; a running agent\'s token waits for the user\'s answer', async (t) => {
+  const { e, s, post, fake } = await workServer(t);
+  const opened = await post('/api/thread/new-work', { project: 'site' });
+  assert.equal(opened.status, 200);
+  assert.equal(JSON.parse(opened.body).kind, 'work');
+  assert.equal((await post('/api/work', { text: 'make a file' })).status, 200);
+  const token = (await waitFor(() => fake.runs[0])).opts.approve.token;
+  assert.equal(fake.runs[0].opts.approve.url, `${s.origin}/agent/approve`);
+  const ask = { tool_name: 'Write', input: { file_path: 'a.txt', content: 'hi' }, tool_use_id: 't1' };
+  const approve = (headers) => post('/agent/approve', ask, { 'content-type': 'application/json', ...headers });
+  assert.equal((await approve({})).status, 401);
+  assert.equal((await approve({ authorization: `Bearer ${s.token}` })).status, 401, 'the UI token is not an agent token');
+  assert.equal((await approve({ authorization: `Bearer ${'x'.repeat(token.length)}` })).status, 401);
+  assert.equal((await approve({ authorization: `Bearer ${token}`, origin: `http://127.0.0.1:${s.port}` })).status, 403);
+  const held = approve({ authorization: `Bearer ${token}` });
+  const pending = await waitFor(() => e.state().agent?.pending?.[0]);
+  assert.equal(pending.tool, 'Write');
+  assert.equal(e.state().agent.status, 'waiting');
+  assert.equal((await post('/api/approval', { id: 'nope', decision: 'allow' })).status, 404);
+  assert.equal((await post('/api/approval', { id: pending.id, decision: 'maybe' })).status, 400);
+  assert.equal((await post('/api/approval', { id: pending.id, decision: 'allow' })).status, 200);
+  const answered = await held;
+  assert.equal(answered.status, 200);
+  assert.deepEqual(JSON.parse(answered.body), { behavior: 'allow', updatedInput: ask.input });
+});
+
+test('server: work routes need the UI token; /api/work on a chat thread is 409; a work thread on a folder-missing project is 409', async (t) => {
+  const { e, s, post } = await workServer(t);
+  const bare = { 'content-type': 'application/json' };
+  for (const p of ['/api/thread/new-work', '/api/work', '/api/agent/stop', '/api/approval']) assert.equal((await post(p, {}, bare)).status, 401, p);
+  assert.equal(e.state().kind, 'chat');
+  assert.equal((await post('/api/work', { text: 'x' })).status, 409);
+  const gone = projectDir();
+  e.createProject({ name: 'Gone', folder: gone });
+  fs.rmSync(gone, { recursive: true });
+  assert.equal((await post('/api/thread/new-work', { project: 'gone' })).status, 409);
+  assert.equal((await post('/api/thread/new-work', { project: 'chats' })).status, 400);
+  assert.equal((await post('/api/agent/stop', {})).status, 200, 'stopping nothing is fine');
+  assert.ok(s.port);
+});
+
+test('server: close() waits for agents to stop and denies pending approvals', async (t) => {
+  const { s, post, fake } = await workServer(t);
+  await post('/api/thread/new-work', { project: 'site' });
+  await post('/api/work', { text: 'go' });
+  const token = (await waitFor(() => fake.runs[0])).opts.approve.token;
+  const held = post('/agent/approve', { tool_name: 'Bash', input: { command: 'ls' } }, { 'content-type': 'application/json', authorization: `Bearer ${token}` });
+  await new Promise((r) => setTimeout(r, 50));
+  await s.close();
+  assert.equal(fake.runs[0].stopCalls, 1);
+  const r = await held;
+  assert.deepEqual(JSON.parse(r.body), { behavior: 'deny', message: 'the app closed' });
+});
+
+test('engine: a work thread reopens as a work thread, lists with its task as the title, and chat commands are refused in it', async () => {
+  const fake = holdingRuns();
+  const e = engine({ runTask: fake.runTask });
+  e.createProject({ name: 'Site', folder: projectDir() });
+  const st = e.newWorkThread('site');
+  assert.equal(st.kind, 'work');
+  await e.work('fix the build');
+  assert.throws(() => e.ask('hi'), (err) => err.status === 409);
+  await e.stopAgent();
+  assert.equal(e.state().agent.status, 'stopped');
+  e.openThread('site', null);
+  assert.equal(e.state().kind, 'chat');
+  const listed = e.threads('site').find((x) => x.id === st.thread);
+  assert.deepEqual({ kind: listed.kind, title: listed.title }, { kind: 'work', title: 'fix the build' });
+  e.openThread('site', st.thread);
+  assert.equal(e.state().kind, 'work');
+  assert.equal(e.transcript, e.agents.transcript('site', st.thread), 'one writer per work thread');
+  await e.shutdown();
+});

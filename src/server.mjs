@@ -36,6 +36,23 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
   };
   engine.on('event', onEvent);
 
+  /** POST /agent/approve from a run's bridge (approve-mcp.mjs): a process on this machine, never a page. */
+  async function agentApprove(req, res, send) {
+    if (req.method !== 'POST') return send(404, 'not found');
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const agentKey = engine.agents?.authorize(bearer) ?? null;
+    if (!agentKey) return send(401, 'not a running agent');
+    if (req.headers.origin !== undefined) return send(403, 'agent requests never come from a page');
+    if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return send(415, 'send JSON');
+    const body = await readJson(req);
+    req.setTimeout(0); // the user may take a while to answer
+    res.setTimeout(0);
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) ac.abort(); }); // the bridge went away: deny, so the card doesn't linger
+    const decision = await engine.agents.approve(agentKey, body, { signal: ac.signal });
+    if (!res.destroyed) send(200, decision);
+  }
+
   const server = http.createServer(async (req, res) => {
     const send = (status, body, headers = {}) => {
       const json = typeof body !== 'string';
@@ -53,6 +70,8 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         if (k.length !== tokenBuf.length || !crypto.timingSafeEqual(k, tokenBuf)) return send(401, 'bad or missing token');
         return send(302, '', { location: '/', 'set-cookie': `duet_token=${token}; HttpOnly; SameSite=Strict; Path=/` });
       }
+      // An agent run's approval bridge. Its own per-run token, never the UI's; a held request until the user answers.
+      if (url.pathname === '/agent/approve') return await agentApprove(req, res, send);
       if (!authed(req)) return send(401, 'duet: open this through the duet app (or the link `duet serve` printed).');
 
       if (req.method === 'GET' && STATIC[url.pathname]) {
@@ -88,13 +107,17 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/open': () => engine.open(body.name ?? null),
         '/api/projects': () => engine.createProject({ name: body.name, folder: body.folder }),
         '/api/thread/open': () => engine.openThread(String(body.project ?? ''), body.thread ?? null),
+        '/api/thread/new-work': () => engine.newWorkThread(String(body.project ?? '')),
+        '/api/work': () => engine.work(body.text, { overCapOnce: body.overCapOnce === true }),
+        '/api/agent/stop': () => engine.stopAgent(),
+        '/api/approval': () => engine.answerApproval(body.id, body.decision),
         '/api/settings': () => engine.setSettings(body),
         '/api/key': () => engine.setKey(body.value),
         '/api/export': () => engine.exportObsidian(),
       };
       const route = routes[url.pathname];
       if (!route) return send(404, 'not found');
-      return send(200, route());
+      return send(200, await route());
     } catch (e) {
       return send(e.status ?? 500, { error: e.message });
     }
@@ -105,18 +128,22 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
     server.listen(port, host, () => {
       const { port: p } = server.address();
       const origin = `http://${host.includes(':') ? `[${host}]` : host}:${p}`;
+      engine.setApproveUrl?.(`${origin}/agent/approve`);
       resolve({
         server,
         port: p,
         token,
         origin,
         url: `${origin}/app?k=${token}`,
-        close: () => new Promise((r) => {
+        close: async () => {
+          await engine.shutdown?.(); // stops agent runs, so their held approvals are answered before the server goes
           engine.off('event', onEvent);
           for (const c of clients) c.end();
-          server.close(() => r());
-          server.closeAllConnections?.();
-        }),
+          await new Promise((r) => {
+            server.close(() => r());
+            server.closeAllConnections?.();
+          });
+        },
       });
     });
   });

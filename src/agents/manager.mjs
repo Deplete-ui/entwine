@@ -33,6 +33,9 @@ export class AgentManager extends EventEmitter {
     Object.assign(this, { workspace, budget, approvals, runTask, approveUrl });
   }
 
+  /** Where runs' bridges send approval requests (the hub server's /agent/approve). */
+  setApproveUrl(url) { this.approveUrl = url; }
+
   /** The work thread's transcript. 404 for a missing thread, 400 for a chat thread. */
   transcript(projectId, threadId) {
     const key = keyOf(projectId, threadId);
