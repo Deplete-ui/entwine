@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENTS } from './transcript.mjs';
@@ -62,7 +63,7 @@ export class Workspace {
       .map((f) => f.slice(0, -6))
       .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
       .slice(0, limit)
-      .map((id) => ({ id, kind: 'chat', ...summarizeThread(path.join(dir, `${id}.jsonl`)) }));
+      .map((id) => ({ id, ...summarizeThread(path.join(dir, `${id}.jsonl`)) }));
   }
 
   threadFile(projectId, threadId) {
@@ -80,6 +81,26 @@ export class Workspace {
     const file = path.join(dir, `${threadId}.jsonl`);
     if (claim) fs.writeFileSync(file, '', { flag: 'wx' }); // claim the name now, so a second call in the same second can't reuse it
     return { threadId, file };
+  }
+
+  /** A project by id (404 if unknown). */
+  project(id) {
+    return this.#project(id);
+  }
+
+  /**
+   * A new work thread: an agent working in the project's folder. Its first line is a header naming
+   * the agent and the session id every task in the thread resumes, so the thread survives restarts.
+   */
+  newWorkThread(projectId, { agent = 'claude' } = {}) {
+    if (projectId === CHATS.id) throw new WorkspaceError(400, 'work threads need a project folder: pick or add a project');
+    const p = this.#project(projectId);
+    if (!isDir(p.folder)) throw new WorkspaceError(409, `the folder ${p.folder} is missing: reconnect it before starting work`);
+    const sessionId = crypto.randomUUID();
+    const { threadId, file } = this.newThreadFile(projectId);
+    const header = { id: crypto.randomUUID(), ts: new Date().toISOString(), author: 'thread', text: '', meta: { kind: 'work', agent, sessionId } };
+    fs.appendFileSync(file, JSON.stringify(header) + '\n');
+    return { threadId, file, sessionId, agent };
   }
 
   #threadsDir(projectId) {
@@ -121,16 +142,18 @@ export class Workspace {
 const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
 
 export function summarizeThread(file) {
-  let first = null; let turns = 0;
+  let first = null; let turns = 0; let kind = 'chat';
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue;
     try {
       const e = JSON.parse(line);
+      if (e.author === 'thread' && e.meta?.kind === 'work') kind = 'work';
       if (e.author === 'user' && !first) first = e.text;
-      if (AGENTS.includes(e.author)) turns++;
+      // a work thread's tool calls and results are rows, not turns: only the agent's messages count
+      if (AGENTS.includes(e.author) && (kind === 'chat' || e.meta?.type === 'agent:text')) turns++;
     } catch { /* a torn line from a crash mid-write */ }
   }
-  return { title: first ? titleOf(first, 70) : 'Empty conversation', turns, mtime: fs.statSync(file).mtimeMs };
+  return { kind, title: first ? titleOf(first, 70) : 'Empty conversation', turns, mtime: fs.statSync(file).mtimeMs };
 }
 
 function slug(name) {

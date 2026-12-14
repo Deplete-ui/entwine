@@ -109,3 +109,28 @@ test('workspace: legacy chat sessions with free-form names still list and open; 
   for (const bad of ['..', '../x', 'a/b', 'a\\b', '.hidden']) assert.equal(status(() => ws.threadFile('chats', bad)), 400, bad);
   assert.equal(status(() => ws.threadFile('chats', 'Upper')), null);
 });
+
+test('workspace: a work thread starts with a header and a fresh UUID session id, and lists as kind work; a missing folder or Chats refuses one', () => {
+  const home = tmp();
+  const ws = new Workspace({ home });
+  const p = ws.createProject({ name: 'App', folder: folder() });
+  const a = ws.newWorkThread(p.id);
+  const b = ws.newWorkThread(p.id);
+  assert.match(a.sessionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(a.sessionId, b.sessionId);
+  assert.notEqual(a.threadId, b.threadId);
+  const header = JSON.parse(fs.readFileSync(a.file, 'utf8').split('\n')[0]);
+  assert.equal(header.author, 'thread');
+  assert.deepEqual(header.meta, { kind: 'work', agent: 'claude', sessionId: a.sessionId });
+  fs.appendFileSync(a.file, line({ author: 'user', text: 'fix the tests', meta: { type: 'task' } }) + line({ author: 'claude', text: 'on it', meta: { type: 'agent:text' } }) + line({ author: 'claude', text: '', meta: { type: 'tool:call' } }));
+  const listed = ws.listThreads(p.id).find((t) => t.id === a.threadId);
+  assert.equal(listed.kind, 'work');
+  assert.equal(listed.title, 'fix the tests');
+  assert.equal(listed.turns, 1, 'work threads count agent messages, not tool rows');
+  assert.equal(status(() => ws.newWorkThread('chats')), 400);
+  const gone = folder();
+  const q = ws.createProject({ name: 'Gone', folder: gone });
+  fs.rmSync(gone, { recursive: true });
+  assert.equal(status(() => ws.newWorkThread(q.id)), 409);
+  assert.equal(ws.project(p.id).folder, p.folder);
+});

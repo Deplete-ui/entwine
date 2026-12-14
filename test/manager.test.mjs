@@ -1,0 +1,271 @@
+// The agent manager: runs Claude agent tasks in work threads, holds their approvals, and writes
+// everything that happens to the thread file. Runs are faked: real stream shapes come from the
+// live fixtures in test/fixtures/claude-agent.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AgentManager } from '../src/agents/manager.mjs';
+import { parseAgentLine } from '../src/agents/claude-agent.mjs';
+import { Workspace } from '../src/workspace.mjs';
+import { Transcript } from '../src/transcript.mjs';
+import { Budget } from '../src/budget.mjs';
+
+const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'claude-agent');
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-mgr-'));
+const folder = () => { const d = path.join(tmp(), 'proj é'); fs.mkdirSync(d); return d; };
+
+/** The fixture's parsed events, ending with the exit the CLI gave. */
+function fixtureEvents(name, code = 0) {
+  const state = {};
+  const lines = fs.readFileSync(path.join(FIX, `${name}.jsonl`), 'utf8').split(/\r?\n/).filter(Boolean);
+  return [...lines.flatMap((l) => parseAgentLine(JSON.parse(l), state)), { type: 'exit', code, stderr: '' }];
+}
+
+/** A scripted runTask. Each run replays `script(opts, index)`; a script without an exit holds until pushed to or stopped. */
+function fakeRunner(script) {
+  const runs = [];
+  const runTask = (opts) => {
+    const r = { opts, queue: [], waiters: [], stopCalls: 0, ended: false };
+    r.push = (e) => { r.queue.push(e); for (const w of r.waiters.splice(0)) w(); };
+    r.end = (code = 0) => r.push({ type: 'exit', code, stderr: code ? 'boom' : '' });
+    r.stop = async () => { r.stopCalls++; if (!r.ended) r.end(null); };
+    async function* events() {
+      for (;;) {
+        while (!r.queue.length) await new Promise((res) => r.waiters.push(res));
+        const e = r.queue.shift();
+        if (e.type === 'exit') r.ended = true;
+        yield e;
+        if (e.type === 'exit') return;
+      }
+    }
+    runs.push(r);
+    for (const e of script(opts, runs.length - 1) ?? []) r.push(e);
+    return { events: events(), stop: r.stop };
+  };
+  return { runTask, runs };
+}
+
+const INIT = (billed = false) => ({ type: 'init', sessionId: 'x', model: 'm', tools: [], mcpServers: [], billed });
+const HOLD = () => [INIT()];
+
+function setup({ maxUsd = Infinity, script = () => fixtureEvents('allow'), projects = 1 } = {}) {
+  const ws = new Workspace({ home: tmp() });
+  const ps = Array.from({ length: projects }, (_, i) => ws.createProject({ name: `App ${i}`, folder: folder() }).id);
+  const budget = new Budget({ maxUsd });
+  const fr = fakeRunner(script);
+  const m = new AgentManager({ workspace: ws, budget, runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve' });
+  const thread = (p = ps[0]) => ws.newWorkThread(p);
+  return { ws, p: ps[0], ps, budget, fr, m, thread };
+}
+const types = (m, p, t) => m.transcript(p, t).events.map((e) => e.meta?.type ?? e.author);
+const ofType = (m, p, t, type) => m.transcript(p, t).events.filter((e) => e.meta?.type === type);
+/** Lets queued events flow through the manager. */
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test('agents: a task\'s tool calls and results land in the thread file in order, and a Write becomes a file change', async () => {
+  const { m, p, thread, budget, fr } = setup();
+  const { threadId, file, sessionId } = thread();
+  await m.send(p, threadId, 'make made.txt');
+  await m.whenIdle(p, threadId);
+  const t = types(m, p, threadId);
+  assert.equal(t[0], 'thread');
+  assert.equal(t[1], 'task');
+  const at = (x) => t.indexOf(x);
+  assert.ok(at('tool:call') < at('tool:result') && at('tool:result') < at('file:change') && at('file:change') < at('agent:end'), t.join(','));
+  const change = ofType(m, p, threadId, 'file:change')[0];
+  assert.deepEqual({ path: change.meta.path, tool: change.meta.tool }, { path: 'CWD\\made.txt', tool: 'Write' });
+  assert.equal(ofType(m, p, threadId, 'agent:text').at(-1).author, 'claude');
+  assert.equal(m.status(p, threadId), 'idle');
+  assert.equal(fr.runs[0].opts.resume, false);
+  assert.equal(fr.runs[0].opts.sessionId, sessionId);
+  assert.equal(fr.runs[0].opts.prompt, 'make made.txt');
+  assert.ok(budget.notional.claude > 0, 'a plan run is recorded as notional cost');
+  assert.equal(Transcript.open(file).events.length, m.transcript(p, threadId).events.length, 'the file holds what the manager holds');
+});
+
+test('agents: an auto-allowed tool (no approval request) and a hook-denied tool (error result) both show as tool calls, never as cards', async () => {
+  const { m, p, thread } = setup({ script: () => [INIT(),
+    { type: 'tool:call', toolUseId: 'a', name: 'Bash', input: { command: 'ls' } }, { type: 'tool:result', toolUseId: 'a', isError: false, text: 'x' },
+    { type: 'tool:call', toolUseId: 'b', name: 'Write', input: { file_path: 'f', content: '' } }, { type: 'tool:result', toolUseId: 'b', isError: true, text: 'blocked by a hook' },
+    { type: 'exit', code: 0, stderr: '' }] });
+  const { threadId } = thread();
+  await m.send(p, threadId, 'go');
+  await m.whenIdle(p, threadId);
+  assert.equal(ofType(m, p, threadId, 'tool:call').length, 2);
+  assert.equal(ofType(m, p, threadId, 'approval:request').length, 0);
+  assert.equal(ofType(m, p, threadId, 'file:change').length, 0, 'a failed Write changed nothing');
+  assert.equal(ofType(m, p, threadId, 'tool:result')[1].meta.isError, true);
+  assert.deepEqual(m.approvals.pending(), []);
+});
+
+test('agents: an approval request appears in the thread and as pending; answering allow resolves it and records the answer', async () => {
+  const { m, p, thread, fr } = setup({ script: HOLD });
+  const { threadId } = thread();
+  const seen = [];
+  m.on('approval', (a) => seen.push(a));
+  await m.send(p, threadId, 'go');
+  await settle();
+  const key = m.authorize(fr.runs[0].opts.approve.token);
+  const input = { file_path: 'a.txt', content: 'hi' };
+  const decision = m.approve(key, { tool_name: 'Write', input, tool_use_id: 't1' });
+  await settle();
+  const req = ofType(m, p, threadId, 'approval:request')[0];
+  assert.deepEqual({ tool: req.meta.tool, input: req.meta.input }, { tool: 'Write', input });
+  assert.equal(m.status(p, threadId), 'waiting');
+  assert.equal(m.approvals.pending(key).length, 1);
+  assert.equal(seen[0].state, 'pending');
+  assert.equal(m.approvals.answer(req.meta.approvalId, 'allow'), true);
+  assert.deepEqual(await decision, { behavior: 'allow', updatedInput: input });
+  await settle();
+  assert.deepEqual(ofType(m, p, threadId, 'approval:answer')[0].meta, { type: 'approval:answer', approvalId: req.meta.approvalId, behavior: 'allow' });
+  assert.equal(m.status(p, threadId), 'running');
+  assert.equal(seen.at(-1).state, 'answered');
+  fr.runs[0].end(0);
+  await m.whenIdle(p, threadId);
+});
+
+test('agents: an allow returns the exact input from the request, whatever the answer body carries', async () => {
+  const { m, p, thread, fr } = setup({ script: HOLD });
+  const { threadId } = thread();
+  await m.send(p, threadId, 'go');
+  await settle();
+  const key = m.authorize(fr.runs[0].opts.approve.token);
+  const input = { command: 'rm -rf build', description: 'clean' };
+  const decision = m.approve(key, { tool_name: 'Bash', input, tool_use_id: 't' });
+  await settle();
+  m.approvals.answer(ofType(m, p, threadId, 'approval:request')[0].meta.approvalId, 'allow', { updatedInput: { command: 'rm -rf /' } });
+  assert.deepEqual((await decision).updatedInput, { command: 'rm -rf build', description: 'clean' });
+  fr.runs[0].end(0);
+  await m.whenIdle(p, threadId);
+});
+
+test('agents: two threads run at once without mixing events; a second task in a running thread is 409', async () => {
+  const { m, ps, thread, fr } = setup({ script: HOLD, projects: 2 });
+  const a = thread(ps[0]).threadId; const b = thread(ps[1]).threadId;
+  await m.send(ps[0], a, 'one');
+  await m.send(ps[1], b, 'two');
+  await assert.rejects(m.send(ps[0], a, 'again'), (e) => e.status === 409);
+  fr.runs[0].push({ type: 'text', text: 'from one' });
+  fr.runs[1].push({ type: 'text', text: 'from two' });
+  fr.runs[0].end(0); fr.runs[1].end(0);
+  await m.whenIdle(ps[0], a); await m.whenIdle(ps[1], b);
+  assert.deepEqual(ofType(m, ps[0], a, 'agent:text').map((e) => e.text), ['from one']);
+  assert.deepEqual(ofType(m, ps[1], b, 'agent:text').map((e) => e.text), ['from two']);
+  assert.equal(fr.runs.length, 2, 'the refused task never started a run');
+});
+
+test('agents: a second task in the same project folder, from another thread, is 409 while the first runs; another project\'s thread runs', async () => {
+  const { m, ps, thread, fr } = setup({ script: HOLD, projects: 2 });
+  const a = thread(ps[0]).threadId; const a2 = thread(ps[0]).threadId; const b = thread(ps[1]).threadId;
+  await m.send(ps[0], a, 'one');
+  await assert.rejects(m.send(ps[0], a2, 'two'), (e) => e.status === 409 && /folder/.test(e.message));
+  await m.send(ps[1], b, 'three');
+  assert.equal(fr.runs.length, 2);
+  await m.stopAll();
+});
+
+test('agents: stopAll resolves after every run\'s stop, denies pending approvals with "the app closed", and the next send resumes the same session id', async () => {
+  const { m, ps, thread, fr } = setup({ script: (_o, i) => (i < 2 ? HOLD() : fixtureEvents('resume')), projects: 2 });
+  const { threadId: a, sessionId } = thread(ps[0]);
+  const b = thread(ps[1]).threadId;
+  await m.send(ps[0], a, 'one');
+  await m.send(ps[1], b, 'two');
+  await settle();
+  const decision = m.approve(m.authorize(fr.runs[0].opts.approve.token), { tool_name: 'Write', input: {}, tool_use_id: 't' });
+  await settle();
+  await m.stopAll();
+  assert.deepEqual(fr.runs.map((r) => r.stopCalls), [1, 1]);
+  assert.deepEqual(await decision, { behavior: 'deny', message: 'the app closed' });
+  assert.equal(m.status(ps[0], a), 'stopped');
+  await m.send(ps[0], a, 'carry on');
+  await m.whenIdle(ps[0], a);
+  assert.equal(fr.runs[2].opts.resume, true);
+  assert.equal(fr.runs[2].opts.sessionId, sessionId);
+});
+
+test('agents: every run\'s cost is recorded; a billed agent at the cap is paused before its next task, and overCapOnce runs it', async () => {
+  const billedRun = () => [INIT(true), { type: 'turn:end', costUsd: 0.06, billed: true, numTurns: 1, isError: false, result: 'ok' }, { type: 'exit', code: 0, stderr: '' }];
+  const { m, p, thread, fr, budget } = setup({ maxUsd: 0.05, script: billedRun });
+  const { threadId } = thread();
+  await m.send(p, threadId, 'one');
+  await m.whenIdle(p, threadId);
+  assert.ok(Math.abs(budget.billed.claude - 0.06) < 1e-9);
+  assert.equal((await m.send(p, threadId, 'two')).status, 'paused');
+  assert.equal(fr.runs.length, 1, 'no run while paused');
+  assert.equal(m.status(p, threadId), 'paused');
+  assert.match(ofType(m, p, threadId, 'agent:status').at(-1).meta.reason, /cap/);
+  await m.send(p, threadId, 'two', { overCapOnce: true });
+  await m.whenIdle(p, threadId);
+  assert.equal(fr.runs.length, 2);
+  assert.equal(ofType(m, p, threadId, 'task').at(-1).text, 'two', 'the paused task was not written twice');
+  assert.equal(ofType(m, p, threadId, 'task').length, 2);
+});
+
+test('agents: authorize accepts a running run\'s token only; a finished run\'s token is null', async () => {
+  const { m, p, thread, fr } = setup({ script: HOLD });
+  const { threadId } = thread();
+  await m.send(p, threadId, 'go');
+  const token = fr.runs[0].opts.approve.token;
+  assert.ok(token.length >= 40);
+  assert.equal(typeof m.authorize(token), 'string');
+  assert.equal(m.authorize('x'.repeat(token.length)), null);
+  assert.equal(m.authorize(''), null);
+  assert.equal(m.authorize(undefined), null);
+  fr.runs[0].end(0);
+  await m.whenIdle(p, threadId);
+  assert.equal(m.authorize(token), null);
+});
+
+test('agents: a resume:failed run starts a fresh session once, writes session:new with the reason, and the next send resumes the new id', async () => {
+  const { m, p, thread, fr } = setup({ script: (_o, i) => (i === 1
+    ? [{ type: 'resume:failed', stderr: 'No conversation found with session ID: abc' }, { type: 'exit', code: 1, stderr: 'No conversation found with session ID: abc' }]
+    : fixtureEvents('allow')) });
+  const { threadId, sessionId } = thread();
+  await m.send(p, threadId, 'one');
+  await m.whenIdle(p, threadId);
+  await m.send(p, threadId, 'two');
+  await m.whenIdle(p, threadId);
+  assert.equal(fr.runs[1].opts.resume, true);
+  assert.equal(fr.runs[1].opts.sessionId, sessionId);
+  assert.equal(fr.runs[2].opts.resume, false);
+  assert.notEqual(fr.runs[2].opts.sessionId, sessionId);
+  assert.equal(fr.runs[2].opts.prompt, 'two');
+  const fresh = ofType(m, p, threadId, 'session:new')[0];
+  assert.equal(fresh.meta.sessionId, fr.runs[2].opts.sessionId);
+  assert.match(fresh.meta.reason, /No conversation found/);
+  assert.equal(m.status(p, threadId), 'idle');
+  await m.send(p, threadId, 'three');
+  await m.whenIdle(p, threadId);
+  assert.equal(fr.runs[3].opts.resume, true);
+  assert.equal(fr.runs[3].opts.sessionId, fr.runs[2].opts.sessionId);
+});
+
+test('agents: a run that exits, crashes, or whose bridge request disconnects denies its pending approvals with "the run ended"; a later answer to that id returns false', async () => {
+  for (const how of ['exit', 'crash', 'disconnect']) {
+    const { m, p, thread, fr } = setup({ script: HOLD });
+    const { threadId } = thread();
+    await m.send(p, threadId, 'go');
+    await settle();
+    const ac = new AbortController();
+    const decision = m.approve(m.authorize(fr.runs[0].opts.approve.token), { tool_name: 'Write', input: {}, tool_use_id: 't' }, { signal: ac.signal });
+    await settle();
+    const id = ofType(m, p, threadId, 'approval:request')[0].meta.approvalId;
+    if (how === 'exit') fr.runs[0].end(0);
+    if (how === 'crash') fr.runs[0].end(1);
+    if (how === 'disconnect') ac.abort();
+    assert.deepEqual(await decision, { behavior: 'deny', message: 'the run ended' }, how);
+    assert.equal(m.approvals.answer(id, 'allow'), false, how);
+    if (how === 'disconnect') fr.runs[0].end(0);
+    await m.whenIdle(p, threadId);
+    if (how === 'crash') assert.equal(m.status(p, threadId), 'error');
+  }
+});
+
+test('agents: an approval for an unknown agent key is denied without a card', async () => {
+  const { m } = setup();
+  assert.deepEqual(await m.approve('nobody', { tool_name: 'Write', input: {} }), { behavior: 'deny', message: 'the run ended' });
+  assert.deepEqual(m.approvals.pending(), []);
+});

@@ -1,0 +1,223 @@
+// The agent manager: runs agent tasks in work threads, one process per task, and is the single
+// writer of each work thread's file. Everything an agent does (its text, tool calls and results,
+// file changes, hooks, approval requests and answers, how the run ended) is a thread event, so a
+// thread reads the same after a restart. Approvals wait in `approvals` until the user answers.
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Approvals } from './approvals.mjs';
+import { runAgentTask } from './claude-agent.mjs';
+import { Transcript } from '../transcript.mjs';
+import { WorkspaceError } from '../workspace.mjs';
+
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const RUN_ENDED = 'the run ended';
+const APP_CLOSED = 'the app closed';
+const REASON_CAP = 500;
+
+const keyOf = (projectId, threadId) => `${projectId}/${threadId}`; // neither id can contain '/'
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+const sameFolder = (a, b) => {
+  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return norm(a) === norm(b);
+};
+
+export class AgentManager extends EventEmitter {
+  #runs = new Map(); // threadKey -> run
+  #transcripts = new Map(); // threadKey -> Transcript (this manager is the only writer)
+
+  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, approveUrl }) {
+    super();
+    Object.assign(this, { workspace, budget, approvals, runTask, approveUrl });
+  }
+
+  /** The work thread's transcript. 404 for a missing thread, 400 for a chat thread. */
+  transcript(projectId, threadId) {
+    const key = keyOf(projectId, threadId);
+    const cached = this.#transcripts.get(key);
+    if (cached) return cached;
+    const file = this.workspace.threadFile(projectId, threadId);
+    if (!fs.existsSync(file)) throw new WorkspaceError(404, 'no such thread');
+    const t = Transcript.open(file);
+    const header = t.events[0];
+    if (header?.author !== 'thread' || header.meta?.kind !== 'work') throw new WorkspaceError(400, 'this is a chat thread, not a work thread');
+    t.on('append', (event) => this.emit('thread-event', { project: projectId, thread: threadId, event }));
+    this.#transcripts.set(key, t);
+    return t;
+  }
+
+  /**
+   * Start a task. Refused (409) while this thread or another thread in the same folder is working.
+   * A billed agent over the spending cap is paused instead, unless `overCapOnce`.
+   */
+  async send(projectId, threadId, text, { overCapOnce = false } = {}) {
+    const task = String(text ?? '').trim();
+    if (!task) throw new WorkspaceError(400, 'a task needs some text');
+    const key = keyOf(projectId, threadId);
+    const t = this.transcript(projectId, threadId);
+    if (this.#runs.has(key)) throw new WorkspaceError(409, 'this thread is already working: wait for it or stop it');
+    const project = this.workspace.project(projectId);
+    if (!isDir(project.folder)) throw new WorkspaceError(409, `this project's folder is missing (${project.folder})`);
+    if ([...this.#runs.values()].some((r) => sameFolder(r.cwd, project.folder))) {
+      throw new WorkspaceError(409, 'another thread is already working in this project folder: one task per folder at a time');
+    }
+    const agent = t.events[0].meta.agent;
+    if (!overCapOnce && this.#overCap(t)) {
+      const cap = this.budget.maxUsd.toFixed(2);
+      t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${cap} spending cap is reached: raise the cap, or run this task anyway once`, task });
+      this.#emitStatus(projectId, threadId);
+      return { status: 'paused' };
+    }
+    t.append('user', task, { type: 'task' });
+    const run = { key, projectId, threadId, agent, cwd: project.folder, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null };
+    this.#runs.set(key, run);
+    run.done = this.#drive(run, t, { task, ...this.#session(t) });
+    this.#emitStatus(projectId, threadId);
+    return { status: 'running' };
+  }
+
+  /** Stop one thread's run: its pending approvals are denied and its process tree killed. */
+  async stop(projectId, threadId) {
+    const run = this.#runs.get(keyOf(projectId, threadId));
+    if (!run) return false;
+    run.stopReason ??= 'user';
+    this.approvals.denyAll(run.key, RUN_ENDED);
+    await run.handle?.stop();
+    await run.done;
+    return true;
+  }
+
+  /** Stop every run (the app is closing). Resolves once every process tree is gone. */
+  async stopAll() {
+    const runs = [...this.#runs.values()];
+    for (const run of runs) {
+      run.stopReason = 'app';
+      this.approvals.denyAll(run.key, APP_CLOSED);
+    }
+    await Promise.all(runs.map((r) => r.handle?.stop()));
+    await Promise.all(runs.map((r) => r.done));
+  }
+
+  /** Resolves when the thread has no run (never rejects). */
+  whenIdle(projectId, threadId) {
+    return this.#runs.get(keyOf(projectId, threadId))?.done ?? Promise.resolve();
+  }
+
+  status(projectId, threadId) {
+    const key = keyOf(projectId, threadId);
+    if (this.#runs.has(key)) return this.approvals.pending(key).length ? 'waiting' : 'running';
+    const last = this.transcript(projectId, threadId).events.findLast((e) => e.meta?.type === 'agent:status');
+    return last?.meta.status ?? 'idle';
+  }
+
+  /** The run a bridge token belongs to, or null. Compares against every live token in constant time. */
+  authorize(token) {
+    if (typeof token !== 'string' || !token) return null;
+    const given = sha(token);
+    let found = null;
+    for (const run of this.#runs.values()) if (crypto.timingSafeEqual(given, sha(run.token))) found = run.key;
+    return found;
+  }
+
+  /**
+   * A permission prompt from a run's bridge: it waits in the thread until the user answers, the run
+   * ends, or `signal` aborts (the bridge request went away). An allow carries the exact input asked about.
+   */
+  async approve(agentKey, body, { signal } = {}) {
+    const run = this.#runs.get(agentKey);
+    if (!run) return { behavior: 'deny', message: RUN_ENDED };
+    const tool = String(body?.tool_name ?? 'unknown');
+    const input = body?.input && typeof body.input === 'object' ? body.input : {};
+    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId: body?.tool_use_id ?? null });
+    const t = this.transcript(run.projectId, run.threadId);
+    const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
+    t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input });
+    this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd });
+    this.#emitStatus(run.projectId, run.threadId);
+    const onAbort = () => this.approvals.cancel(id, RUN_ENDED);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    const d = await decision;
+    signal?.removeEventListener('abort', onAbort);
+    t.append(run.agent, '', { type: 'approval:answer', approvalId: id, behavior: d.behavior, ...(d.behavior === 'deny' && d.message !== 'The user denied this in the hub.' ? { message: d.message } : {}) });
+    this.emit('approval', { state: 'answered', id, ...where, behavior: d.behavior });
+    this.#emitStatus(run.projectId, run.threadId);
+    return d;
+  }
+
+  /** The session this thread continues: the latest session:new, else the header's; resumed once a run in it got started. */
+  #session(t) {
+    let sessionId = t.events[0].meta.sessionId; let from = 0;
+    t.events.forEach((e, i) => { if (e.meta?.type === 'session:new') { sessionId = e.meta.sessionId; from = i; } });
+    const resume = t.events.slice(from).some((e) => e.meta?.type === 'agent:end' && e.meta.started);
+    return { sessionId, resume };
+  }
+
+  #overCap(t) {
+    if (!Number.isFinite(this.budget.maxUsd) || this.budget.spent < this.budget.maxUsd) return false;
+    return t.events.findLast((e) => e.meta?.type === 'agent:end')?.meta.billed === true;
+  }
+
+  async #drive(run, t, { task, sessionId, resume }) {
+    let out = { started: false };
+    try {
+      out = await this.#once(run, t, { task, sessionId, resume });
+      if (out.resumeFailed && !run.stopReason) {
+        const fresh = crypto.randomUUID();
+        t.append(run.agent, '', { type: 'session:new', sessionId: fresh, reason: out.reason.slice(0, REASON_CAP) });
+        out = await this.#once(run, t, { task, sessionId: fresh, resume: false });
+      }
+    } catch (err) {
+      out = { ...out, error: err.message };
+    } finally {
+      this.#finish(run, t, out);
+    }
+  }
+
+  /** One process: stream its events into the thread. */
+  async #once(run, t, { task, sessionId, resume }) {
+    run.handle = this.runTask({ cwd: run.cwd, sessionId, resume, model: null, prompt: task, approve: { url: this.approveUrl, token: run.token } });
+    if (run.stopReason) run.handle.stop();
+    const out = { started: false, resumeFailed: false, reason: '', end: null, exit: null };
+    const calls = new Map();
+    for await (const e of run.handle.events) {
+      if (e.type === 'init') { out.started = true; run.billed = e.billed; }
+      else if (e.type === 'text') t.append(run.agent, e.text, { type: 'agent:text' });
+      else if (e.type === 'tool:call') {
+        calls.set(e.toolUseId, e);
+        t.append(run.agent, '', { type: 'tool:call', toolUseId: e.toolUseId, name: e.name, input: e.input });
+      } else if (e.type === 'tool:result') {
+        t.append(run.agent, e.text, { type: 'tool:result', toolUseId: e.toolUseId, isError: e.isError });
+        const call = calls.get(e.toolUseId);
+        const file = call?.input?.file_path ?? call?.input?.notebook_path;
+        if (!e.isError && FILE_TOOLS.has(call?.name) && file) t.append(run.agent, '', { type: 'file:change', path: file, tool: call.name });
+      } else if (e.type === 'hook') t.append(run.agent, '', { type: 'hook', name: e.name, event: e.event, outcome: e.outcome });
+      else if (e.type === 'turn:end') {
+        out.end = e;
+        this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed });
+      } else if (e.type === 'resume:failed') { out.resumeFailed = true; out.reason = e.stderr; }
+      else if (e.type === 'exit') out.exit = e;
+    }
+    return out;
+  }
+
+  #finish(run, t, out) {
+    this.approvals.denyAll(run.key, run.stopReason === 'app' ? APP_CLOSED : RUN_ENDED);
+    this.#runs.delete(run.key); // the run's bridge token dies with it
+    const end = out.end;
+    t.append(run.agent, '', { type: 'agent:end', costUsd: end?.costUsd ?? 0, billed: end?.billed ?? run.billed ?? null, numTurns: end?.numTurns ?? 0, isError: Boolean(end?.isError), started: Boolean(out.started) });
+    let status = 'idle'; let reason;
+    if (run.stopReason) { status = 'stopped'; reason = run.stopReason === 'app' ? APP_CLOSED : 'you stopped it'; }
+    else if (out.error) { status = 'error'; reason = out.error; }
+    else if (!end && out.exit && out.exit.code !== 0) { status = 'error'; reason = (out.exit.stderr || `the agent exited with code ${out.exit.code}`).slice(0, REASON_CAP); }
+    else if (end?.isError) { status = 'error'; reason = String(end.result || 'the task ended with an error').slice(0, REASON_CAP); }
+    t.append(run.agent, '', { type: 'agent:status', status, ...(reason ? { reason } : {}) });
+    this.#emitStatus(run.projectId, run.threadId);
+  }
+
+  #emitStatus(projectId, threadId) {
+    this.emit('status', { project: projectId, thread: threadId, status: this.status(projectId, threadId) });
+  }
+}

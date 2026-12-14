@@ -28,6 +28,14 @@ export class Approvals extends EventEmitter {
     return true;
   }
 
+  /** Deny one pending request with a reason (its bridge request went away). False if not pending. */
+  cancel(id, message) {
+    const open = this.#open.get(id);
+    if (!open) return false;
+    this.#settle(open, { behavior: 'deny', message });
+    return true;
+  }
+
   pending(agentKey) {
     return [...this.#open.values()].map((o) => o.item).filter((i) => agentKey === undefined || i.agentKey === agentKey);
   }
