@@ -167,3 +167,17 @@ dialog fieldset button{margin-top:8px;background:var(--panel)}
 @keyframes av-pop{50%{transform:scale(1.15)}}
 @keyframes av-zz{0%{transform:translate(0,4px);opacity:0}40%{opacity:1}100%{transform:translate(8px,-12px);opacity:0}}
 @media (prefers-reduced-motion:reduce){.av,.av *{animation:none!important}}
+
+/* ---- hub: projects sidebar, members strip ---- */
+#sessions .proj{display:flex;flex-direction:column;gap:2px;padding-bottom:8px}
+#sessions .proj-h{display:flex;align-items:center;gap:6px;padding:8px 6px 4px;font-size:12px;text-transform:uppercase;letter-spacing:.6px;opacity:.75}
+#sessions .proj.here .proj-h{opacity:1}
+#sessions .pname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+#sessions .add{padding:2px 7px;font-size:11px;border:1px solid #2a313c;border-radius:6px;text-transform:none;letter-spacing:0}
+#sessions .add:disabled{opacity:.4;cursor:not-allowed}
+#sessions .warn{color:var(--d);font-size:10px;text-transform:none;letter-spacing:0}
+#sessions .kind{font-style:normal;border:1px solid #2a313c;border-radius:6px;padding:0 5px;margin-right:6px;font-size:10px}
+#members{display:flex;gap:2px;align-items:center}
+.who .avslot{display:inline-flex;margin-right:4px}
+.who .avslot+b::before{display:none}
+.hint.bad{color:var(--c);min-height:1.2em;margin:0 0 8px}

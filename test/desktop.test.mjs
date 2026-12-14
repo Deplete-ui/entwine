@@ -303,3 +303,15 @@ test('server: project and thread routes, with unsafe ids refused and the token r
   assert.match(av.headers['content-type'], /javascript/);
   assert.match(av.headers['content-security-policy'], /script-src 'self'/);
 });
+
+test('ui: the page loads the avatars and app modules, with no inline style or script (CSP)', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const page = await req(s.port, { headers: { authorization: `Bearer ${s.token}` } });
+  assert.match(page.body, /<script type="module" src="\/app\.js"><\/script>/);
+  assert.match(page.body, /href="\/avatars\.js"/);
+  assert.doesNotMatch(page.body, /\sstyle=/, 'inline style attributes are blocked by the CSP');
+  assert.doesNotMatch(page.body, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline script');
+  const app = await req(s.port, { path: '/app.js', headers: { authorization: `Bearer ${s.token}` } });
+  assert.match(app.body, /import \{ createAvatar \} from '\/avatars\.js'/);
+});

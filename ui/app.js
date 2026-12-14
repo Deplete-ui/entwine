@@ -1,11 +1,13 @@
 // duet desktop UI: a client of the local engine server. Draws the shared transcript, streams
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
+import { createAvatar } from '/avatars.js';
+
 {
   const $ = (id) => document.getElementById(id);
   const AGENTS = ['claude', 'grok'];
   const NAME = { claude: 'Claude', grok: 'Grok' };
-  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, mode: 'ask', to: 'both', ready: false };
+  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false };
 
   // ---- text ----------------------------------------------------------------------------------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -81,6 +83,7 @@
   on('lane:delta', ({ name, text }) => { const l = S.live?.lanes.get(name); if (l) { l.text += text; queueLive(); } });
   on('lane:error', ({ name, message }) => { const l = S.live?.lanes.get(name); if (l) { l.error = message; renderLive(); } });
   on('lane:end', ({ name, footer }) => { const l = S.live?.lanes.get(name); if (l) { l.footer = footer; l.done = true; renderLive(); } });
+  on('projects', () => loadSessions());
   on('note', ({ text }) => { S.notes.push({ text }); renderNotes(); });
   on('failure', ({ message }) => { S.notes.push({ text: message, bad: true }); renderNotes(); toast(message, true); });
   on('busy', ({ busy }) => {
@@ -92,7 +95,7 @@
 
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
-    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session });
+    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null });
     renderAll();
   }
 
@@ -109,7 +112,28 @@
     $('empty').hidden = S.events.length > 0 || Boolean(S.live);
   }
 
+  // ---- member avatars ------------------------------------------------------------------------
+  const memberAv = Object.fromEntries(AGENTS.map((a) => [a, createAvatar(a, { size: 40 })]));
+  for (const a of AGENTS) $('members').appendChild(memberAv[a].el);
+  function renderMembers() {
+    for (const a of AGENTS) {
+      const lane = S.live?.lanes.get(a);
+      memberAv[a].setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
+    }
+  }
+  let msgAv = [];
+  /** Fill the avatar slots that renderLog left in the transcript; the previous ones are destroyed. */
+  function fillAvatarSlots() {
+    for (const a of msgAv) a.destroy();
+    msgAv = [...$('log').querySelectorAll('.avslot')].map((slot) => {
+      const a = createAvatar(slot.dataset.m, { size: 24 });
+      slot.appendChild(a.el);
+      return a;
+    });
+  }
+
   function renderChips() {
+    renderMembers();
     $('chips').innerHTML = AGENTS.map((a) => {
       const l = S.lanes[a] ?? {};
       return `<span class="${a}"><b>${NAME[a]}</b>${esc(l.model || 'default model')}${l.problem ? ` · <span class="bad">${esc(a === 'grok' ? 'no API key: add one in Settings' : l.problem)}</span>` : ''}</span>`;
@@ -144,7 +168,7 @@
     if (m.ms) bits.push(`${(m.ms / 1000).toFixed(1)}s`);
     if (m.costUsd != null) bits.push(`${money(m.costUsd)}${m.billed ? '' : ' on plan'}`);
     const tags = [m.aborted ? '<span class="tag">stopped · hidden from both</span>' : '', m.guard ? `<span class="tag">${esc(m.guard.reason)}</span>` : ''].join('');
-    return `<article class="turn ${esc(e.author)}"><div class="who"><b>${esc(NAME[e.author] ?? e.author)}</b><span>${esc(bits.join(' · '))}</span>${tags}</div><div class="md">${md(e.text)}</div></article>`;
+    return `<article class="turn ${esc(e.author)}"><div class="who">${live ? '' : `<span class="avslot" data-m="${esc(e.author)}"></span>`}<b>${esc(NAME[e.author] ?? e.author)}</b><span>${esc(bits.join(' · '))}</span>${tags}</div><div class="md">${md(e.text)}</div></article>`;
   }
 
   function convHtml(c) {
@@ -174,7 +198,7 @@
       }
     });
     flush();
-    keepBottom(() => { $('log').innerHTML = h; });
+    keepBottom(() => { $('log').innerHTML = h; fillAvatarSlots(); });
   }
 
   let liveQueued = false;
@@ -191,7 +215,7 @@
       return `<article class="turn ${esc(l.name)}${l.done ? '' : ' writing'}"><div class="who"><b>${esc(l.label === l.name ? NAME[l.name] : `${NAME[l.name] ?? l.name} · ${l.label.split('·').slice(1).join('·').trim()}`)}</b><span>${esc(l.done ? l.footer.replace(/^\[|\]$/g, '') : `${secs}s`)}</span></div>${l.error ? `<div class="err">${esc(l.error)}</div>` : ''}<div class="stream">${esc(l.text)}</div></article>`;
     }).join('');
     keepBottom(() => { $('live').innerHTML = `<div class="pair">${cards}</div>`; });
-    renderTitle();
+    renderTitle(); renderMembers();
   }
   setInterval(() => { if (S.live) renderLive(); }, 1000);
 
@@ -234,26 +258,49 @@
     renderChips();
   }
 
-  // ---- sessions sidebar ----------------------------------------------------------------------
+  // ---- projects and threads sidebar ----------------------------------------------------------
+  const ago = (ms) => {
+    const d = (Date.now() - ms) / 1000;
+    if (d < 3600) return `${Math.max(1, Math.round(d / 60))} min ago`;
+    if (d < 86400) return `${Math.round(d / 3600)} h ago`;
+    return new Date(ms).toLocaleDateString();
+  };
   async function loadSessions() {
-    let list = [];
-    try { list = await api('/api/sessions'); } catch { return; }
-    const ago = (ms) => {
-      const d = (Date.now() - ms) / 1000;
-      if (d < 3600) return `${Math.max(1, Math.round(d / 60))} min ago`;
-      if (d < 86400) return `${Math.round(d / 3600)} h ago`;
-      return new Date(ms).toLocaleDateString();
-    };
-    $('sessions').innerHTML = list.map((s) => `<button data-name="${esc(s.name)}" aria-current="${s.name === S.session}">${esc(s.title)}<small>${esc(ago(s.mtime))} · ${s.turns} answer${s.turns === 1 ? '' : 's'}</small></button>`).join('');
+    let projects = [];
+    try { projects = await api('/api/projects'); } catch { return; }
+    const lists = await Promise.all(projects.map((p) => api(`/api/threads?project=${encodeURIComponent(p.id)}`).catch(() => [])));
+    $('sessions').innerHTML = projects.map((p, i) => {
+      const here = p.id === S.project;
+      const threads = lists[i].map((t) => `<button class="thr" data-project="${esc(p.id)}" data-thread="${esc(t.id)}" aria-current="${here && t.id === S.thread}">${esc(t.title)}<small><i class="kind">${esc(t.kind)}</i>${esc(ago(t.mtime))} · ${t.turns} answer${t.turns === 1 ? '' : 's'}</small></button>`).join('');
+      return `<section class="proj${here ? ' here' : ''}"><div class="proj-h"><span class="pname" title="${esc(p.folder ?? 'Conversations without a project')}">${esc(p.name)}</span>`
+        + `${p.folderMissing ? '<span class="warn" title="This project\'s folder is missing">folder missing</span>' : ''}`
+        + `<button class="add" data-new="${esc(p.id)}" title="New chat thread">+ Chat</button>`
+        + `${p.builtin ? '' : '<button class="add" disabled title="Coming in the next update">+ Work</button>'}</div>${threads}</section>`;
+    }).join('');
   }
+  const openThread = (project, thread) => { document.body.classList.remove('nav'); return act('/api/thread/open', { project, thread }); };
   $('sessions').addEventListener('click', (e) => {
     const b = e.target.closest('button');
-    if (!b || b.dataset.name === S.session) return;
-    document.body.classList.remove('nav');
-    act('/api/open', { name: b.dataset.name });
+    if (!b || b.disabled) return;
+    if (b.dataset.new) { openThread(b.dataset.new, null); $('input').focus(); return; }
+    if (b.dataset.thread && !(b.dataset.project === S.project && b.dataset.thread === S.thread)) openThread(b.dataset.project, b.dataset.thread);
   });
-  $('new').addEventListener('click', () => { document.body.classList.remove('nav'); act('/api/open', { name: null }); $('input').focus(); });
+  $('new').addEventListener('click', () => { openThread(S.project, null); $('input').focus(); });
   $('menu').addEventListener('click', () => document.body.classList.toggle('nav'));
+
+  // ---- new project ---------------------------------------------------------------------------
+  $('newProject').addEventListener('click', () => {
+    $('projName').value = ''; $('projFolder').value = ''; $('projErr').textContent = '';
+    $('projectDlg').showModal();
+  });
+  $('createProject').addEventListener('click', async () => {
+    try {
+      const p = await api('/api/projects', { name: $('projName').value.trim(), folder: $('projFolder').value.trim() });
+      $('projectDlg').close();
+      await openThread(p.id, null);
+      toast(`Project "${p.name}" created`);
+    } catch (e) { $('projErr').textContent = e.message; }
+  });
 
   // ---- composer ------------------------------------------------------------------------------
   function seg(id, key) {

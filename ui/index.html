@@ -5,17 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>duet</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="modulepreload" href="/avatars.js">
 </head>
 <body>
 <aside id="side">
   <div class="brand">duet <span>Claude ⇄ Grok</span></div>
-  <button id="new" class="newbtn">New conversation</button>
-  <nav id="sessions" aria-label="Conversations"></nav>
+  <button id="new" class="newbtn">New thread</button>
+  <nav id="sessions" aria-label="Projects and threads"></nav>
+  <button id="newProject" class="ghost">+ New project</button>
   <button id="settingsBtn" class="ghost">Settings</button>
 </aside>
 <section id="main">
   <header id="top">
     <button id="menu" class="ghost menu" aria-label="Show conversations">☰</button>
+    <div id="members" aria-label="Members"></div>
     <div class="titles">
       <h1 id="title">New conversation</h1>
       <div id="chips"></div>
@@ -75,7 +78,16 @@
     <div class="actions"><span class="grow"></span><button value="cancel" class="ghost">Close</button><button type="button" id="saveSettings" class="send">Save</button></div>
   </form>
 </dialog>
+<dialog id="projectDlg">
+  <form method="dialog">
+    <h2>New project</h2>
+    <label>Name <input id="projName" type="text" placeholder="gainscape" spellcheck="false"></label>
+    <label>Folder on this PC <input id="projFolder" type="text" placeholder="C:\Users\you\code\gainscape" spellcheck="false"></label>
+    <p class="hint bad" id="projErr" role="alert"></p>
+    <div class="actions"><span class="grow"></span><button value="cancel" class="ghost">Cancel</button><button type="button" id="createProject" class="send">Create</button></div>
+  </form>
+</dialog>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="/app.js"></script>
+<script type="module" src="/app.js"></script>
 </body>
 </html>
