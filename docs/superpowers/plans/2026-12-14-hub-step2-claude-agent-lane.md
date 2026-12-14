@@ -13,7 +13,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-14-agent-hub-design.md` (§5.1, §5.2, §5.3, §9a; build order §6 step 2). Step 1 plan: `docs/superpowers/plans/2026-12-14-hub-step1-projects-threads.md`.
 
-**Reviewed by:** Grok (grok-4.7) through duet itself on 2026-12-14; its transcript is `~/.duet/sessions/2026-12-14T21-45-45.jsonl`. Claude's review joins that thread once the `claude` CLI is logged in again. Changes made from Grok's review:
+**Reviewed by:** Grok (grok-4.7) through duet itself on 2026-12-14; its transcript is `~/.duet/sessions/2026-12-14T21-45-45.jsonl`. Claude (Opus 5.5) also reviewed it in the build session; that is the plan's author reviewing, so it is less independent. Changes from Claude's review:
+- a failed resume starts a fresh session, with a visible note;
+- one running task per project folder until step 5's write lock;
+- the user's hooks are shown as rows;
+- a run that ends any way denies its pending approvals;
+- approval cards show exactly what is approved. Changes made from Grok's review:
 - one process per task instead of a long-lived stdin, so `--max-turns` means "per task";
 - `node:http` in the bridge, because `fetch` gives up waiting for headers after 300 s;
 - Windows process-tree kill;
@@ -33,6 +38,8 @@
 - Agents run only while the app is open. On quit, running processes are killed (the whole tree) and pending approvals are denied. A thread resumes later with `--resume <session id>`.
 - Step cap: `--max-turns 40`, per task (per process).
 - One spending cap covers everything (today's `Budget`). Every run's `total_cost_usd` is recorded (notional on a Claude plan, billed with an API key). When a billed agent reaches the cap, its thread is **paused**: the running turn finishes, and the next task waits until the user raises the cap or presses "Run anyway once".
+- One running task per project folder, until step 5's write lock. A second task in the same folder, from any thread, gets 409 "another task is running in this folder". Agents in different projects run at the same time.
+- The hub never changes what is approved: an allow returns the exact input Claude asked about.
 - Step 2 is solo: one agent (Claude) per work thread. No mentions, worktrees, write lock, Activity view or "always allow" (steps 3 and 5).
 - Nothing on the bridge's stdout but JSON-RPC; diagnostics go to stderr.
 
@@ -114,6 +121,7 @@
   - `live agent: allow writes the file, and the tool call and its result both appear in the stream`.
   - `live agent: a second process with --resume <same id> remembers the first`: ask `What file did you create? One word.` and expect `made.txt`.
   - `live agent: a run killed mid-approval can still be resumed`.
+  - `live agent: --resume with an unknown session id fails in a recognizable way` (saved as the fixture for `resume:failed`).
   - Each test saves its raw lines to the fixtures folder after sanitising them.
 
 - [ ] **Step 2: Run them.** Run: `npm run test:live`. Expected: PASS. If `--permission-prompt-tool` is not honored at all, stop and bring it to the user. The spec's fallback (`--allowedTools` per thread, plus resend) changes Tasks 3–6, so it is their call, not a quiet ruling.
@@ -135,6 +143,8 @@
     - `{ type: 'tool:call', toolUseId, name, input }`
     - `{ type: 'tool:result', toolUseId, isError, text }`
     - `{ type: 'turn:end', costUsd, billed, numTurns, isError, result }`
+    - `{ type: 'hook', name, event, outcome }` (from `system:hook_*` lines)
+    - `{ type: 'resume:failed', stderr }`
     - `{ type: 'exit', code, stderr }`
   - `export function agentArgs({ sessionId, resume, model, mcpConfigFile }) → string[]`.
   - `export function parseAgentLine(json, state) → event[]`.
@@ -159,6 +169,8 @@
   - `agent run: the child gets a scrubbed env with MCP_TOOL_TIMEOUT, runs in cwd, and the MCP config file carries only the approve URL and agent token`. Use a fake `spawnFn`. Set `XAI_API_KEY` in the parent env, and use a cwd containing spaces and `é`. After the run, the config file is gone.
   - `agent run: stop() kills the tree`. With a fake `spawnFn` on `win32`, assert `taskkill /pid <pid> /T /F` was run. Elsewhere, assert `SIGTERM` to the child.
   - `agent run: a non-zero exit with no turn:end ends with an error event carrying stderr`.
+  - `agent run: system:hook lines become hook events` (fixture from the spike's SessionStart hooks).
+  - `agent run: a --resume that fails before init emits resume:failed`. Recognize it by stderr or the `result` error text in the Task 2 fixture for a missing session.
 
 - [ ] **Step 2: Run them to verify they fail.**
 
@@ -203,6 +215,8 @@
     - `approval:answer` (`{ approvalId, behavior }`)
     - `file:change` (`{ path, tool }`, after a non-error result of `Write`, `Edit`, `MultiEdit` or `NotebookEdit`)
     - `agent:status` (`{ status, reason? }`)
+    - `hook` (`{ name, event, outcome }`)
+    - `session:new` (`{ sessionId, reason }`), written when a resume failed and a fresh session started. The header's session id is superseded by the latest `session:new`.
     - `agent:end` (`{ costUsd, billed, numTurns, isError }`)
 
 - [ ] **Step 1: Write the failing tests** (with a fake `runTask` that replays fixtures):
@@ -214,6 +228,10 @@
   - `agents: stopAll resolves after every run's stop, denies pending approvals with "the app closed", and the next send resumes the same session id`.
   - `agents: every run's cost is recorded; a billed agent at the cap is paused before its next task, and overCapOnce runs it`.
   - `agents: authorize accepts a running run's token only; a finished run's token is null`.
+  - `agents: a second task in the same project folder, from another thread, is 409 while the first runs; another project's thread runs`.
+  - `agents: a resume:failed run starts a fresh session once, writes session:new with the reason, and the next send resumes the new id`.
+  - `agents: a run that exits, crashes, or whose bridge request disconnects denies its pending approvals with "the run ended"; a later answer to that id returns false`.
+  - `agents: an allow returns the exact input from the request, whatever the answer body carries`.
 
 - [ ] **Step 2: Run them to verify they fail.**
 
@@ -278,7 +296,13 @@
     - `agent:text` renders as Claude messages.
     - `tool:call` renders as one-line rows (tool plus a short input summary), expandable to the full input and result.
     - `file:change` renders as a "changed `path`" chip.
-    - `approval:request` renders as a card showing the tool and its input (a command, or a file path plus a content preview), with **Allow** and **Deny**. The card then shows the answer.
+    - `approval:request` renders as a card showing exactly what is approved, with **Allow** and **Deny**. The card then shows the answer, or "run ended".
+      - Bash: the command and the folder it runs in.
+      - Edit and MultiEdit: the path and each old → new text.
+      - Write: the path and a content preview.
+      - Anything else: the input as JSON.
+    - `hook` renders as a dim row ("hook <name>: <outcome>").
+    - `session:new` renders as a notice.
     - `agent:status` `paused` shows "Paused at the spending cap", with **Raise cap** (opens Settings) and **Run anyway once**.
   - **Header avatar state:** running → working; waiting → waiting; idle → idle; paused, stopped and error → asleep.
   - **Stop:** shown while running or waiting.
