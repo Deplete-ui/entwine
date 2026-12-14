@@ -158,7 +158,7 @@ export class Engine extends EventEmitter {
       agent: this.kind === 'work' && thread
         ? { status: this.agents.status(this.project, thread), pending: pending.filter((p) => p.agentKey === `${this.project}/${thread}`) }
         : null,
-      pendingApprovals: pending.length,
+      pendingByThread: pending.reduce((m, p) => ({ ...m, [p.agentKey]: (m[p.agentKey] ?? 0) + 1 }), {}), // badges, keyed project/thread
       session: this.transcript.file ? path.basename(this.transcript.file) : null,
       events: this.transcript.events,
       busy: this.busy,

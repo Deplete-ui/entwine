@@ -7,7 +7,9 @@ import { createAvatar } from '/avatars.js';
   const $ = (id) => document.getElementById(id);
   const AGENTS = ['claude', 'grok'];
   const NAME = { claude: 'Claude', grok: 'Grok' };
-  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false };
+  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, badges: {}, folders: {} };
+  const LIVE = new Set(['running', 'waiting']);
+  const agentLive = () => S.kind === 'work' && LIVE.has(S.agent?.status);
 
   // ---- text ----------------------------------------------------------------------------------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -84,6 +86,20 @@ import { createAvatar } from '/avatars.js';
   on('lane:error', ({ name, message }) => { const l = S.live?.lanes.get(name); if (l) { l.error = message; renderLive(); } });
   on('lane:end', ({ name, footer }) => { const l = S.live?.lanes.get(name); if (l) { l.footer = footer; l.done = true; renderLive(); } });
   on('projects', () => loadSessions());
+  on('agent-status', ({ project, thread, status }) => {
+    if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; renderLog(); renderBusy(); }
+    queueSessions();
+  });
+  on('approval', (d) => {
+    const k = `${d.project}/${d.thread}`;
+    S.badges = { ...S.badges, [k]: Math.max(0, (S.badges[k] ?? 0) + (d.state === 'pending' ? 1 : -1)) };
+    if (d.project === S.project && d.thread === S.thread && S.agent) {
+      S.agent.pending = d.state === 'pending' ? [...S.agent.pending, { id: d.id, tool: d.tool, input: d.input }] : S.agent.pending.filter((p) => p.id !== d.id);
+      renderLog(); renderBusy();
+    }
+    queueSessions();
+    if (d.state === 'pending' && !(d.project === S.project && d.thread === S.thread)) toast(`${NAME[d.agent] ?? d.agent} is waiting for your approval in another thread`);
+  });
   on('note', ({ text }) => { S.notes.push({ text }); renderNotes(); });
   on('failure', ({ message }) => { S.notes.push({ text: message, bad: true }); renderNotes(); toast(message, true); });
   on('busy', ({ busy }) => {
@@ -95,7 +111,7 @@ import { createAvatar } from '/avatars.js';
 
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
-    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null });
+    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, badges: st.pendingByThread ?? {} });
     renderAll();
   }
 
@@ -108,8 +124,8 @@ import { createAvatar } from '/avatars.js';
 
   function renderTitle() {
     const q = S.events.find((e) => e.author === 'user');
-    $('title').textContent = q ? q.text.split('\n')[0].slice(0, 120) : 'New conversation';
-    $('empty').hidden = S.events.length > 0 || Boolean(S.live);
+    $('title').textContent = q ? q.text.split('\n')[0].slice(0, 120) : S.kind === 'work' ? 'New work thread' : 'New conversation';
+    $('empty').hidden = S.events.length > 0 || Boolean(S.live) || S.kind === 'work';
   }
 
   // ---- member avatars ------------------------------------------------------------------------
@@ -118,9 +134,12 @@ import { createAvatar } from '/avatars.js';
   function renderMembers() {
     for (const a of AGENTS) {
       const lane = S.live?.lanes.get(a);
+      if (S.kind === 'work') { memberAv[a].el.hidden = a !== 'claude'; memberAv[a].setState(WORK_AVATAR[S.agent?.status] ?? 'idle'); continue; }
+      memberAv[a].el.hidden = false;
       memberAv[a].setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
     }
   }
+  const WORK_AVATAR = { running: 'working', waiting: 'waiting', idle: 'idle', paused: 'asleep', stopped: 'asleep', error: 'asleep' };
   let msgAv = [];
   /** Fill the avatar slots that renderLog left in the transcript; the previous ones are destroyed. */
   function fillAvatarSlots() {
@@ -178,6 +197,7 @@ import { createAvatar } from '/avatars.js';
   }
 
   function renderLog() {
+    if (S.kind === 'work') { keepBottom(() => { $('log').innerHTML = workHtml(); fillAvatarSlots(); }); return; }
     let h = ''; let pair = [];
     const flush = () => { if (pair.length) { h += `<div class="pair">${pair.map((e) => turnHtml(e)).join('')}</div>`; pair = []; } };
     S.events.forEach((e, i) => {
@@ -200,6 +220,77 @@ import { createAvatar } from '/avatars.js';
     flush();
     keepBottom(() => { $('log').innerHTML = h; fillAvatarSlots(); });
   }
+
+  // ---- work threads: an agent working in the project folder ---------------------------------
+  const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+  const json = (v) => JSON.stringify(v, null, 2);
+  /** One line saying what a tool call touches. */
+  function toolSummary(name, input = {}) {
+    const v = input.command ?? input.file_path ?? input.notebook_path ?? input.pattern ?? input.url ?? input.query ?? input.path
+      ?? Object.values(input).find((x) => typeof x === 'string') ?? '';
+    return clip(String(v).replace(/\s+/g, ' '), 140);
+  }
+  /** Exactly what an approval would allow, per tool. */
+  function approvalBody(tool, input = {}) {
+    if (tool === 'Bash') return `<pre>${esc(input.command)}</pre><div class="hint">runs in <code>${esc(S.folders[S.project] ?? 'the project folder')}</code>${input.description ? ` · ${esc(input.description)}` : ''}</div>`;
+    if (tool === 'Edit' || tool === 'MultiEdit') {
+      const edits = tool === 'Edit' ? [input] : input.edits ?? [];
+      return `<div class="hint"><code>${esc(input.file_path)}</code></div>${edits.map((e) => `<pre class="old">${esc(e.old_string)}</pre><pre class="new">${esc(e.new_string)}</pre>`).join('')}`;
+    }
+    if (tool === 'Write') return `<div class="hint">new contents of <code>${esc(input.file_path)}</code></div><pre class="new">${esc(clip(input.content, 4000))}</pre>`;
+    return `<pre>${esc(json(input))}</pre>`;
+  }
+  function approvalCard(e, answer) {
+    const m = e.meta;
+    const pending = !answer && agentLive();
+    const foot = answer
+      ? `<div class="verdict ${answer.behavior}">${answer.behavior === 'allow' ? 'Allowed' : 'Denied'}${answer.message ? ` · ${esc(answer.message)}` : ''}</div>`
+      : pending
+        ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button><button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
+        : '<div class="verdict">Not answered: the run ended</div>';
+    return `<div class="approval${pending ? ' open' : ''}"><h3>Claude wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input)}${foot}</div>`;
+  }
+  function workHtml() {
+    const results = new Map(); const answers = new Map();
+    for (const e of S.events) {
+      if (e.meta?.type === 'tool:result') results.set(e.meta.toolUseId, e);
+      if (e.meta?.type === 'approval:answer') answers.set(e.meta.approvalId, e.meta);
+    }
+    const lastStatus = S.events.findLast((e) => e.meta?.type === 'agent:status');
+    let h = ''; let hooks = [];
+    const flushHooks = () => { if (hooks.length) { h += `<div class="small dim">hooks: ${hooks.map((x) => esc(`${x.name} ${x.outcome}`)).join(', ')}</div>`; hooks = []; } };
+    for (const e of S.events) {
+      const m = e.meta ?? {};
+      if (m.type !== 'hook') flushHooks();
+      if (m.type === 'task') h += `<div class="msg user"><div class="lbl">Task</div><div class="md">${md(e.text)}</div></div>`;
+      else if (m.type === 'agent:text') h += `<article class="turn ${esc(e.author)} solo"><div class="who"><span class="avslot" data-m="${esc(e.author)}"></span><b>${esc(NAME[e.author] ?? e.author)}</b></div><div class="md">${md(e.text)}</div></article>`;
+      else if (m.type === 'tool:call') {
+        const r = results.get(m.toolUseId);
+        const st = !r ? (agentLive() ? 'run' : '') : r.meta.isError ? 'err' : 'ok';
+        h += `<details class="tool ${st}"><summary><b>${esc(m.name)}</b> <span>${esc(toolSummary(m.name, m.input))}</span></summary><pre>${esc(json(m.input))}</pre>${r ? `<pre class="out">${esc(r.text)}</pre>` : ''}</details>`;
+      } else if (m.type === 'file:change') h += `<div class="filechip">changed <code>${esc(m.path)}</code></div>`;
+      else if (m.type === 'approval:request') h += approvalCard(e, answers.get(m.approvalId));
+      else if (m.type === 'hook') hooks.push(m);
+      else if (m.type === 'session:new') h += `<div class="small">Started a fresh Claude session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
+      else if (m.type === 'agent:status' && m.status === 'paused' && e === lastStatus) {
+        h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}">Run anyway once</button></div></div>`;
+      } else if (m.type === 'agent:status' && m.status === 'error') h += `<div class="small fail">${esc(m.reason ?? 'the run failed')}</div>`;
+      else if (m.type === 'agent:status' && m.status === 'stopped') h += `<div class="small">Stopped: ${esc(m.reason ?? '')}</div>`;
+      else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${money(m.costUsd)}${m.billed ? '' : ' on your plan'}</div>`;
+    }
+    flushHooks();
+    if (agentLive()) h += `<div class="small working">${S.agent.status === 'waiting' ? 'Waiting for your answer…' : 'Working…'}</div>`;
+    return h;
+  }
+  $('log').addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.approval) {
+      for (const x of b.parentElement.querySelectorAll('button')) x.disabled = true;
+      if (!(await act('/api/approval', { id: b.dataset.approval, decision: b.dataset.decision }))) for (const x of b.parentElement.querySelectorAll('button')) x.disabled = false;
+    } else if (b.id === 'raiseCap') $('settingsBtn').click();
+    else if (b.id === 'runOnce') { const r = await act('/api/work', { text: b.dataset.task, overCapOnce: true }); if (r?.status === 'running') $('input').value = ''; }
+  });
 
   let liveQueued = false;
   function queueLive() {
@@ -250,8 +341,11 @@ import { createAvatar } from '/avatars.js';
   });
 
   function renderBusy() {
-    $('stop').hidden = !S.busy;
-    $('send').disabled = S.busy || !S.ready;
+    const work = S.kind === 'work';
+    $('composer').classList.toggle('work', work);
+    $('stop').hidden = work ? !agentLive() : !S.busy;
+    $('send').disabled = S.busy || !S.ready || agentLive();
+    syncComposer();
     for (const id of ['synth', 'judge', 'review', 'trim', 'new']) $(id).disabled = S.busy;
     const answered = S.events.some((e) => AGENTS.includes(e.author));
     for (const id of ['synth', 'judge', 'review', 'export', 'copy']) if (!S.busy) $(id).disabled = !answered;
@@ -268,21 +362,29 @@ import { createAvatar } from '/avatars.js';
   async function loadSessions() {
     let projects = [];
     try { projects = await api('/api/projects'); } catch { return; }
+    S.folders = Object.fromEntries(projects.map((p) => [p.id, p.folder]));
     const lists = await Promise.all(projects.map((p) => api(`/api/threads?project=${encodeURIComponent(p.id)}`).catch(() => [])));
     $('sessions').innerHTML = projects.map((p, i) => {
       const here = p.id === S.project;
-      const threads = lists[i].map((t) => `<button class="thr" data-project="${esc(p.id)}" data-thread="${esc(t.id)}" aria-current="${here && t.id === S.thread}">${esc(t.title)}<small><i class="kind">${esc(t.kind)}</i>${esc(ago(t.mtime))} · ${t.turns} answer${t.turns === 1 ? '' : 's'}</small></button>`).join('');
+      const threads = lists[i].map((t) => {
+        const n = S.badges[`${p.id}/${t.id}`] ?? 0;
+        const dot = t.kind === 'work' ? `<i class="dot ${esc(t.status ?? 'idle')}" title="${esc(t.status ?? 'idle')}"></i>` : '';
+        return `<button class="thr" data-project="${esc(p.id)}" data-thread="${esc(t.id)}" aria-current="${here && t.id === S.thread}">${dot}${esc(t.title)}${n ? `<b class="badge" title="waiting for your approval">${n}</b>` : ''}<small><i class="kind">${esc(t.kind)}</i>${esc(ago(t.mtime))} · ${t.turns} ${t.kind === 'work' ? 'message' : 'answer'}${t.turns === 1 ? '' : 's'}</small></button>`;
+      }).join('');
       return `<section class="proj${here ? ' here' : ''}"><div class="proj-h"><span class="pname" title="${esc(p.folder ?? 'Conversations without a project')}">${esc(p.name)}</span>`
         + `${p.folderMissing ? '<span class="warn" title="This project\'s folder is missing">folder missing</span>' : ''}`
         + `<button class="add" data-new="${esc(p.id)}" title="New chat thread">+ Chat</button>`
-        + `${p.builtin ? '' : '<button class="add" disabled title="Coming in the next update">+ Work</button>'}</div>${threads}</section>`;
+        + `${p.builtin ? '' : `<button class="add" data-work="${esc(p.id)}" title="Start Claude working in ${esc(p.folder)}">+ Work</button>`}</div>${threads}</section>`;
     }).join('');
   }
+  let sessionsTimer = null;
+  const queueSessions = () => { clearTimeout(sessionsTimer); sessionsTimer = setTimeout(loadSessions, 250); };
   const openThread = (project, thread) => { document.body.classList.remove('nav'); return act('/api/thread/open', { project, thread }); };
   $('sessions').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.new) { openThread(b.dataset.new, null); $('input').focus(); return; }
+    if (b.dataset.work) { document.body.classList.remove('nav'); act('/api/thread/new-work', { project: b.dataset.work }).then(() => $('input').focus()); return; }
     if (b.dataset.thread && !(b.dataset.project === S.project && b.dataset.thread === S.thread)) openThread(b.dataset.project, b.dataset.thread);
   });
   $('new').addEventListener('click', () => { openThread(S.project, null); $('input').focus(); });
@@ -320,11 +422,18 @@ import { createAvatar } from '/avatars.js';
     $('roundsWrap').hidden = !collab;
     $('to').classList.toggle('off', collab);
     const who = S.to === 'both' ? 'both teammates' : NAME[S.to];
-    $('input').placeholder = collab ? 'A topic for both teammates to work through together…' : `Ask ${who}…  (Enter to send, Shift+Enter for a new line)`;
+    $('input').placeholder = S.kind === 'work' ? 'Give Claude a task…  (Enter to send, Shift+Enter for a new line)'
+      : collab ? 'A topic for both teammates to work through together…' : `Ask ${who}…  (Enter to send, Shift+Enter for a new line)`;
   }
   async function send() {
     const text = $('input').value.trim();
     if (!text || S.busy || !S.ready) return;
+    if (S.kind === 'work') {
+      if (agentLive()) return;
+      const w = await act('/api/work', { text });
+      if (w?.status === 'running') $('input').value = ''; // a paused task stays in the box for "Run anyway once"
+      return;
+    }
     const r = S.mode === 'collab'
       ? await act('/api/collab', { topic: text, rounds: Number($('rounds').value) || 3 })
       : await act('/api/ask', { text, to: S.to });
@@ -334,7 +443,7 @@ import { createAvatar } from '/avatars.js';
   $('input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
-  $('stop').addEventListener('click', () => act('/api/abort', {}));
+  $('stop').addEventListener('click', () => act(S.kind === 'work' ? '/api/agent/stop' : '/api/abort', {}));
   $('synth').addEventListener('click', () => act('/api/synth', {}));
   $('judge').addEventListener('click', () => act('/api/synth', { judge: true }));
   $('review').addEventListener('click', () => act('/api/review', {}));

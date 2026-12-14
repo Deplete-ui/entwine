@@ -432,3 +432,20 @@ test('engine: a work thread reopens as a work thread, lists with its task as the
   assert.equal(e.transcript, e.agents.transcript('site', st.thread), 'one writer per work thread');
   await e.shutdown();
 });
+
+test('ui: + Work is live and the work view has approval and pause controls', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const auth = { authorization: `Bearer ${s.token}` };
+  const page = (await req(s.port, { headers: auth })).body;
+  const app = (await req(s.port, { path: '/app.js', headers: auth })).body;
+  assert.doesNotMatch(app, /Coming in the next update/, 'the old disabled placeholder is gone');
+  assert.match(app, /data-work="/, '+ Work opens a work thread for its project');
+  assert.doesNotMatch(app, /data-work="[^"]*"[^>]*disabled/);
+  for (const route of ['/api/thread/new-work', '/api/work', '/api/approval', '/api/agent/stop']) assert.ok(app.includes(route), route);
+  for (const label of ['Allow', 'Deny', 'Run anyway once', 'Raise cap', 'Paused at the spending cap', 'Give Claude a task']) assert.ok(app.includes(label) || page.includes(label), label);
+  for (const ev of ['agent-status', 'approval']) assert.ok(app.includes(`'${ev}'`), `listens for ${ev}`);
+  assert.doesNotMatch(app, /\sstyle=/, 'no inline style in generated markup');
+  assert.doesNotMatch(page, /\sstyle=/);
+  assert.doesNotMatch(page, /<script(?![^>]*\bsrc=)[^>]*>/);
+});
