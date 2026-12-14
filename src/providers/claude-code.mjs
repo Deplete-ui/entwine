@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import { projectPrompt, systemPrompt } from '../transcript.mjs';
 
@@ -9,7 +12,8 @@ import { projectPrompt, systemPrompt } from '../transcript.mjs';
  * always see the same history. Tools are disabled; this is a chat lane, not an agent lane.
  */
 export class ClaudeCodeProvider {
-  constructor({ bin = process.env.DUET_CLAUDE_BIN || 'claude', model = process.env.DUET_CLAUDE_MODEL || null, cwd = process.cwd() } = {}) {
+  // Empty scratch cwd: no project CLAUDE.md or local context leaks into the chat lane.
+  constructor({ bin = process.env.DUET_CLAUDE_BIN || 'claude', model = process.env.DUET_CLAUDE_MODEL || null, cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-claude-')) } = {}) {
     this.name = 'claude';
     this.bin = bin;
     this.model = model;
@@ -26,6 +30,7 @@ export class ClaudeCodeProvider {
       '--include-partial-messages',
       '--tools', '',
       '--no-session-persistence',
+      '--max-turns', '1',
       '--strict-mcp-config',
       '--setting-sources', '',
       '--system-prompt', systemPrompt('claude', 'grok'),
@@ -35,7 +40,7 @@ export class ClaudeCodeProvider {
   }
 
   async *stream(events, { signal } = {}) {
-    const child = spawn(this.bin, this.args(), { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.bin, this.args(), { cwd: this.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     const onAbort = () => child.kill('SIGTERM');
     signal?.addEventListener('abort', onAbort, { once: true });
     let stderr = '';
@@ -74,4 +79,11 @@ export class ClaudeCodeProvider {
       if (child.exitCode === null) child.kill('SIGTERM');
     }
   }
+}
+
+/** The child inherits our env minus other providers' secrets and duet's own config. */
+export function childEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (/^(XAI_|DUET_)/.test(k) || /GROK/i.test(k)) delete out[k];
+  return out;
 }

@@ -3,7 +3,7 @@ import { projectMessages } from '../transcript.mjs';
 
 /** Grok via the xAI API (OpenAI-compatible chat completions, SSE streaming). */
 export class XaiProvider {
-  constructor({ apiKey = process.env.XAI_API_KEY, model = process.env.DUET_GROK_MODEL || 'grok-4', baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1' } = {}) {
+  constructor({ apiKey = process.env.XAI_API_KEY, model = process.env.DUET_GROK_MODEL || 'grok-4.7', baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1' } = {}) {
     this.name = 'grok';
     this.apiKey = apiKey;
     this.model = model;

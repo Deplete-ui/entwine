@@ -19,10 +19,12 @@ Inside the REPL: `@claude`, `@grok`, `@both`, `/debate [N] <topic>`, `/critique 
 | Env var | Default | Purpose |
 |---|---|---|
 | `XAI_API_KEY` | none | Grok lane |
-| `DUET_GROK_MODEL` | `grok-4` | xAI model id (`/model grok <id>` at runtime) |
+| `DUET_GROK_MODEL` | `grok-4.7` | xAI model id (`/model grok <id>` at runtime) |
 | `DUET_CLAUDE_MODEL` | CLI default | Passed to `claude --model` |
 | `DUET_CLAUDE_BIN` | `claude` | Path to the Claude Code CLI |
 | `DUET_MAX_CONTEXT_CHARS` | `200000` | Transcript window sent per turn |
+
+Behind an HTTPS proxy (corporate network, cloud sandbox), run with `NODE_USE_ENV_PROXY=1` so Node's `fetch` honors `HTTPS_PROXY`.
 
 Sessions are logged to `~/.duet/sessions/*.jsonl`; resume with `--resume <file>`.
 Tests: `cd duet && npm test`. Design and roadmap: [PLAN.md](PLAN.md).

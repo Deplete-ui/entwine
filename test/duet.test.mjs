@@ -77,3 +77,9 @@ test('abort cancels without committing partial text', async () => {
   assert.deepEqual(await p, []);
   assert.deepEqual(t.events.map((e) => e.author), ['user']);
 });
+
+test('claude child env never carries the xAI key', async () => {
+  const { childEnv } = await import('../src/providers/claude-code.mjs');
+  const env = childEnv({ PATH: '/bin', XAI_API_KEY: 'xai-secret', DUET_GROK_MODEL: 'x', HOME: '/h' });
+  assert.deepEqual(env, { PATH: '/bin', HOME: '/h' });
+});

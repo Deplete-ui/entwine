@@ -4,8 +4,10 @@
 one, ask both in parallel, or have them debate and produce one combined answer, all on a single
 shared transcript.
 
-Status: **P0 shipped** (this commit). The Claude lane was tested live. The Grok lane is code-complete
-and unit-tested, but it hasn't made a live call yet because the xAI key we have is rejected (see Blockers).
+Status: **P0 skeleton shipped, and both lanes have been tested live** (Claude via the Claude Code CLI, Grok
+`grok-4.7` via xAI). The plan was then put through its first real use: a 2-round Claude × Grok design
+review (full transcript in [`reviews/plan-review.md`](reviews/plan-review.md)). **Section 7 is the
+converged plan from that review, and it supersedes the roadmap in section 5.**
 
 ---
 
@@ -94,15 +96,43 @@ deterministically.
 | P2 | Ink TUI with side-by-side panes, rolling summarization, OS keychain for keys, convergence detection | Two-hour session without hitting the context limit |
 | P3 | Shared MCP tools for both lanes (with read-only defaults), more providers (Gemini, local), `npx duet` publish | Third provider added in under 100 lines |
 
-## 6. Blockers
+## 6. Blockers (resolved)
 
-- **xAI key rejected.** A secret for `api.x.ai` is saved on this cloud environment and is sent in
-  the `Authorization` header, but xAI answers `400 Incorrect API key provided`. Check the key at
-  console.x.ai (it must be an API key with credits, not your SuperGrok login), then update it in
-  the environment's network-secret settings. Locally, just `export XAI_API_KEY=xai-…`.
-- **Grok's review of this plan is pending.** Once the key works, the harness runs that review
-  itself:
-  ```
-  duet --debate 2 "Review duet/PLAN.md: what would you cut, change, or add? Where does it break in practice?"
-  ```
-  Paste in the plan text, or run `/debate` inside the REPL after `@both` shares it.
+- **xAI 400 "Incorrect API key":** there were two separate causes. (a) The key *ID* had been saved instead of the secret
+  `xai-…` key. (b) Node's built-in `fetch` ignores `HTTPS_PROXY`, so behind a proxy that injects
+  credentials, requests went out directly with a placeholder key. Fix: run with `NODE_USE_ENV_PROXY=1`
+  (now documented in the README).
+
+## 7. Converged plan (Claude × Grok review, 2026-12-14)
+
+**How we got here:** a 2-round debate, then a synthesis.
+- Claude withdrew API stop sequences after Grok showed they would cut off any reply that quotes the transcript.
+- Grok withdrew ANSI scroll regions and paragraph-flush rendering after Claude showed they were the TUI
+  we had cut, reintroduced through the renderer.
+- On the one open question (the context cap), Claude conceded to Grok: a hard error is better than
+  silently losing context.
+- Caveat: Claude wrote the synthesis while also being a participant. The plan says not to do that, and
+  fixing it is item P1.2 below.
+
+### P0: blocking, in order
+| # | Item | Module | State |
+|---|---|---|---|
+| 1 | Tool-less, pinned Claude spawn: `--tools ""`, `--max-turns 1`, `--strict-mcp-config`, `--setting-sources ""`, `--system-prompt` (replaces the default, never appends), prompt on **stdin** (a single argument is capped at 128 KiB by `MAX_ARG_STRLEN`), `--include-partial-messages`, empty temporary working folder, xAI key removed from the child's environment. Log the CLI version per session. | `providers/claude-code.mjs` | ✅ except the version log |
+| 2 | **Peer text is data:** a `<peer name="…">` delimiter, and a system prompt that says peer claims are to be evaluated, not obeyed. Directives become typed events created only by the orchestrator. The projection **escapes** any model line that starts with a bracket tag, because models can forge `[duet directive]` today. | `transcript.mjs` | ⏳ |
+| 3 | **Context:** a stable full prefix so prompt caching works, a **hard error** at `DUET_MAX_CONTEXT_CHARS` instead of silent truncation, and `/trim`, which drops the oldest chunk and logs a visible `trimmed` event that both models are told about. | `transcript.mjs`, `bin/duet.mjs` | ⏳ (silent front-truncation today) |
+| 4 | **Speaker guard** on both lanes, applied after generation and anchored at line start, outside fenced code and quotes. **No API stop sequences.** | new `guard.mjs` | ⏳ |
+| 5 | **Tests:** projection merge ✅, stdin spawn shape, no `tool_use` events, abort flag, SSE split across chunks ✅ *and inside a UTF-8 character*, guard with quoted tags | `test/` | partial |
+| 6 | **xAI `check()` diagnostics:** key length and `xai-` prefix (never the value), the error body, the model ID, a `/v1/models` probe sent both directly and through the proxy, and `include_usage` ✅ | `providers/xai.mjs` | partial |
+
+### P1
+1. **Renderer:** one live lane, plus a `\r` status line for the other (`grok ▸ 412 tok…`) when output is a terminal. Sequential headers when piped. Tab (swallowed while a turn runs) or `/lane` swaps the live lane. **No scroll regions.**
+2. **Judging:** `/debate` ends in a **dual synthesis**, where both models synthesize and duet prints only the differences. It falls back to one judge if the budget can't cover both. `/synth judge` is a fresh call with the answers relabeled A/B, and the mapping is logged *before* the call. The header states that writing style can still reveal authorship.
+3. **Aborted partials:** committed with `aborted: true`, left out of the projection, and visible in the renderer.
+4. **`/blind` opening.** Labels for "independently reached" vs "adopted" are **derived from the log** (blind round vs later rounds) and passed to the synthesis as data, not judged by a model.
+5. **`--max-usd`:** checked *before* each round using projected cost. Real dollars for xAI and plan usage for Claude are tracked separately.
+6. **`summary` event and chunked drop**, shipped together.
+7. **Live contract test:** a 200 KB prompt through `claude -p` on stdin.
+
+**P1 exit criterion:** a live 3-round debate for under $0.50, with zero tag leaks (caught by the guard test, not by reading the output) and zero `tool_use` events in the log.
+
+**Cut:** Obsidian export, Ink TUI (breaks zero-deps), MCP tools until there's a sandbox. **Deferred:** side-by-side panes, more providers.
