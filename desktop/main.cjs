@@ -1,0 +1,72 @@
+// duet desktop: an Electron window onto the duet engine.
+//
+// The engine (the same code the CLI runs) starts in this main process behind a loopback-only
+// server with a random per-launch token. The window is a plain, sandboxed web page: no Node in
+// the renderer, no preload, no remote content. Everything it does goes through the server's API.
+const { app, BrowserWindow, Menu, dialog, nativeTheme, session, shell } = require('electron');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const ROOT = path.join(__dirname, '..');
+let win = null;
+let srv = null;
+
+if (!app.requestSingleInstanceLock()) app.quit();
+
+async function boot() {
+  const load = (f) => import(pathToFileURL(path.join(ROOT, 'src', f)).href);
+  const { Engine } = await load('engine.mjs');
+  const { startServer } = await load('server.mjs');
+  srv = await startServer({ engine: new Engine() });
+
+  // Nothing in the page needs a device or a notification. Clipboard write is for "Copy as Markdown".
+  session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'clipboard-sanitized-write'));
+  session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'clipboard-sanitized-write');
+
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 720,
+    minHeight: 520,
+    title: 'duet',
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e1116' : '#ffffff',
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
+  });
+  win.once('ready-to-show', () => win.show());
+  // Stay on our own origin; real links open in the user's browser (https only).
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith(`${srv.origin}/`)) { e.preventDefault(); openExternal(url); }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  win.on('closed', () => { win = null; });
+  await win.loadURL(srv.url);
+}
+
+function openExternal(url) {
+  try { if (new URL(url).protocol === 'https:') shell.openExternal(url); } catch { /* not a URL */ }
+}
+
+app.on('web-contents-created', (_e, wc) => wc.on('will-attach-webview', (e) => e.preventDefault()));
+app.on('second-instance', () => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+app.on('window-all-closed', () => app.quit());
+
+let closing = false;
+app.on('before-quit', (e) => {
+  if (closing || !srv) return;
+  e.preventDefault();
+  closing = true;
+  srv.close().finally(() => app.quit());
+});
+
+Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
+
+app.whenReady().then(boot).catch((err) => {
+  dialog.showErrorBox('duet could not start', String(err?.stack || err));
+  app.quit();
+});

@@ -1,0 +1,324 @@
+// duet desktop UI: a client of the local engine server. Draws the shared transcript, streams
+// both teammates live side by side, and sends commands. Everything model-written is text: it is
+// escaped before any markup is built.
+{
+  const $ = (id) => document.getElementById(id);
+  const AGENTS = ['claude', 'grok'];
+  const NAME = { claude: 'Claude', grok: 'Grok' };
+  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, mode: 'ask', to: 'both', ready: false };
+
+  // ---- text ----------------------------------------------------------------------------------
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const inl = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])_([^_]+)_(?=[\s).,:;]|$)/g, '$1<em>$2</em>')
+    .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,:;]|$)/g, '$1<em>$2</em>');
+  function md(t) {
+    const L = String(t ?? '').replace(/\r/g, '').split('\n');
+    let h = ''; let list = null; let para = [];
+    const flushP = () => { if (para.length) { h += `<p>${para.map(inl).join('<br>')}</p>`; para = []; } };
+    const flushL = () => { if (list) { h += `</${list}>`; list = null; } };
+    for (let i = 0; i < L.length; i++) {
+      const l = L[i]; let m;
+      if (l.startsWith('```')) { flushP(); flushL(); const c = []; while (++i < L.length && !L[i].startsWith('```')) c.push(L[i]); h += `<pre><code>${esc(c.join('\n'))}</code></pre>`; continue; }
+      if ((m = l.match(/^#{1,6}\s+(.*)/))) { flushP(); flushL(); h += `<h4>${inl(m[1])}</h4>`; continue; }
+      if ((m = l.match(/^\s?([-*]|\d+[.)])\s+(.*)/))) {
+        flushP();
+        const k = /\d/.test(m[1]) ? 'ol' : 'ul';
+        if (list !== k) { flushL(); h += `<${k}>`; list = k; }
+        h += `<li>${inl(m[2])}`;
+        while (i + 1 < L.length && /^\s{2,}\S/.test(L[i + 1])) h += `<br>${inl(L[++i].trim().replace(/^([-*]|\d+[.)])\s+/, '· '))}`;
+        h += '</li>';
+        continue;
+      }
+      if ((m = l.match(/^>\s?(.*)/))) { flushP(); flushL(); h += `<blockquote>${inl(m[1])}</blockquote>`; continue; }
+      if (!l.trim()) { flushP(); flushL(); continue; }
+      flushL(); para.push(l);
+    }
+    flushP(); flushL();
+    return h;
+  }
+  const money = (n) => `$${(n ?? 0) < 0.01 && n ? n.toFixed(4) : (n ?? 0).toFixed(2)}`;
+
+  // ---- server --------------------------------------------------------------------------------
+  async function api(path, body) {
+    const res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+    return data;
+  }
+  async function act(path, body, okMsg) {
+    try {
+      const r = await api(path, body);
+      if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
+      return r;
+    } catch (e) { toast(e.message, true); return null; }
+  }
+  let toastTimer = null;
+  function toast(msg, bad = false) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = `show${bad ? ' bad' : ''}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.className = ''; }, bad ? 6000 : 3000);
+  }
+
+  // ---- live events ---------------------------------------------------------------------------
+  const es = new EventSource('/api/events');
+  const on = (type, fn) => es.addEventListener(type, (m) => fn(JSON.parse(m.data)));
+  on('state', applyState);
+  on('session', (st) => { S.live = null; S.notes = []; applyState(st); loadSessions(); });
+  on('append', (ev) => {
+    S.events.push(ev);
+    if (S.live?.lanes.has(ev.author)) { S.live.lanes.delete(ev.author); if (!S.live.lanes.size) S.live = null; }
+    renderLog(); renderLive(); renderTrack(); renderTitle();
+  });
+  on('lanes:start', ({ run, lanes, quiet }) => {
+    S.live = { run, quiet, lanes: new Map(lanes.map((l) => [l.name, { ...l, text: '', footer: '', error: '', done: false, t0: Date.now() }])) };
+    renderLive(); renderTrack();
+  });
+  on('lane:delta', ({ name, text }) => { const l = S.live?.lanes.get(name); if (l) { l.text += text; queueLive(); } });
+  on('lane:error', ({ name, message }) => { const l = S.live?.lanes.get(name); if (l) { l.error = message; renderLive(); } });
+  on('lane:end', ({ name, footer }) => { const l = S.live?.lanes.get(name); if (l) { l.footer = footer; l.done = true; renderLive(); } });
+  on('note', ({ text }) => { S.notes.push({ text }); renderNotes(); });
+  on('failure', ({ message }) => { S.notes.push({ text: message, bad: true }); renderNotes(); toast(message, true); });
+  on('busy', ({ busy }) => {
+    S.busy = busy;
+    if (!busy) { S.live = null; renderLive(); loadSessions(); }
+    renderBusy(); renderTrack();
+  });
+  es.onerror = () => { S.ready = false; renderBusy(); if (es.readyState === EventSource.CLOSED) toast('Lost the connection to the duet engine. Restart the app.', true); };
+
+  function applyState(st) {
+    S.ready = true; // the live stream is open: nothing sent from now on can be missed
+    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session });
+    renderAll();
+  }
+
+  // ---- rendering -----------------------------------------------------------------------------
+  const scroller = $('scroll');
+  const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140;
+  function keepBottom(fn) { const stick = nearBottom(); fn(); if (stick) scroller.scrollTop = scroller.scrollHeight; }
+
+  function renderAll() { renderTitle(); renderChips(); renderLog(); renderLive(); renderNotes(); renderTrack(); renderBusy(); }
+
+  function renderTitle() {
+    const q = S.events.find((e) => e.author === 'user');
+    $('title').textContent = q ? q.text.split('\n')[0].slice(0, 120) : 'New conversation';
+    $('empty').hidden = S.events.length > 0 || Boolean(S.live);
+  }
+
+  function renderChips() {
+    $('chips').innerHTML = AGENTS.map((a) => {
+      const l = S.lanes[a] ?? {};
+      return `<span class="${a}"><b>${NAME[a]}</b>${esc(l.model || 'default model')}${l.problem ? ` · <span class="bad">${esc(a === 'grok' ? 'no API key: add one in Settings' : l.problem)}</span>` : ''}</span>`;
+    }).join('');
+    const b = S.budget;
+    if (!b) return;
+    const sessionCost = { billed: 0, notional: 0 };
+    for (const e of S.events) {
+      const m = e.meta ?? {};
+      if (m.costUsd == null) continue;
+      sessionCost[m.billed ? 'billed' : 'notional'] += m.costUsd;
+    }
+    $('spend').innerHTML = `<b>${money(sessionCost.billed)}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}<br>Claude ${money(sessionCost.notional)} on your plan (not billed)`;
+  }
+
+  function dirLabel(e) {
+    const k = e.meta?.directive;
+    const r = (e.text.match(/Round (\d+)/) || [])[1];
+    if (k === 'blind') return ['Round 1', 'blind: neither sees the other'];
+    if (k === 'round') return [`Round ${r}`, 'both reply in parallel'];
+    if (k === 'joint-synthesis') return ['Joint answer', 'both write one, duet merges'];
+    if (k === 'review') return ['Review', 'one teammate builds on the other'];
+    if (k === 'synthesis') return ['Summary', 'one writer'];
+    return [r ? `Round ${r}` : 'duet', k ?? ''];
+  }
+
+  function turnHtml(e, { live = false } = {}) {
+    const m = e.meta ?? {};
+    const bits = [];
+    if (m.model) bits.push(m.model);
+    if (m.outputTokens) bits.push(`${m.outputTokens.toLocaleString()} tokens out`);
+    if (m.ms) bits.push(`${(m.ms / 1000).toFixed(1)}s`);
+    if (m.costUsd != null) bits.push(`${money(m.costUsd)}${m.billed ? '' : ' on plan'}`);
+    const tags = [m.aborted ? '<span class="tag">stopped · hidden from both</span>' : '', m.guard ? `<span class="tag">${esc(m.guard.reason)}</span>` : ''].join('');
+    return `<article class="turn ${esc(e.author)}"><div class="who"><b>${esc(NAME[e.author] ?? e.author)}</b><span>${esc(bits.join(' · '))}</span>${tags}</div><div class="md">${md(e.text)}</div></article>`;
+  }
+
+  function convHtml(c) {
+    if (c.status === 'converged') return '<div class="conv ok"><h3>After this round: nothing disputed</h3>Both teammates wrote "DISAGREE: none", so the rounds stopped here.</div>';
+    if (c.status === 'unknown') return `<div class="conv"><h3>After round ${c.round}: can't tell yet</h3>${esc((c.missing ?? []).join(' and '))} didn't list positions.</div>`;
+    return `<div class="conv"><h3>After round ${c.round}: ${c.contested.length} point${c.contested.length === 1 ? '' : 's'} still disputed</h3>duet raises each one by name in the next round.<ul>${c.contested.map((p) => `<li><b>${inl(p.text)}</b>, raised by ${esc(p.by.join(' and '))}<br><em>${inl(p.reason)}</em></li>`).join('')}</ul></div>`;
+  }
+
+  function renderLog() {
+    let h = ''; let pair = [];
+    const flush = () => { if (pair.length) { h += `<div class="pair">${pair.map((e) => turnHtml(e)).join('')}</div>`; pair = []; } };
+    S.events.forEach((e, i) => {
+      const m = e.meta ?? {};
+      if (AGENTS.includes(e.author)) { pair.push(e); return; }
+      flush();
+      if (e.author === 'user') {
+        h += `<div class="msg user" id="ev-${i}"><div class="lbl">You${m.mode ? ` · collaborate, up to ${esc((String(m.mode).match(/\d+/) || ['?'])[0])} rounds` : ''}</div><div class="md">${md(e.text)}</div></div>`;
+      } else if (e.author === 'directive') {
+        const [name, sub] = dirLabel(e);
+        h += `<div class="dir" id="ev-${i}"><h3>${esc(name)}</h3><span class="tag">${esc(sub)}</span><details><summary>What duet told them</summary><div class="md">${md(e.text)}</div></details></div>`;
+      } else if (e.author === 'notice') {
+        if (m.kind === 'convergence') h += convHtml(m);
+        else if (m.kind === 'merged-synthesis') h += `<div class="merged md" id="ev-${i}">${md(m.summaryText)}</div>`;
+        else if (m.kind === 'judge') h += `<div class="judge" id="ev-${i}"><div class="who"><b>Blind judge: ${esc(NAME[m.judge] ?? m.judge)}</b><span>A = ${esc(m.mapping?.A)}, B = ${esc(m.mapping?.B)}</span></div><div class="md">${md(m.summaryText)}</div></div>`;
+        else if (m.kind === 'trimmed') h += `<div class="small">✂ ${esc(e.text)}${m.summaryText ? `<details><summary>Summary of what was removed</summary><div class="md">${md(m.summaryText)}</div></details>` : ''}</div>`;
+        else if (!m.hidden) h += `<div class="small">${esc(e.text)}</div>`;
+      }
+    });
+    flush();
+    keepBottom(() => { $('log').innerHTML = h; });
+  }
+
+  let liveQueued = false;
+  function queueLive() {
+    if (liveQueued) return;
+    liveQueued = true;
+    requestAnimationFrame(() => { liveQueued = false; renderLive(); });
+  }
+  function renderLive() {
+    const L = S.live;
+    if (!L) { $('live').innerHTML = ''; renderTitle(); return; }
+    const cards = [...L.lanes.values()].map((l) => {
+      const secs = ((Date.now() - l.t0) / 1000).toFixed(0);
+      return `<article class="turn ${esc(l.name)}${l.done ? '' : ' writing'}"><div class="who"><b>${esc(l.label === l.name ? NAME[l.name] : `${NAME[l.name] ?? l.name} · ${l.label.split('·').slice(1).join('·').trim()}`)}</b><span>${esc(l.done ? l.footer.replace(/^\[|\]$/g, '') : `${secs}s`)}</span></div>${l.error ? `<div class="err">${esc(l.error)}</div>` : ''}<div class="stream">${esc(l.text)}</div></article>`;
+    }).join('');
+    keepBottom(() => { $('live').innerHTML = `<div class="pair">${cards}</div>`; });
+    renderTitle();
+  }
+  setInterval(() => { if (S.live) renderLive(); }, 1000);
+
+  function renderNotes() {
+    keepBottom(() => { $('notes').innerHTML = S.notes.slice(-6).map((n) => `<div class="small${n.bad ? ' fail' : ''}">${esc(n.text)}</div>`).join(''); });
+  }
+
+  /** The round line for the latest collaboration: question → rounds → joint answer. */
+  function renderTrack() {
+    const ev = S.events;
+    let start = -1;
+    for (let i = ev.length - 1; i >= 0; i--) if (ev[i].author === 'user') { start = i; break; }
+    if (start < 0 || !String(ev[start].meta?.mode ?? '').startsWith('collab')) { $('line').hidden = true; return; }
+    const st = [{ id: start, name: 'Question', sub: 'from you', cls: '' }];
+    for (let i = start + 1; i < ev.length; i++) {
+      const e = ev[i];
+      if (e.author === 'directive') { const [name, sub] = dirLabel(e); st.push({ id: i, name, sub, cls: '' }); }
+      if (e.author === 'notice' && e.meta?.kind === 'convergence' && st.length) {
+        const c = e.meta; const s = st.at(-1);
+        s.cls = c.status === 'converged' ? ' ok' : c.status === 'contested' ? ' hot' : '';
+        s.sub = c.status === 'converged' ? 'agreed' : c.status === 'contested' ? `${c.contested.length} disputed` : 'no positions';
+      }
+      if (e.author === 'notice' && e.meta?.kind === 'merged-synthesis') { const s = st.at(-1); s.cls = ' ok'; s.sub = 'merged by duet'; }
+    }
+    if (S.busy && st.length) st.at(-1).cls += ' now';
+    $('line').hidden = false;
+    $('track').innerHTML = st.map((s) => `<button class="stn${s.cls}" data-to="${s.id}"><i></i><b>${esc(s.name)}</b><small>${esc(s.sub)}</small></button>`).join('');
+  }
+  $('track').addEventListener('click', (e) => {
+    const b = e.target.closest('.stn');
+    if (b) $(`ev-${b.dataset.to}`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  });
+
+  function renderBusy() {
+    $('stop').hidden = !S.busy;
+    $('send').disabled = S.busy || !S.ready;
+    for (const id of ['synth', 'judge', 'review', 'trim', 'new']) $(id).disabled = S.busy;
+    const answered = S.events.some((e) => AGENTS.includes(e.author));
+    for (const id of ['synth', 'judge', 'review', 'export', 'copy']) if (!S.busy) $(id).disabled = !answered;
+    renderChips();
+  }
+
+  // ---- sessions sidebar ----------------------------------------------------------------------
+  async function loadSessions() {
+    let list = [];
+    try { list = await api('/api/sessions'); } catch { return; }
+    const ago = (ms) => {
+      const d = (Date.now() - ms) / 1000;
+      if (d < 3600) return `${Math.max(1, Math.round(d / 60))} min ago`;
+      if (d < 86400) return `${Math.round(d / 3600)} h ago`;
+      return new Date(ms).toLocaleDateString();
+    };
+    $('sessions').innerHTML = list.map((s) => `<button data-name="${esc(s.name)}" aria-current="${s.name === S.session}">${esc(s.title)}<small>${esc(ago(s.mtime))} · ${s.turns} answer${s.turns === 1 ? '' : 's'}</small></button>`).join('');
+  }
+  $('sessions').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.dataset.name === S.session) return;
+    document.body.classList.remove('nav');
+    act('/api/open', { name: b.dataset.name });
+  });
+  $('new').addEventListener('click', () => { document.body.classList.remove('nav'); act('/api/open', { name: null }); $('input').focus(); });
+  $('menu').addEventListener('click', () => document.body.classList.toggle('nav'));
+
+  // ---- composer ------------------------------------------------------------------------------
+  function seg(id, key) {
+    $(id).addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      S[key] = b.dataset.v;
+      for (const x of $(id).querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+      syncComposer();
+    });
+  }
+  seg('mode', 'mode'); seg('to', 'to');
+  function syncComposer() {
+    const collab = S.mode === 'collab';
+    $('roundsWrap').hidden = !collab;
+    $('to').classList.toggle('off', collab);
+    const who = S.to === 'both' ? 'both teammates' : NAME[S.to];
+    $('input').placeholder = collab ? 'A topic for both teammates to work through together…' : `Ask ${who}…  (Enter to send, Shift+Enter for a new line)`;
+  }
+  async function send() {
+    const text = $('input').value.trim();
+    if (!text || S.busy || !S.ready) return;
+    const r = S.mode === 'collab'
+      ? await act('/api/collab', { topic: text, rounds: Number($('rounds').value) || 3 })
+      : await act('/api/ask', { text, to: S.to });
+    if (r) $('input').value = '';
+  }
+  $('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+  $('input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  $('stop').addEventListener('click', () => act('/api/abort', {}));
+  $('synth').addEventListener('click', () => act('/api/synth', {}));
+  $('judge').addEventListener('click', () => act('/api/synth', { judge: true }));
+  $('review').addEventListener('click', () => act('/api/review', {}));
+  $('trim').addEventListener('click', () => act('/api/trim', {}));
+  $('export').addEventListener('click', () => act('/api/export', {}, (r) => `Saved to ${r.file}${r.isVault ? '' : ' (that folder has no .obsidian folder: is it the vault root?)'}`));
+  $('copy').addEventListener('click', async () => {
+    try {
+      const { markdown } = await api('/api/markdown');
+      await navigator.clipboard.writeText(markdown);
+      toast('Copied the conversation as Markdown');
+    } catch (e) { toast(`Couldn't copy: ${e.message}`, true); }
+  });
+
+  // ---- settings ------------------------------------------------------------------------------
+  $('settingsBtn').addEventListener('click', () => {
+    const k = S.keychain ?? {};
+    $('keyHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set XAI_API_KEY in your environment instead.` : `Stored in ${k.backend}, never in a file. ${S.lanes.grok?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
+    $('key').value = '';
+    $('vault').value = S.settings.vault ?? '';
+    $('cap').value = S.settings.maxUsd ?? '';
+    $('claudeModel').value = S.lanes.claude?.model ?? '';
+    $('grokModel').value = S.lanes.grok?.model ?? '';
+    $('settings').showModal();
+  });
+  $('saveKey').addEventListener('click', async () => {
+    const r = await act('/api/key', { value: $('key').value }, (x) => x.warning || `Key saved to ${x.stored}`);
+    if (r) $('key').value = '';
+  });
+  $('saveSettings').addEventListener('click', async () => {
+    const r = await act('/api/settings', { vault: $('vault').value.trim(), maxUsd: $('cap').value === '' ? null : $('cap').value, claudeModel: $('claudeModel').value.trim(), grokModel: $('grokModel').value.trim() }, 'Settings saved');
+    if (r) $('settings').close();
+  });
+
+  syncComposer();
+  loadSessions();
+}

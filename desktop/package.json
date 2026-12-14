@@ -1,0 +1,15 @@
+{
+  "name": "duet-desktop",
+  "productName": "duet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "duet as a desktop app: Claude and Grok as teammates in one window.",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  },
+  "license": "MIT"
+}

@@ -61,6 +61,7 @@ duet — Claude and Grok as teammates in one terminal
                              (vault: --vault, DUET_VAULT or OBSIDIAN_VAULT_PATH)
              --no-panes      status line + Tab instead of side-by-side panes
              --resume <session.jsonl>   --out <file.jsonl>   --to <claude|grok|both>
+  App:       duet serve [--port N]     the desktop app's screen, in your browser
   Keys:      duet key set xai | duet key status | duet key delete xai
              (stored in the OS keychain; XAI_API_KEY in the environment overrides it)
   Diagnose:  duet doctor
@@ -134,6 +135,7 @@ function parseArgv(argv) {
     else if (a === '--obsidian') o.obsidian = true;
     else if (a === '--to') o.to = argv[++i];
     else if (a === '--out') o.out = argv[++i];
+    else if (a === '--port') o.port = Number(argv[++i]);
     else if (a === '-h' || a === '--help') o.help = true;
     else o.positional.push(a);
   }
@@ -143,9 +145,18 @@ function parseArgv(argv) {
 const argv = parseArgv(process.argv.slice(2));
 if (argv.help) { process.stdout.write(HELP); process.exit(0); }
 if (argv.positional[0] === 'key') process.exit(await keyCommand(argv.positional.slice(1)));
+if (argv.positional[0] === 'serve' && argv.positional.length === 1) {
+  // The engine behind a local web UI: the same thing the desktop app shows, in your browser.
+  const { Engine } = await import('../src/engine.mjs');
+  const { startServer } = await import('../src/server.mjs');
+  const s = await startServer({ engine: new Engine(), port: Number.isInteger(argv.port) ? argv.port : 0 });
+  process.stdout.write(`duet is running. Open this link (it carries a one-time token, so keep it private):\n  ${s.url}\nCtrl-C to stop.\n`);
+  process.on('SIGINT', () => s.close().then(() => process.exit(0)));
+  await new Promise(() => {});
+}
 if (argv.positional[0] === 'doctor' && argv.positional.length === 1) {
   const grokModel = new XaiProvider().model;
-  process.exit(runDoctor({ grokModel, claudeBin: process.env.DUET_CLAUDE_BIN || 'claude' }) ? 0 : 1);
+  process.exit(runDoctor({ grokModel }) ? 0 : 1);
 }
 
 const providers = process.env.DUET_MOCK
@@ -169,11 +180,11 @@ if (argv.positional.length) {
   let code = 0;
   try {
     if (argv.collab) code = (await orch.collab(text, argv.collab))?.length ? 0 : 1;
-    if (argv.obsidian) obsidianExport();
     else {
       const a = parseInput(text, defaultTargets);
       code = (await orch.say(a.text, a.targets)).length ? 0 : 1;
     }
+    if (argv.obsidian) obsidianExport();
   } catch (e) {
     process.stderr.write(color('red', `${e.message}\n`, process.stderr.isTTY));
     code = 1;
@@ -272,7 +283,7 @@ async function handle(line) {
       process.stdout.write(n ? `trimmed ${n.meta.droppedTurns} turn(s), ${n.meta.droppedChars.toLocaleString()} chars${n.meta.summaryBy ? `, summary by ${n.meta.summaryBy}` : ''}; context now ${transcript.contextChars().toLocaleString()} / ${orch.maxContextChars.toLocaleString()} chars\n` : 'nothing to trim\n');
       return;
     }
-    case 'doctor': runDoctor({ grokModel: providers.grok.model, claudeBin: process.env.DUET_CLAUDE_BIN || 'claude' }); return;
+    case 'doctor': runDoctor({ grokModel: providers.grok.model, claude: providers.claude.launch ?? undefined }); return;
     case 'history': process.stdout.write(transcript.toMarkdown() + '\n'); return;
     default: process.stdout.write(`unknown command /${a.name} (try /help)\n`);
   }

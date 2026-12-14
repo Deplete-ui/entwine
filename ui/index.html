@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>duet</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand">duet <span>Claude ⇄ Grok</span></div>
+  <button id="new" class="newbtn">New conversation</button>
+  <nav id="sessions" aria-label="Conversations"></nav>
+  <button id="settingsBtn" class="ghost">Settings</button>
+</aside>
+<section id="main">
+  <header id="top">
+    <button id="menu" class="ghost menu" aria-label="Show conversations">☰</button>
+    <div class="titles">
+      <h1 id="title">New conversation</h1>
+      <div id="chips"></div>
+    </div>
+    <div id="spend"></div>
+  </header>
+  <div id="scroll">
+    <div class="line" id="line" hidden><div class="track" id="track"></div></div>
+    <div id="empty">
+      <h2>Ask both teammates at once</h2>
+      <p>Send a message and Claude and Grok answer side by side, without seeing each other's answer. Choose <b>Collaborate</b> to run rounds: a blind first answer, then rounds where they respond to each other, then a joint answer merged by duet.</p>
+    </div>
+    <div id="log"></div>
+    <div id="live"></div>
+    <div id="notes"></div>
+  </div>
+  <form id="composer" autocomplete="off">
+    <div class="opts">
+      <div class="seg" id="mode" role="group" aria-label="Mode">
+        <button type="button" data-v="ask" aria-pressed="true">Ask</button>
+        <button type="button" data-v="collab" aria-pressed="false">Collaborate</button>
+      </div>
+      <div class="seg" id="to" role="group" aria-label="Send to">
+        <button type="button" data-v="both" aria-pressed="true">Both</button>
+        <button type="button" data-v="claude" aria-pressed="false">Claude</button>
+        <button type="button" data-v="grok" aria-pressed="false">Grok</button>
+      </div>
+      <label id="roundsWrap" hidden>Rounds <input id="rounds" type="number" min="1" max="6" value="3"></label>
+    </div>
+    <textarea id="input" rows="3" placeholder="Ask both teammates…  (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div class="actions">
+      <button type="button" id="synth" class="ghost">Joint answer</button>
+      <button type="button" id="judge" class="ghost">Blind judge</button>
+      <button type="button" id="review" class="ghost">Review</button>
+      <button type="button" id="trim" class="ghost">Trim</button>
+      <button type="button" id="export" class="ghost">Save to Obsidian</button>
+      <button type="button" id="copy" class="ghost">Copy as Markdown</button>
+      <span class="grow"></span>
+      <button type="button" id="stop" class="stop" hidden>Stop</button>
+      <button type="submit" id="send" class="send" disabled>Send</button>
+    </div>
+  </form>
+</section>
+<dialog id="settings">
+  <form method="dialog" id="settingsForm">
+    <h2>Settings</h2>
+    <fieldset>
+      <legend>Grok API key</legend>
+      <p class="hint" id="keyHint"></p>
+      <input id="key" type="password" placeholder="xai-…" autocomplete="off" spellcheck="false">
+      <button type="button" id="saveKey">Save key to keychain</button>
+    </fieldset>
+    <label>Obsidian vault folder <input id="vault" type="text" placeholder="C:\Users\you\Documents\Claude brain" spellcheck="false"></label>
+    <label>Spending cap for billed calls, in dollars <input id="cap" type="number" min="0" step="0.05" placeholder="no cap"></label>
+    <label>Claude model <input id="claudeModel" type="text" placeholder="your Claude Code default" spellcheck="false"></label>
+    <label>Grok model <input id="grokModel" type="text" spellcheck="false"></label>
+    <div class="actions"><span class="grow"></span><button value="cancel" class="ghost">Close</button><button type="button" id="saveSettings" class="send">Save</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/app.js"></script>
+</body>
+</html>

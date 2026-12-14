@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { AGENTS, escapeUntrusted } from './transcript.mjs';
-import { Renderer, color } from './render.mjs';
-import { PaneRenderer } from './panes.mjs';
+import { TerminalView } from './terminal-view.mjs';
 import { otherOf } from './router.mjs';
 import { guardReply } from './guard.mjs';
 import { Budget, BudgetError } from './budget.mjs';
@@ -28,25 +28,32 @@ const SUMMARY_SYSTEM = [
  * - Collaboration rounds are parallel and symmetric (both see the same snapshot).
  * - The default synthesis is written by BOTH and merged by code, not by either model.
  * - Roles that must be held by one model (blind judge, trim summarizer) rotate.
+ *
+ * The engine never draws anything itself. It emits events, and views subscribe:
+ *   lanes:start {run, lanes:[{name,label}], quiet}   lane:delta {run, name, text}
+ *   lane:error {run, name, message}                   lane:end {run, name, footer, meta, aborted}
+ *   lanes:end {run}   note {text}   output {text, kind}
+ * plus the transcript's own `append` event for every committed turn. The terminal is one view
+ * (TerminalView, attached when `out` is given); the desktop app's local server is another.
  */
-export class Orchestrator {
-  constructor({ providers, transcript, out = process.stdout, maxContextChars = Number(process.env.DUET_MAX_CONTEXT_CHARS || 200_000), budget = new Budget(), tty = out.isTTY, panes = process.env.DUET_PANES !== '0' }) {
+export class Orchestrator extends EventEmitter {
+  constructor({ providers, transcript, out = process.stdout, maxContextChars = Number(process.env.DUET_MAX_CONTEXT_CHARS || 200_000), budget = new Budget(), tty = out?.isTTY, panes = process.env.DUET_PANES !== '0' }) {
+    super();
     this.providers = providers; // { claude, grok }
     this.transcript = transcript;
-    this.out = out;
     this.maxContextChars = maxContextChars;
     this.budget = budget;
-    this.tty = Boolean(tty);
-    this.panes = panes; // side-by-side when the terminal is wide enough
     this.controller = null;
-    this.renderer = null;
+    this.run = 0;
+    // `out: null` = headless (server mode): events only, no terminal drawing.
+    this.view = out ? new TerminalView(this, out, { tty, panes }) : null;
   }
 
   get busy() { return this.controller !== null; }
   abort() { this.controller?.abort(); }
-  swapLane(name) { return this.renderer?.swap(name) ?? false; }
+  swapLane(name) { return this.view?.swap(name) ?? false; }
 
-  #note(s) { this.out.write(`${color('dim', s, this.tty)}\n`); }
+  #note(text) { this.emit('note', { text }); }
 
   /** Run one turn for each target concurrently against the same transcript snapshot, then commit. */
   async turn(targets, { quiet = false, what = 'this turn' } = {}) {
@@ -67,19 +74,21 @@ export class Orchestrator {
   }
 
   async #runLanes(jobs, { quiet = false } = {}) {
-    // Every teammate visible at once when there's room; status line + Tab on narrow terminals.
-    const usePanes = this.panes && this.tty && !quiet && PaneRenderer.fits(jobs.length, this.out.columns ?? 80);
-    const renderer = usePanes ? new PaneRenderer(this.out, { colors: this.tty }) : new Renderer(this.out, { quiet, tty: this.tty, colors: this.tty });
-    this.renderer = renderer;
+    const run = ++this.run;
     this.controller = new AbortController();
     const { signal } = this.controller;
+    this.emit('lanes:start', { run, quiet, lanes: jobs.map((j) => ({ name: j.name, label: j.label ?? j.name })) });
+    const laneFor = (name) => ({
+      write: (text) => this.emit('lane:delta', { run, name, text }),
+      error: (message) => this.emit('lane:error', { run, name, message }),
+      end: (footer, meta = null, aborted = false) => this.emit('lane:end', { run, name, footer, meta, aborted }),
+    });
     try {
-      const results = await Promise.allSettled(jobs.map((j) => this.#runOne(j.name, j.call, renderer.lane(j.name, j.label), signal)));
+      const results = await Promise.allSettled(jobs.map((j) => this.#runOne(j.name, j.call, laneFor(j.name), signal)));
       return results.map((r) => (r.status === 'fulfilled' ? r.value : null));
     } finally {
-      renderer.close();
-      this.renderer = null;
       this.controller = null;
+      this.emit('lanes:end', { run });
     }
   }
 
@@ -106,7 +115,7 @@ export class Orchestrator {
       if (signal.aborted) return this.#aborted(lane, text, meta);
       const g = guardReply(text, name);
       if (g.guard) meta.guard = g.guard;
-      lane.end(footer(meta));
+      lane.end(footer(meta), meta);
       return { text: g.text, meta };
     } catch (err) {
       if (signal.aborted) return this.#aborted(lane, text, meta);
@@ -119,7 +128,7 @@ export class Orchestrator {
   /** The user saw the partial text, so keep it in the log, flagged and hidden from the models. */
   #aborted(lane, text, meta) {
     meta.aborted = true;
-    lane.end(text ? '[cancelled · partial kept in the log, hidden from both models]' : '[cancelled]');
+    lane.end(text ? '[cancelled · partial kept in the log, hidden from both models]' : '[cancelled]', meta, true);
     return { text, meta };
   }
 
@@ -217,11 +226,11 @@ export class Orchestrator {
     const merged = mergeAll(texts, { names: AGENTS, blind: this.#blindAnswers() });
     if (!merged) {
       this.#note('A synthesis did not follow the section format, so here they are in full:');
-      AGENTS.forEach((n, i) => this.out.write(`\n── ${n} ──\n${texts[i]}\n`));
+      AGENTS.forEach((n, i) => this.emit('output', { kind: 'raw', name: n, text: `── ${n} ──\n${texts[i]}` }));
       return ok;
     }
     const md = renderMerged(merged, { names: AGENTS, contested });
-    this.out.write(`\n${md}\n`);
+    this.emit('output', { kind: 'merged', text: md });
     // Model-written bullets travel as quoted data (<summary>), never with app authority.
     this.transcript.notice('duet merged both teammates\' independent syntheses. The merged result follows.', { kind: 'merged-synthesis', summaryText: md, summaryBy: AGENTS.join('+') });
     return ok;

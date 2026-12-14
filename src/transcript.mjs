@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -16,8 +17,10 @@ export class ContextFullError extends Error {
 }
 
 /** Append-only canonical event log. Source of truth for every provider's view. */
-export class Transcript {
+/** Emits `append` (the event) after every committed event, for live views. */
+export class Transcript extends EventEmitter {
   constructor({ file = null, events = [] } = {}) {
+    super();
     this.file = file;
     this.events = events;
   }
@@ -57,6 +60,7 @@ export class Transcript {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.appendFileSync(this.file, JSON.stringify(ev) + '\n');
     }
+    this.emit('append', ev);
     return ev;
   }
 

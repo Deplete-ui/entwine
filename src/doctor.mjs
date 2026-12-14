@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { Keychain, resolveKey, findPlaintextKeys } from './keychain.mjs';
+import { resolveClaude } from './providers/claude-bin.mjs';
 
 /**
  * `duet doctor`: tells a bad key from a bad transport from a bad model, without ever printing
@@ -34,15 +35,16 @@ export function describeKey(key) {
   return { ok: issues.length === 0, line: `XAI_API_KEY: ${key.length} chars, prefix "${key.trim().slice(0, 4)}"${issues.length ? ' — ' + issues.join('; ') : ''}` };
 }
 
-export function runDoctor({ grokModel, claudeBin = 'claude', baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1', out = process.stdout, keychain = new Keychain() } = {}) {
+export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1', out = process.stdout, keychain = new Keychain() } = {}) {
   const say = (ok, msg) => out.write(`${ok === null ? '·' : ok ? '✓' : '✗'} ${msg}\n`);
   let healthy = true;
 
   say(null, `node ${process.version}; NODE_USE_ENV_PROXY=${process.env.NODE_USE_ENV_PROXY ?? '(unset)'}; HTTPS_PROXY ${process.env.HTTPS_PROXY || process.env.https_proxy ? 'set' : 'unset'}`);
 
-  const v = spawnSync(claudeBin, ['--version'], { encoding: 'utf8', timeout: 20_000 });
+  const v = spawnSync(claude.command, [...claude.prefix, '--version'], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, ...claude.env }, windowsHide: true });
   const cliOk = v.status === 0;
-  say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}). Install Claude Code and sign in.`);
+  const where = claude.missing ? 'not found on PATH or in the usual install locations' : `${claude.via ?? claude.path} (${claude.source}${claude.via ? `, runs ${claude.prefix[0] ?? claude.command}` : ''})`;
+  say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()} at ${where}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}); ${where}. Install Claude Code and sign in, or set DUET_CLAUDE_BIN to its full path.`);
   healthy &&= cliOk;
 
   const kcProblem = keychain.unavailable();

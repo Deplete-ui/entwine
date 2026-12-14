@@ -1,0 +1,139 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HttpError } from './engine.mjs';
+
+export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
+const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const MAX_BODY = 1 << 20;
+
+/**
+ * The engine's local server: the desktop window (and, if you want, a browser tab) is a client.
+ * It can spend money and read your conversations, so:
+ * - it binds to loopback only;
+ * - every request needs the session token: an HttpOnly cookie set by /app?k=<token>, or a
+ *   Bearer header. The token is random per launch and only the launcher knows it;
+ * - the Host header must be our own loopback address (blocks DNS rebinding);
+ * - state-changing calls are POST + JSON with a same-origin Origin (blocks cross-site forms);
+ * - the UI is served with a strict CSP and no inline script.
+ */
+export function startServer({ engine, host = '127.0.0.1', port = 0, token = crypto.randomBytes(32).toString('base64url'), uiDir = UI_DIR } = {}) {
+  const clients = new Set();
+  const tokenBuf = Buffer.from(token);
+  const authed = (req) => {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const cookie = /(?:^|;\s*)duet_token=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+    const got = Buffer.from(bearer ?? cookie ?? '');
+    return got.length === tokenBuf.length && crypto.timingSafeEqual(got, tokenBuf);
+  };
+
+  const onEvent = (type, data) => {
+    const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of clients) res.write(frame);
+  };
+  engine.on('event', onEvent);
+
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body, headers = {}) => {
+      const json = typeof body !== 'string';
+      res.writeHead(status, { 'content-type': json ? 'application/json' : 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
+      res.end(json ? JSON.stringify(body) : body);
+    };
+    try {
+      const addr = server.address();
+      const allowedHosts = [`127.0.0.1:${addr.port}`, `localhost:${addr.port}`, `[::1]:${addr.port}`];
+      if (!allowedHosts.includes(req.headers.host)) return send(421, 'wrong host');
+      const url = new URL(req.url, `http://${req.headers.host}`);
+
+      if (req.method === 'GET' && url.pathname === '/app') {
+        const k = Buffer.from(url.searchParams.get('k') ?? '');
+        if (k.length !== tokenBuf.length || !crypto.timingSafeEqual(k, tokenBuf)) return send(401, 'bad or missing token');
+        return send(302, '', { location: '/', 'set-cookie': `duet_token=${token}; HttpOnly; SameSite=Strict; Path=/` });
+      }
+      if (!authed(req)) return send(401, 'duet: open this through the duet app (or the link `duet serve` printed).');
+
+      if (req.method === 'GET' && STATIC[url.pathname]) {
+        const [file, type] = STATIC[url.pathname];
+        return send(200, fs.readFileSync(path.join(uiDir, file), 'utf8'), { 'content-type': type, 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-content-type-options': 'nosniff' });
+        res.write(`event: state\ndata: ${JSON.stringify(engine.state())}\n\n`);
+        clients.add(res);
+        const ping = setInterval(() => res.write(': ping\n\n'), 20_000);
+        req.on('close', () => { clearInterval(ping); clients.delete(res); });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/state') return send(200, engine.state());
+      if (req.method === 'GET' && url.pathname === '/api/sessions') return send(200, engine.sessions());
+      if (req.method === 'GET' && url.pathname === '/api/markdown') return send(200, { markdown: engine.markdown() });
+
+      if (req.method !== 'POST') return send(404, 'not found');
+      const origin = req.headers.origin;
+      if (origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) return send(403, 'cross-origin request refused');
+      if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return send(415, 'send JSON');
+      const body = await readJson(req);
+      const routes = {
+        '/api/ask': () => engine.ask(body.text, body.to),
+        '/api/collab': () => engine.collab(body.topic, body.rounds),
+        '/api/synth': () => engine.synth({ judge: Boolean(body.judge) }),
+        '/api/review': () => engine.review(body.target),
+        '/api/trim': () => engine.trim({ summarize: body.summarize !== false }),
+        '/api/abort': () => ({ aborted: engine.abort() }),
+        '/api/open': () => engine.open(body.name ?? null),
+        '/api/settings': () => engine.setSettings(body),
+        '/api/key': () => engine.setKey(body.value),
+        '/api/export': () => engine.exportObsidian(),
+      };
+      const route = routes[url.pathname];
+      if (!route) return send(404, 'not found');
+      return send(200, route());
+    } catch (e) {
+      return send(e.status ?? 500, { error: e.message });
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      const { port: p } = server.address();
+      const origin = `http://${host.includes(':') ? `[${host}]` : host}:${p}`;
+      resolve({
+        server,
+        port: p,
+        token,
+        origin,
+        url: `${origin}/app?k=${token}`,
+        close: () => new Promise((r) => {
+          engine.off('event', onEvent);
+          for (const c of clients) c.end();
+          server.close(() => r());
+          server.closeAllConnections?.();
+        }),
+      });
+    });
+  });
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { chunks.length = 0; reject(new HttpError(413, 'request too large')); return; } // drain, don't buffer
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (size > MAX_BODY) return;
+      if (!chunks.length) return resolve({});
+      try {
+        const v = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+      } catch { reject(new HttpError(400, 'bad JSON')); }
+    });
+    req.on('error', reject);
+  });
+}

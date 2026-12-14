@@ -15,6 +15,28 @@ DUET_MOCK=1 node duet/bin/duet.mjs              # offline demo, no keys
 node duet/bin/duet.mjs doctor                   # diagnose CLI, key, proxy, model
 ```
 
+## Desktop app (Electron 45)
+
+The same engine in a window: both teammates stream side by side, the round line shows where a
+collaboration stands, past conversations are in the sidebar, and keys, vault and spending cap
+are under Settings (the key goes to your OS keychain, never a file).
+
+```bash
+cd duet/desktop
+npm install        # once: fetches Electron 45.6.1
+npm start
+node ../bin/duet.mjs serve      # or: the same screen in your browser (prints a private link)
+```
+
+Needs Node 20+ (for npm), and Claude Code installed and signed in on the same machine. duet
+finds `claude` even when the app is launched from the Start menu or Finder; if it can't, set
+`DUET_CLAUDE_BIN` to its full path. Not yet packaged as an installer.
+
+How it fits together: `src/engine.mjs` runs the conversation and emits events; the terminal
+(`src/terminal-view.mjs`) and a loopback-only server (`src/server.mjs`, random per-launch
+token, Host/Origin checks, strict CSP) are two views of it. The window (`desktop/main.cjs`) is a
+sandboxed page with no Node access that talks only to that server.
+
 Inside the REPL:
 
 | Command | What happens |

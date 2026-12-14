@@ -179,6 +179,18 @@ compound bullets.
 
 ## 9. P3 (from the teammates' plan)
 
+0. ✅ **Desktop app, step 1 (2026-12-14).** The engine no longer draws: the orchestrator emits
+   events and the transcript emits appends. The terminal is one view (`terminal-view.mjs`); a
+   loopback server (`server.mjs`) feeding a web UI (`ui/`) is another, and an Electron 45.6.1
+   shell (`desktop/`) wraps that UI in a hardened window (sandboxed renderer, no Node, no
+   preload, navigation locked to the local origin, every permission denied except clipboard
+   write). `duet serve` shows the same UI in a browser. Claude launch is resolved for desktop
+   use: GUI apps don't inherit the shell PATH, and Windows npm installs are `.cmd` shims that
+   Node can't spawn without a shell, so duet reads the shim and runs its real target (with
+   Electron as Node when inside the app). Verified: 82 unit tests; the Electron app driven end
+   to end with mocks and with the real Claude CLI and Grok API. **Not yet run on Windows or
+   macOS.** Next: run it on the Windows PC, then an installer (electron-builder), then optional
+   phone access (opt-in LAN bind with pairing).
 1. Resolve the MCP note's §10 decisions, then rerun its `/collab` review (§7.4).
 2. A third provider (Gemini or local) dropped into the existing N slots with no two-model special cases.
 3. The MCP broker, implemented against the §8 test plan, only once the note has landed.

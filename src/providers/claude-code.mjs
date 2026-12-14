@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { projectPrompt, systemPrompt } from '../transcript.mjs';
+import { resolveClaude } from './claude-bin.mjs';
 
 /**
  * Claude via the official `claude` CLI in headless mode, so it rides the user's existing
@@ -13,9 +14,11 @@ import { projectPrompt, systemPrompt } from '../transcript.mjs';
  */
 export class ClaudeCodeProvider {
   // Empty scratch cwd: no project CLAUDE.md or local context leaks into the chat lane.
-  constructor({ bin = process.env.DUET_CLAUDE_BIN || 'claude', model = process.env.DUET_CLAUDE_MODEL || null, cwd = null, spawnFn = spawn } = {}) {
+  // `bin` given: run exactly that. Otherwise find it (PATH, installer locations, Windows shims).
+  constructor({ bin = null, model = process.env.DUET_CLAUDE_MODEL || null, cwd = null, spawnFn = spawn } = {}) {
     this.name = 'claude';
-    this.bin = bin;
+    this.launch = bin ? { command: bin, prefix: [], env: {}, path: bin, source: 'option' } : resolveClaude();
+    this.bin = this.launch.path;
     this.model = model;
     this.cwd = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'duet-claude-'));
     this.spawnFn = spawnFn; // injectable for tests
@@ -62,7 +65,8 @@ export class ClaudeCodeProvider {
 
   async *#run(args, input, signal) {
     // The prompt goes over stdin, never argv: one argument is capped at 128 KiB (MAX_ARG_STRLEN).
-    const child = this.spawnFn(this.bin, args, { cwd: this.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    const { command, prefix, env } = this.launch;
+    const child = this.spawnFn(command, [...prefix, ...args], { cwd: this.cwd, env: { ...childEnv(), ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const onAbort = () => child.kill('SIGTERM');
     signal?.addEventListener('abort', onAbort, { once: true });
     let stderr = '';
