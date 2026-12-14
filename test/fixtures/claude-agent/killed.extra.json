@@ -1,0 +1,13 @@
+{
+  "code": 1,
+  "approveRequests": [
+    {
+      "tool_name": "Write",
+      "input": {
+        "file_path": "CWD\\kill.txt",
+        "content": "x"
+      },
+      "tool_use_id": "toolu_013ctNhXHUJoLAtbCkGSeoma"
+    }
+  ]
+}

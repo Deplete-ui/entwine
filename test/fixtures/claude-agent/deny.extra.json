@@ -1,0 +1,13 @@
+{
+  "code": 0,
+  "approveRequests": [
+    {
+      "tool_name": "Write",
+      "input": {
+        "file_path": "CWD\\made.txt",
+        "content": "hub-ok"
+      },
+      "tool_use_id": "toolu_01L8tmak1AzrjfbJEux8rMYu"
+    }
+  ]
+}
