@@ -227,12 +227,14 @@ The user wants small animated "bot" avatars for every model that's on, in one co
 
 - **My call:** one avatar family drawn in code (inline SVG + CSS, no dependency, no license to
   track). Every member shares the same eyes, glow, and motion; only its shape and color differ
-  (Claude: soft blob, orange; Grok: cut diamond, blue; a new provider gets a new shape and color).
+  (chosen by the user: Claude is an orange crab, Grok a glowing blue "void jellyfish" with an orbit ring; a new provider gets its own creature in the same style). These are original drawings, not copies of any company mascot.
   A new model therefore never looks out of place.
 - **The motion is the status:** idle (breathe, blink, glance), thinking (slow orbit ring),
   working (fast ring, bob), waiting for the user (hop plus an amber dot), off (dimmed, asleep).
   The same states drive the Activity view. Motion stops under the OS "reduce motion" setting.
 - Shown in the sidebar member list, beside each message, and on each Activity row.
+- **Eyes (chosen by the user): pills.** Solid capsules that change shape with the state: tall when idle, uneven and looking up when thinking, squinting and scanning when working, wide when waiting, closed when off. They blink at random, and idle eyes follow the mouse cursor. Arm and tentacle motion stays gentle (the user asked for relaxed crab arms).
+- **Reference:** `2026-12-14-avatars-reference.html` beside this file is the approved look and motion; open it in a browser.
 - **Optional skins later**, one skin applied to all members at once so the theme stays uniform:
   DiceBear "Bottts" (by Pablo Stanley; DiceBear lists it as free for personal and commercial use),
   or a CC BY robot from the Rive community (needs credit to its creator and the Rive runtime as a
