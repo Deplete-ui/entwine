@@ -87,7 +87,7 @@ export class ClaudeCodeProvider {
           }
           // apiKeySource "none" = signed in with a Claude plan (no per-call charge); anything else is a billed key.
           if (j.apiKeySource !== undefined) this.billed = j.apiKeySource !== 'none';
-          if (j.claude_code_version) yield { type: 'meta', cliVersion: j.claude_code_version };
+          if (j.claude_code_version || j.model) yield { type: 'meta', cliVersion: j.claude_code_version, model: j.model };
         } else if (isToolUse(j)) {
           throw new ToolUseError('claude lane attempted tool use; turn refused and process killed');
         } else if (j.type === 'stream_event' && j.event?.type === 'content_block_delta' && j.event.delta?.type === 'text_delta') {

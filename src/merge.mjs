@@ -15,7 +15,7 @@ export const SYNTH_FORMAT = [
   '## Agreed',
   '## Open questions',
   '## Plan',
-  'One short, self-contained claim or step per bullet (no nested bullets, no preamble, nothing after the Plan list).',
+  'One short, self-contained claim or step per bullet, under 25 words (split compound points into separate bullets; no nested bullets, no preamble, nothing after the Plan list).',
 ].join('\n');
 
 const STOP = new Set('the a an and or but of to in on for with at by from as is are be been being it its this that these those we you they i our your their not no yes can could should would will may might must do does did have has had than then so if into about over under more most less least very just also only use using via per each both either any all some such which who what when where why how there here was were ship build write add start make keep move implement create'.split(' ')); // generic plan verbs carry no content
@@ -70,6 +70,8 @@ const SHORT = 4;             // "short" = at most this many content words
 // on a live 3-round transcript (reviews/p2-collab.jsonl): synthesized bullets add elaboration
 // words that were never in the openings, so a high bar marks everything "reached in discussion".
 const INDEPENDENT = 0.4;
+// A one-sided point whose content words are at least this much inside another teammate's bullet.
+const COVERED = 0.75;
 
 /** IDF weights over every bullet in both syntheses: distinctive words count more than "ship". */
 function idfWeights(items) {
@@ -96,58 +98,115 @@ function matchScore(a, b, w) {
   return wov >= SAME_SHORT ? SAME : dice; // counts as a match, ranked below clear Dice matches
 }
 
-export function mergeSyntheses(a, b, { names = ['claude', 'grok'], blind = null } = {}) {
-  const pa = parseSynthesis(a), pb = parseSynthesis(b);
-  const empty = (p) => SECTIONS.every((sec) => !p[sec].length);
-  if (!pa || !pb || empty(pa) || empty(pb)) return null; // headings without bullets: don't pretend
-  const result = {};
-  const w = idfWeights(SECTIONS.flatMap((sec) => [...pa[sec], ...pb[sec]]));
+/**
+ * Cluster items from N lanes: best-scoring cross-lane pairs first (union-find), with at most one
+ * item per lane in a cluster. For two lanes this is greedy best-pair matching.
+ */
+export function clusterItems(lists, w) {
+  const items = lists.flatMap((list, lane) => list.map((text, i) => ({ lane, i, text })));
+  const pairs = [];
+  for (let x = 0; x < items.length; x++) for (let y = x + 1; y < items.length; y++) {
+    if (items[x].lane === items[y].lane) continue;
+    const sc = matchScore(items[x].text, items[y].text, w);
+    if (sc >= SAME) pairs.push([sc, x, y]);
+  }
+  pairs.sort((p, q) => q[0] - p[0]);
+  const parent = items.map((_, k) => k);
+  const find = (k) => (parent[k] === k ? k : (parent[k] = find(parent[k])));
+  const lanesOf = new Map(items.map((it, k) => [k, new Set([it.lane])]));
+  const simOf = new Map(items.map((_, k) => [k, 1]));
+  for (const [sc, x, y] of pairs) {
+    const rx = find(x), ry = find(y);
+    if (rx === ry) continue;
+    const lx = lanesOf.get(rx), ly = lanesOf.get(ry);
+    if ([...lx].some((l) => ly.has(l))) continue; // one item per lane per cluster
+    parent[ry] = rx;
+    lanesOf.set(rx, new Set([...lx, ...ly]));
+    simOf.set(rx, Math.min(simOf.get(rx), simOf.get(ry), sc));
+  }
+  const groups = new Map();
+  items.forEach((it, k) => {
+    const r = find(k);
+    if (!groups.has(r)) groups.set(r, { members: [], sim: simOf.get(r) });
+    groups.get(r).members.push(it);
+  });
+  // Stable order: by the first lane's position, then later lanes.
+  return [...groups.values()].sort((g, h) => (g.members[0].lane - h.members[0].lane) || (g.members[0].i - h.members[0].i));
+}
+
+/** N-lane merge. `blind` (optional) is each lane's blind round-1 answer, in lane order. */
+export function mergeAll(texts, { names, blind = null } = {}) {
+  const parsed = texts.map(parseSynthesis);
+  const empty = (p) => !p || SECTIONS.every((sec) => !p[sec].length);
+  if (parsed.some(empty)) return null; // missing format, or headings without bullets: don't pretend
+  const w = idfWeights(SECTIONS.flatMap((sec) => parsed.flatMap((p) => p[sec])));
+  const result = { names };
   for (const sec of SECTIONS) {
-    const A = pa[sec], B = pb[sec];
-    // Greedy best-pair matching above threshold.
-    const pairs = [];
-    A.forEach((x, i) => B.forEach((y, j) => { const s = matchScore(x, y, w); if (s >= SAME) pairs.push([s, i, j]); }));
-    pairs.sort((p, q) => q[0] - p[0]);
-    const usedA = new Set(), usedB = new Set(), shared = [];
-    for (const [s, i, j] of pairs) {
-      if (usedA.has(i) || usedB.has(j)) continue;
-      usedA.add(i); usedB.add(j);
-      let origin = null;
-      if (blind && sec !== 'open') {
-        const both = [A[i], B[j]].some((t) => Math.min(coverage(t, blind[0]), coverage(t, blind[1])) >= INDEPENDENT);
-        origin = both ? 'independent' : 'converged';
+    const shared = [], partial = [], only = [];
+    for (const g of clusterItems(parsed.map((p) => p[sec]), w)) {
+      const byLane = g.members.slice().sort((a, b) => a.lane - b.lane);
+      if (byLane.length === names.length) {
+        let origin = null;
+        if (blind && sec !== 'open') {
+          const reached = byLane.some((m) => Math.min(...blind.map((b) => coverage(m.text, b))) >= INDEPENDENT);
+          origin = reached ? 'independent' : 'converged';
+        }
+        shared.push({ text: byLane.map((m) => m.text), sim: g.sim, origin });
+      } else if (byLane.length > 1) {
+        partial.push({ by: byLane.map((m) => names[m.lane]), text: byLane.map((m) => m.text) });
+      } else {
+        only.push({ by: names[byLane[0].lane], text: byLane[0].text, lane: byLane[0].lane });
       }
-      shared.push({ text: [A[i], B[j]], sim: s, origin });
     }
-    result[sec] = {
-      shared,
-      only: [
-        ...A.filter((_, i) => !usedA.has(i)).map((text) => ({ by: names[0], text })),
-        ...B.filter((_, j) => !usedB.has(j)).map((text) => ({ by: names[1], text })),
-      ],
-    };
+    // Granularity: one teammate may state as a short bullet what another folded into a longer one.
+    // A one-sided point mostly contained in some other teammate's bullet is marked, not hidden.
+    for (const o of only) {
+      const coveredBy = parsed
+        .map((p, lane) => (lane !== o.lane && p[sec].some((t) => tokens(o.text).size >= 3 && coverage(o.text, t) >= COVERED) ? names[lane] : null))
+        .filter(Boolean);
+      if (coveredBy.length) o.coveredBy = coveredBy;
+      delete o.lane;
+    }
+    result[sec] = { shared, partial, only };
   }
   return result;
 }
 
-export function renderMerged(m, { names = ['claude', 'grok'] } = {}) {
-  const lines = ['## Joint synthesis', `_Merged by duet from ${names[0]}'s and ${names[1]}'s independent syntheses. Neither model edited the other's. Matching and the blind-opening check are lexical heuristics, so check the one-sided items._`, ''];
+/** Two-lane convenience wrapper (kept for callers and tests). */
+export function mergeSyntheses(a, b, { names = ['claude', 'grok'], blind = null } = {}) {
+  return mergeAll([a, b], { names, blind });
+}
+
+const listNames = (ns) => (ns.length <= 2 ? ns.join(' and ') : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`);
+
+/** Render a merge. `contested`: the last round's still-disputed points, from convergence. */
+export function renderMerged(m, { names = m.names ?? ['claude', 'grok'], contested = null } = {}) {
+  const everyone = names.length === 2 ? 'both' : 'all';
+  const lines = ['## Joint synthesis', `_Merged by duet from ${listNames(names)}'s independent syntheses. No model edited another's. Matching and the blind-opening check are lexical heuristics, so check the one-sided items._`, ''];
   for (const sec of SECTIONS) {
-    const { shared, only } = m[sec];
-    if (!shared.length && !only.length) continue;
+    const { shared, partial = [], only } = m[sec];
+    if (!shared.length && !partial.length && !only.length) continue;
     lines.push(`### ${TITLES[sec]}`);
     for (const s of shared) {
-      const tag = s.origin === 'independent' ? ' _(both · already in both blind openings)_' : s.origin === 'converged' ? ' _(both · reached in discussion)_' : ' _(both)_';
-      // Neutral wording rule: near-identical → the shorter phrasing; otherwise both, each credited.
+      const tag = s.origin === 'independent' ? ` _(${everyone} · already in ${everyone === 'both' ? 'both' : 'all'} blind openings)_` : s.origin === 'converged' ? ` _(${everyone} · reached in discussion)_` : ` _(${everyone})_`;
+      // Neutral wording rule: near-identical → the shortest phrasing; otherwise every wording, credited.
       const wording = s.sim >= 0.8
-        ? (s.text[0].length <= s.text[1].length ? s.text[0] : s.text[1])
-        : `${names[0]}: ${s.text[0]}\n  ${names[1]}: ${s.text[1]}`;
+        ? s.text.reduce((x, y) => (y.length < x.length ? y : x))
+        : s.text.map((t, i) => `${i ? '  ' : ''}${names[i]}: ${t}`).join('\n');
       lines.push(`- ${wording}${tag}`);
     }
-    for (const o of only) lines.push(`- ${o.text} _(${o.by} only)_`);
+    for (const p of partial) lines.push(`- ${p.text.map((t, i) => `${i ? '  ' : ''}${p.by[i]}: ${t}`).join('\n')} _(${listNames(p.by)})_`);
+    for (const o of only) lines.push(`- ${o.text} _(${o.coveredBy ? `${o.by} · also inside ${listNames(o.coveredBy)}'s broader point` : `${o.by} only`})_`);
     lines.push('');
   }
-  const counts = SECTIONS.reduce((c, s) => ({ shared: c.shared + m[s].shared.length, only: c.only + m[s].only.length }), { shared: 0, only: 0 });
-  lines.push(`_${counts.shared} shared point(s), ${counts.only} raised by one teammate only._`);
+  if (contested?.length) {
+    lines.push('### Still contested (from the last round\'s positions)');
+    for (const c of contested) lines.push(`- ${c.text}${c.reason ? ` (${c.reason})` : ''} _(raised by ${listNames(c.by)})_`);
+    lines.push('');
+  }
+  const count = (k) => SECTIONS.reduce((n, sec) => n + (m[sec][k]?.length ?? 0), 0);
+  const covered = SECTIONS.reduce((n, sec) => n + m[sec].only.filter((o) => o.coveredBy).length, 0);
+  const oneSided = count('only') + count('partial') - covered;
+  lines.push(`_${count('shared')} shared point(s), ${covered} more stated by one teammate and folded into another's broader point, ${oneSided} raised by ${names.length === 2 ? 'one teammate' : 'some teammates'} only${contested?.length ? `, ${contested.length} still contested` : ''}._`);
   return lines.join('\n');
 }

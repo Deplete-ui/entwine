@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import { AGENTS, escapeUntrusted } from './transcript.mjs';
 import { Renderer, color } from './render.mjs';
+import { PaneRenderer } from './panes.mjs';
 import { otherOf } from './router.mjs';
 import { guardReply } from './guard.mjs';
 import { Budget, BudgetError } from './budget.mjs';
-import { mergeSyntheses, renderMerged, SYNTH_FORMAT } from './merge.mjs';
+import { mergeAll, renderMerged, SYNTH_FORMAT } from './merge.mjs';
+import { assessConvergence, probeFor, POSITIONS_FORMAT } from './convergence.mjs';
 
 /** Approximate chars of system prompt + framing added on top of the transcript, for projections. */
 const OVERHEAD_CHARS = 4000;
@@ -28,13 +30,14 @@ const SUMMARY_SYSTEM = [
  * - Roles that must be held by one model (blind judge, trim summarizer) rotate.
  */
 export class Orchestrator {
-  constructor({ providers, transcript, out = process.stdout, maxContextChars = Number(process.env.DUET_MAX_CONTEXT_CHARS || 200_000), budget = new Budget(), tty = out.isTTY }) {
+  constructor({ providers, transcript, out = process.stdout, maxContextChars = Number(process.env.DUET_MAX_CONTEXT_CHARS || 200_000), budget = new Budget(), tty = out.isTTY, panes = process.env.DUET_PANES !== '0' }) {
     this.providers = providers; // { claude, grok }
     this.transcript = transcript;
     this.out = out;
     this.maxContextChars = maxContextChars;
     this.budget = budget;
     this.tty = Boolean(tty);
+    this.panes = panes; // side-by-side when the terminal is wide enough
     this.controller = null;
     this.renderer = null;
   }
@@ -64,7 +67,9 @@ export class Orchestrator {
   }
 
   async #runLanes(jobs, { quiet = false } = {}) {
-    const renderer = new Renderer(this.out, { quiet, tty: this.tty, colors: this.tty });
+    // Every teammate visible at once when there's room; status line + Tab on narrow terminals.
+    const usePanes = this.panes && this.tty && !quiet && PaneRenderer.fits(jobs.length, this.out.columns ?? 80);
+    const renderer = usePanes ? new PaneRenderer(this.out, { colors: this.tty }) : new Renderer(this.out, { quiet, tty: this.tty, colors: this.tty });
     this.renderer = renderer;
     this.controller = new AbortController();
     const { signal } = this.controller;
@@ -91,7 +96,10 @@ export class Orchestrator {
         else if (d.type === 'usage') {
           Object.assign(meta, { inputTokens: d.inputTokens, outputTokens: d.outputTokens, costUsd: d.costUsd, billed: d.billed, model: d.model || meta.model });
           if (d.reasoningTokens) meta.reasoningTokens = d.reasoningTokens;
-        } else if (d.type === 'meta' && d.cliVersion) meta.cliVersion = d.cliVersion;
+        } else if (d.type === 'meta') {
+          if (d.cliVersion) meta.cliVersion = d.cliVersion;
+          if (d.model && !meta.model) meta.model = d.model;
+        }
       }
       meta.ms = Math.round(performance.now() - t0);
       this.budget.record(name, meta);
@@ -138,22 +146,37 @@ export class Orchestrator {
   }
 
   /**
-   * Collaboration: round 1 is blind (both answer in parallel without seeing each other), then
-   * each further round both respond to each other's previous answers, again in parallel, so
-   * neither ever goes first or gets the last word. Ends in a joint synthesis.
+   * Collaboration: round 1 is blind (all teammates answer in parallel without seeing each other),
+   * then each further round everyone responds to everyone's previous answers, again in parallel,
+   * so nobody goes first or gets the last word. From round 2 each teammate posts a Positions
+   * block; duet diffs them (convergence), probes what's still contested, and stops early once
+   * nothing is, or once the budget can't cover another round. Ends in a joint synthesis that
+   * carries the contested set.
    */
-  async collab(topic, rounds = 2) {
+  async collab(topic, rounds = 3) {
     this.transcript.assertFits(this.maxContextChars, topic);
-    this.transcript.append('user', topic, { mode: `collab x${rounds}` });
-    this.transcript.directive(`Round 1 of ${rounds} (blind): you are both answering in parallel and cannot see each other's answer yet. Give your own best answer.`, 'blind');
+    this.transcript.append('user', topic, { mode: `collab up to ${rounds}` });
+    this.transcript.directive(`Round 1 of up to ${rounds} (blind): you are all answering in parallel and cannot see each other's answers yet. Give your own best answer.`, 'blind');
     let ok = await this.turn(AGENTS, { what: 'round 1' });
-    if (ok.length < 2) return this.#paused('round 1', ok);
+    if (ok.length < AGENTS.length) return this.#paused('round 1', ok);
+    let contested = null;
     for (let r = 2; r <= rounds; r++) {
-      this.transcript.directive(`Round ${r} of ${rounds}: you have both seen each other's previous answers and are again answering in parallel. Work as teammates: keep and credit what's strong in your teammate's answer, say what you think is wrong or missing and why, and update your own position. Say explicitly where you changed your mind.`, 'round');
-      ok = await this.turn(AGENTS, { what: `round ${r}` });
-      if (ok.length < 2) return this.#paused(`round ${r}`, ok);
+      this.transcript.directive(`Round ${r} of up to ${rounds}: you have all seen each other's previous answers and are again answering in parallel. Work as teammates: keep and credit what's strong in your teammate's answer, say what you think is wrong or missing and why, and update your own position. Say explicitly where you changed your mind.${probeFor(contested ?? [])}\n${POSITIONS_FORMAT}`, 'round');
+      try {
+        ok = await this.turn(AGENTS, { what: `round ${r}` });
+      } catch (e) {
+        if (!(e instanceof BudgetError)) throw e;
+        this.#note(`${e.message}\nStopping rounds early and moving to the joint synthesis.`);
+        break;
+      }
+      if (ok.length < AGENTS.length) return this.#paused(`round ${r}`, ok);
+      const c = assessConvergence(AGENTS.map((name) => ({ name, text: this.transcript.lastBy(name).text })));
+      contested = c.contested;
+      this.transcript.notice(`Convergence after round ${r}: ${c.status}.`, { kind: 'convergence', hidden: true, round: r, status: c.status, contested: c.contested, missing: c.missing });
+      this.#note(convergenceLine(c, r, rounds));
+      if (c.status === 'converged') break;
     }
-    return this.jointSynthesis();
+    return this.jointSynthesis({ contested });
   }
 
   #paused(stage, ok) {
@@ -178,7 +201,7 @@ export class Orchestrator {
    * Both teammates write a synthesis independently and in parallel; duet merges them in code.
    * Falls back to one blind judge if the budget can't cover two syntheses.
    */
-  async jointSynthesis() {
+  async jointSynthesis({ contested = null } = {}) {
     try {
       await this.budget.assertCanAfford(this.providers, AGENTS, this.transcript.contextChars() + OVERHEAD_CHARS, 'a joint synthesis');
     } catch (e) {
@@ -190,14 +213,14 @@ export class Orchestrator {
     this.#note('\nBoth teammates are writing independent syntheses; duet will merge them (full text goes to the log)…');
     const ok = await this.turn(AGENTS, { quiet: true, what: 'the joint synthesis' });
     if (ok.length < 2) return this.#paused('joint synthesis', ok);
-    const [a, b] = AGENTS.map((n) => this.transcript.lastBy(n).text);
-    const merged = mergeSyntheses(a, b, { names: AGENTS, blind: this.#blindAnswers() });
+    const texts = AGENTS.map((n) => this.transcript.lastBy(n).text);
+    const merged = mergeAll(texts, { names: AGENTS, blind: this.#blindAnswers() });
     if (!merged) {
-      this.#note('One synthesis did not follow the section format, so here are both in full:');
-      AGENTS.forEach((n, i) => this.out.write(`\n── ${n} ──\n${[a, b][i]}\n`));
+      this.#note('A synthesis did not follow the section format, so here they are in full:');
+      AGENTS.forEach((n, i) => this.out.write(`\n── ${n} ──\n${texts[i]}\n`));
       return ok;
     }
-    const md = renderMerged(merged, { names: AGENTS });
+    const md = renderMerged(merged, { names: AGENTS, contested });
     this.out.write(`\n${md}\n`);
     // Model-written bullets travel as quoted data (<summary>), never with app authority.
     this.transcript.notice('duet merged both teammates\' independent syntheses. The merged result follows.', { kind: 'merged-synthesis', summaryText: md, summaryBy: AGENTS.join('+') });
@@ -267,6 +290,14 @@ export class Orchestrator {
     this.#note('no summary available; trimming without one.');
     return this.transcript.commitTrim(plan);
   }
+}
+
+function convergenceLine(c, r, rounds) {
+  const left = rounds - r;
+  if (c.status === 'converged') return `◆ round ${r}: converged. Nobody disputes anything.${left ? ` Skipping the remaining ${left} round(s).` : ''}`;
+  if (c.status === 'unknown') return `◆ round ${r}: can't tell yet: ${c.missing.join(' and ')} didn't post a Positions block.${left ? ' Continuing.' : ''}`;
+  const pts = c.contested.map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 67)}...` : p.text}" (${p.by.join(', ')})`).join('; ');
+  return `◆ round ${r}: ${c.contested.length} point(s) still contested: ${pts}. ${left ? `Probing them in round ${r + 1}.` : 'Carrying them into the joint synthesis.'}`;
 }
 
 function pick(o, keys) { return Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]])); }

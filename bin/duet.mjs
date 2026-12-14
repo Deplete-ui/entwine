@@ -11,6 +11,8 @@ import { MockProvider } from '../src/providers/mock.mjs';
 import { color } from '../src/render.mjs';
 import { runDoctor } from '../src/doctor.mjs';
 import { Budget } from '../src/budget.mjs';
+import { Keychain, resolveKey, KEYS } from '../src/keychain.mjs';
+import { exportToVault, resolveVault } from '../src/obsidian.mjs';
 
 // Node's fetch ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 is set at startup. Behind a proxy
 // (corporate network, cloud sandbox) that silently breaks the Grok lane, so re-launch once with it.
@@ -42,20 +44,83 @@ duet — Claude and Grok as teammates in one terminal
                          and the judge role rotates between the two models
   /trim [--no-summary]   drop old context in one logged cut, keeping a rotating-teammate summary
   /budget [usd]          show spend, or set the cap on billed spend
-  /lane [claude|grok]    switch which answer streams live (Tab does the same mid-answer)
+  /lane [claude|grok]    on narrow terminals, switch which answer streams live (Tab does the same);
+                         on wide ones every teammate is shown side by side (--no-panes to opt out)
   /target <claude|grok|both>  change the default target
   /model <claude|grok> <id>   switch model for a lane
   /doctor                diagnose the Claude CLI, xAI key, proxy and model
   /export <file.md>      write the transcript as Markdown
+  /export obsidian       file the synthesis + dissent (not the transcript) in your Obsidian vault
   /history               print the transcript
   /help, /quit           (Ctrl-C cancels a running turn; at the prompt it exits)
 
   One-shot:  duet "question"                 (asks both, prints, exits)
              duet --collab 2 "topic"         (runs a collaboration non-interactively)
   Options:   --max-usd <n>   cap billed spend (xAI; Claude too if it uses an API key)
+             --obsidian [--vault <path>]   after a one-shot run, export to the vault
+                             (vault: --vault, DUET_VAULT or OBSIDIAN_VAULT_PATH)
+             --no-panes      status line + Tab instead of side-by-side panes
              --resume <session.jsonl>   --out <file.jsonl>   --to <claude|grok|both>
+  Keys:      duet key set xai | duet key status | duet key delete xai
+             (stored in the OS keychain; XAI_API_KEY in the environment overrides it)
   Diagnose:  duet doctor
 `;
+
+/** Read a secret without echoing it (TTY), or from piped stdin. */
+async function readSecret(label) {
+  if (!process.stdin.isTTY) {
+    let s = '';
+    for await (const c of process.stdin) s += c;
+    return s.trim();
+  }
+  process.stderr.write(label);
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  return new Promise((resolve, reject) => {
+    let s = '';
+    const onData = (buf) => {
+      for (const ch of buf.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') { done(); return resolve(s.trim()); }
+        if (ch === '\u0003') { done(); return reject(new Error('cancelled')); }
+        if (ch === '\u007f' || ch === '\b') s = s.slice(0, -1);
+        else if (ch >= ' ') s += ch;
+      }
+    };
+    const done = () => { process.stdin.off('data', onData); process.stdin.setRawMode(false); process.stdin.pause(); process.stderr.write('\n'); };
+    process.stdin.on('data', onData);
+  });
+}
+
+function obsidianExport() {
+  const r = exportToVault({ vault: resolveVault(argv.vault), transcript });
+  process.stdout.write(`obsidian: wrote ${r.file}${r.isVault ? '' : ' (note: no .obsidian folder there; is that the vault root?)'}\n`);
+}
+
+async function keyCommand([op, name = 'xai']) {
+  const kc = new Keychain();
+  if (!KEYS[name]) { process.stderr.write(`unknown key "${name}" (known: ${Object.keys(KEYS).join(', ')})\n`); return 2; }
+  const problem = kc.unavailable();
+  if (op === 'status') {
+    const r = resolveKey(name, { keychain: kc });
+    process.stdout.write(`${name}: ${r.source ? `set (from ${r.source === 'env' ? KEYS[name] + ' env var' : kc.backend}), ${r.value.length} chars` : 'not set'}\nkeychain: ${kc.backend}${problem ? ` (unavailable: ${problem})` : ''}\n`);
+    return 0;
+  }
+  if (problem) { process.stderr.write(`no usable keychain: ${problem}.\nduet will not write keys to a plaintext file. Set ${KEYS[name]} in your environment instead.\n`); return 1; }
+  if (op === 'set') {
+    const v = await readSecret(`Paste your ${name} API key (input hidden): `);
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) {
+      process.stderr.write('that is a key ID (a UUID), not the secret key. Nothing was stored. The secret starts with "xai-" and is shown once, when you create the key at console.x.ai.\n');
+      return 1;
+    }
+    if (name === 'xai' && !v.startsWith('xai-')) process.stderr.write('warning: xAI secret keys start with "xai-"; storing it anyway\n');
+    kc.set(name, v);
+    process.stdout.write(`stored in ${kc.backend} as service "duet", account "${name}"\n`);
+    return 0;
+  }
+  if (op === 'delete') { process.stdout.write(kc.delete(name) ? 'deleted\n' : 'nothing to delete\n'); return 0; }
+  process.stderr.write('usage: duet key set|status|delete [xai]\n');
+  return 2;
+}
 
 function parseArgv(argv) {
   const o = { positional: [] };
@@ -64,6 +129,9 @@ function parseArgv(argv) {
     if (a === '--resume') o.resume = argv[++i];
     else if (a === '--debate' || a === '--collab') o.collab = Number(argv[++i]);
     else if (a === '--max-usd') o.maxUsd = Number(argv[++i]);
+    else if (a === '--no-panes') o.noPanes = true;
+    else if (a === '--vault') o.vault = argv[++i];
+    else if (a === '--obsidian') o.obsidian = true;
     else if (a === '--to') o.to = argv[++i];
     else if (a === '--out') o.out = argv[++i];
     else if (a === '-h' || a === '--help') o.help = true;
@@ -74,6 +142,7 @@ function parseArgv(argv) {
 
 const argv = parseArgv(process.argv.slice(2));
 if (argv.help) { process.stdout.write(HELP); process.exit(0); }
+if (argv.positional[0] === 'key') process.exit(await keyCommand(argv.positional.slice(1)));
 if (argv.positional[0] === 'doctor' && argv.positional.length === 1) {
   const grokModel = new XaiProvider().model;
   process.exit(runDoctor({ grokModel, claudeBin: process.env.DUET_CLAUDE_BIN || 'claude' }) ? 0 : 1);
@@ -81,11 +150,11 @@ if (argv.positional[0] === 'doctor' && argv.positional.length === 1) {
 
 const providers = process.env.DUET_MOCK
   ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
-  : { claude: new ClaudeCodeProvider(), grok: new XaiProvider() };
+  : { claude: new ClaudeCodeProvider(), grok: new XaiProvider({ apiKey: resolveKey('xai').value ?? undefined }) };
 
 const transcript = argv.resume ? Transcript.open(argv.resume) : new Transcript({ file: argv.out || Transcript.defaultFile() });
 const budget = new Budget({ maxUsd: Number.isFinite(argv.maxUsd) ? argv.maxUsd : Number(process.env.DUET_MAX_USD || Infinity) });
-const orch = new Orchestrator({ providers, transcript, budget });
+const orch = new Orchestrator({ providers, transcript, budget, ...(argv.noPanes ? { panes: false } : {}) });
 let defaultTargets = argv.to ? parseInput(`@${argv.to} x`).targets : [...AGENTS];
 
 for (const a of AGENTS) {
@@ -100,6 +169,7 @@ if (argv.positional.length) {
   let code = 0;
   try {
     if (argv.collab) code = (await orch.collab(text, argv.collab))?.length ? 0 : 1;
+    if (argv.obsidian) obsidianExport();
     else {
       const a = parseInput(text, defaultTargets);
       code = (await orch.say(a.text, a.targets)).length ? 0 : 1;
@@ -146,7 +216,7 @@ rl.on('line', (line) => {
   // /lane acts immediately; everything else waits for the running turn.
   const a = parseInput(line);
   if (a.kind === 'command' && a.name === 'lane') {
-    if (!orch.swapLane(AGENTS.includes(a.args[0]) ? a.args[0] : null)) process.stdout.write('nothing to switch to\n');
+    if (!orch.swapLane(AGENTS.includes(a.args[0]) ? a.args[0] : null)) process.stdout.write(orch.busy ? 'every lane is already visible (side-by-side panes)\n' : 'nothing to switch to\n');
     return;
   }
   queue = queue.then(() => handle(line)).catch((e) => process.stderr.write(color('red', `${e.message}\n`, process.stderr.isTTY))).then(() => { if (!rl.closed) prompt(); });
@@ -189,6 +259,7 @@ async function handle(line) {
       return;
     }
     case 'export': {
+      if (a.args[0] === 'obsidian') { obsidianExport(); return; }
       const f = a.args[0] || 'duet-transcript.md';
       fs.writeFileSync(f, transcript.toMarkdown());
       process.stdout.write(`wrote ${f}\n`);

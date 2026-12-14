@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { Keychain, resolveKey, findPlaintextKeys } from './keychain.mjs';
 
 /**
  * `duet doctor`: tells a bad key from a bad transport from a bad model, without ever printing
@@ -14,8 +15,8 @@ try { ids = JSON.parse(r.body).data?.flatMap((m) => [m.id, ...(m.aliases ?? [])]
 process.stdout.write(JSON.stringify({ status: r.status, error: ids ? null : r.body.slice(0, 300), ids }));
 `;
 
-function probe(baseUrl, viaProxy, env = process.env) {
-  const childEnv = { ...env, DUET_PROBE_URL: `${baseUrl}/models`, NODE_NO_WARNINGS: '1' };
+function probe(baseUrl, viaProxy, key, env = process.env) {
+  const childEnv = { ...env, XAI_API_KEY: key ?? '', DUET_PROBE_URL: `${baseUrl}/models`, NODE_NO_WARNINGS: '1' };
   if (viaProxy) childEnv.NODE_USE_ENV_PROXY = '1';
   else delete childEnv.NODE_USE_ENV_PROXY;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', PROBE], { env: childEnv, encoding: 'utf8', timeout: 20_000 });
@@ -33,7 +34,7 @@ export function describeKey(key) {
   return { ok: issues.length === 0, line: `XAI_API_KEY: ${key.length} chars, prefix "${key.trim().slice(0, 4)}"${issues.length ? ' — ' + issues.join('; ') : ''}` };
 }
 
-export function runDoctor({ grokModel, claudeBin = 'claude', baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1', out = process.stdout } = {}) {
+export function runDoctor({ grokModel, claudeBin = 'claude', baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1', out = process.stdout, keychain = new Keychain() } = {}) {
   const say = (ok, msg) => out.write(`${ok === null ? '·' : ok ? '✓' : '✗'} ${msg}\n`);
   let healthy = true;
 
@@ -44,14 +45,18 @@ export function runDoctor({ grokModel, claudeBin = 'claude', baseUrl = process.e
   say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}). Install Claude Code and sign in.`);
   healthy &&= cliOk;
 
-  const key = describeKey(process.env.XAI_API_KEY);
-  say(key.ok, key.line);
+  const kcProblem = keychain.unavailable();
+  say(kcProblem ? null : true, `keychain: ${keychain.backend}${kcProblem ? ` unavailable: ${kcProblem}` : ''}`);
+  const resolved = resolveKey('xai', { keychain });
+  const key = describeKey(resolved.value ?? undefined);
+  say(key.ok, `${key.line}${resolved.source ? ` (from ${resolved.source === 'env' ? 'the XAI_API_KEY env var, an explicit override' : 'the OS keychain'})` : ' (store one with: duet key set xai)'}`);
+  for (const f of findPlaintextKeys()) say(false, `plaintext xAI key found in ${f}. Move it with \`duet key set xai\`, then delete that line.`);
 
   const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   const routes = hasProxy ? [['direct', false], ['via proxy', true]] : [['direct', false]];
   let models = null;
   for (const [label, viaProxy] of routes) {
-    const r = probe(baseUrl, viaProxy);
+    const r = probe(baseUrl, viaProxy, resolved.value);
     const ok = r.status === 200;
     say(ok, `GET ${baseUrl}/models (${label}): ${r.status || 'no connection'}${r.error ? ` — ${r.error}` : ''}`);
     if (ok) models ??= r.ids;

@@ -157,16 +157,29 @@ N-slot panes" vs. "Build panes as N visible lanes") show up as two one-sided poi
 shared point. The output says so. It errs toward listing two points separately rather than merging
 two different claims.
 
-## 8. P2, as planned by the teammates
+## 8. P2 ✅ complete (2026-12-14), as planned by the teammates
 
-Written by Claude and Grok themselves in that live collaboration. Each credited the other and said
-where they'd changed their mind. Full transcript: `reviews/p2-collab.md`.
+Claude and Grok planned P2 themselves in a live collaboration (`reviews/p2-collab.md`): each
+credited the other and said where they'd changed their mind. Built in their order:
 
-1. **OS keychain** for keys: no plaintext keys on disk; env vars only as an explicit override. *(Both put this first in their blind openings.)*
-2. **Panes as N slots**, not a hardcoded pair: every lane visible at once, Tab kept for narrow terminals. *(Grok argued for this; Claude was persuaded that the fairness of the blind opening and the merge only shows when both lanes are visible.)*
-3. **N-generic convergence detection:** a claim-level diff, then a "still disagree on X?" probe, with early stop wired to the cost cap. The contested set goes to the code merge and is shown in the panes.
-4. **MCP design note only:** sandbox bounds, approval UX, and who runs when both teammates request a tool. Implementation is gated on the note. *(Grok: if P2 slips, this must not be cut.)*
-5. **Obsidian export** of the synthesis and the dissent, not the raw transcript. Cut first if P2 slips.
+| # | Item | Module | State |
+|---|---|---|---|
+| 1 | **OS keychain:** macOS Keychain (`security -i`), Linux Secret Service (`secret-tool`), Windows Credential Manager (advapi32 via PowerShell). The secret travels on stdin only, never argv. With no keychain, duet **refuses** rather than writing a file. An env var is an explicit override. `duet key set/status/delete`. A key ID (UUID) is refused with an explanation. Doctor reports where the key came from and flags plaintext keys in dotfiles. | `keychain.mjs` | ✅ Linux tested against a real gnome-keyring; macOS and Windows covered by unit tests only (**not yet run on a real Mac or Windows machine**) |
+| 2 | **Panes as N slots:** every teammate side by side as they answer. Rows commit to scrollback once every lane has filled them; only a small live region at the bottom is redrawn, with relative cursor-up (no scroll regions). A fast lane never waits beyond the screen height. Falls back to the status line + Tab on narrow terminals; `--no-panes` opts out. | `panes.mjs` | ✅ unit-tested with a virtual terminal, then verified live in a real pty with Claude and Grok streaming |
+| 3 | **N-generic convergence:** from round 2, each teammate posts a `### Positions` block. duet diffs them in code, **probes** every still-contested point by name in the next round, **stops early** once nobody disputes anything, and stops rounds early when the cost cap can't cover another. The contested set is carried into the merged synthesis. The merge itself is now N-lane (points shared by all, by some, or by one, each credited). | `convergence.mjs`, `merge.mjs` | ✅ live: the MCP review went from 3 contested points → 2 → 0 and stopped at round 4 |
+| 4 | **MCP design note:** written, reviewed by both teammates in a 4-round `/collab` (converged), and revised to v2 with every converged edit. **It hasn't "landed" yet**: §10 lists 5 decisions only the user can make. | `docs/MCP-DESIGN.md` | ✅ note; ⏳ your decisions |
+| 5 | **Obsidian export:** the synthesis and the dissent, not the raw transcript, written to `<vault>/duet/` with frontmatter and an `Index.md` link. It never overwrites a note. `/export obsidian`, or `--obsidian` after a one-shot run. | `obsidian.mjs` | ✅ live export to a test vault |
 
-**P3:** a third provider (Gemini or local) dropped into the N slots with no new two-model special
-cases, then MCP implementation if the design note holds up.
+**Also fixed along the way:** the Claude lane now reports its model; merge marks a one-sided
+point that sits inside a teammate's broader bullet ("also inside claude's broader point")
+instead of calling it unique; the synthesis format asks for bullets under 25 words, which reduces
+compound bullets.
+
+**Tests:** 68 unit (network-free) and 3 live (`npm run test:live`).
+
+## 9. P3 (from the teammates' plan)
+
+1. Resolve the MCP note's §10 decisions, then rerun its `/collab` review (§7.4).
+2. A third provider (Gemini or local) dropped into the existing N slots with no two-model special cases.
+3. The MCP broker, implemented against the §8 test plan, only once the note has landed.
+4. Smarter merge matching (semantic rather than lexical) if the one-sided noise keeps biting.

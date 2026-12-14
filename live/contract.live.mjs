@@ -1,13 +1,13 @@
 // Live contract tests against the real Claude Code CLI and xAI API. Not part of `npm test`:
 // they need a signed-in `claude` and (for Grok) XAI_API_KEY. Run: npm run test:live
-// DUET_LIVE_CLAUDE_MODEL picks the Claude model (default haiku, to keep it cheap).
+// DUET_LIVE_CLAUDE_MODEL picks the Claude model (defaults to the CLI's own default; pick a small one to keep it cheap).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ClaudeCodeProvider } from '../src/providers/claude-code.mjs';
 import { XaiProvider } from '../src/providers/xai.mjs';
 import { Transcript } from '../src/transcript.mjs';
 
-const model = process.env.DUET_LIVE_CLAUDE_MODEL || 'haiku';
+const model = process.env.DUET_LIVE_CLAUDE_MODEL || undefined;
 async function run(it) {
   const out = { text: '', usage: null, meta: [] };
   for await (const d of it) {
