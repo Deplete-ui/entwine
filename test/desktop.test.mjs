@@ -279,3 +279,27 @@ test('engine: a thread with a torn last line still opens', () => {
   e.openThread('chats', '2026-01-01T00-00-00');
   assert.equal(e.transcript.events.length, 1);
 });
+
+test('server: project and thread routes, with unsafe ids refused and the token required', async (t) => {
+  const e = engine();
+  const s = await startServer({ engine: e });
+  t.after(() => s.close());
+  const auth = { authorization: `Bearer ${s.token}` };
+  const json = { ...auth, 'content-type': 'application/json' };
+  assert.equal((await req(s.port, { path: '/api/projects' })).status, 401);
+  const made = await req(s.port, { method: 'POST', path: '/api/projects', headers: json, body: { name: 'Site', folder: projectDir() } });
+  assert.equal(made.status, 200);
+  assert.equal(JSON.parse(made.body).id, 'site');
+  assert.deepEqual(JSON.parse((await req(s.port, { path: '/api/projects', headers: auth })).body).map((p) => p.id), ['chats', 'site']);
+  assert.equal((await req(s.port, { method: 'POST', path: '/api/projects', headers: json, body: { name: 'x', folder: 'rel' } })).status, 400);
+  assert.equal((await req(s.port, { path: '/api/threads?project=..%2Fx', headers: auth })).status, 400);
+  assert.equal((await req(s.port, { path: '/api/threads?project=site', headers: auth })).status, 200);
+  const opened = await req(s.port, { method: 'POST', path: '/api/thread/open', headers: json, body: { project: 'site', thread: null } });
+  assert.equal(opened.status, 200);
+  assert.equal(JSON.parse(opened.body).project, 'site');
+  assert.equal((await req(s.port, { method: 'POST', path: '/api/thread/open', headers: json, body: { project: 'site', thread: '../../x' } })).status, 400);
+  const av = await req(s.port, { path: '/avatars.js', headers: auth });
+  assert.equal(av.status, 200);
+  assert.match(av.headers['content-type'], /javascript/);
+  assert.match(av.headers['content-security-policy'], /script-src 'self'/);
+});
