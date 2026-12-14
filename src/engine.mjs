@@ -79,7 +79,7 @@ export class Engine extends EventEmitter {
   /** Saved sessions, newest first, titled by their first question. */
   sessions(limit = 100) {
     const current = path.basename(this.transcript.file ?? '');
-    return this.workspace.listThreads('chats').slice(0, limit)
+    return this.workspace.listThreads('chats', { limit })
       .map(({ id, title, turns, mtime }) => ({ name: `${id}.jsonl`, title, turns, mtime }))
       .filter((s) => s.turns > 0 || s.name === current);
   }

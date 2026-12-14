@@ -126,7 +126,7 @@ import { createAvatar } from '/avatars.js';
   function fillAvatarSlots() {
     for (const a of msgAv) a.destroy();
     msgAv = [...$('log').querySelectorAll('.avslot')].map((slot) => {
-      const a = createAvatar(slot.dataset.m, { size: 24 });
+      const a = createAvatar(slot.dataset.m, { size: 24, live: false });
       slot.appendChild(a.el);
       return a;
     });
@@ -293,7 +293,9 @@ import { createAvatar } from '/avatars.js';
     $('projName').value = ''; $('projFolder').value = ''; $('projErr').textContent = '';
     $('projectDlg').showModal();
   });
-  $('createProject').addEventListener('click', async () => {
+  $('cancelProject').addEventListener('click', () => $('projectDlg').close());
+  $('projectForm').addEventListener('submit', async (e) => {
+    e.preventDefault(); // Enter or the Create button: create, and keep the dialog open on an error
     try {
       const p = await api('/api/projects', { name: $('projName').value.trim(), folder: $('projFolder').value.trim() });
       $('projectDlg').close();

@@ -79,12 +79,12 @@
   </form>
 </dialog>
 <dialog id="projectDlg">
-  <form method="dialog">
+  <form id="projectForm">
     <h2>New project</h2>
     <label>Name <input id="projName" type="text" placeholder="gainscape" spellcheck="false"></label>
     <label>Folder on this PC <input id="projFolder" type="text" placeholder="C:\Users\you\code\gainscape" spellcheck="false"></label>
     <p class="hint bad" id="projErr" role="alert"></p>
-    <div class="actions"><span class="grow"></span><button value="cancel" class="ghost">Cancel</button><button type="button" id="createProject" class="send">Create</button></div>
+    <div class="actions"><span class="grow"></span><button type="button" id="cancelProject" class="ghost">Cancel</button><button type="submit" id="createProject" class="send">Create</button></div>
   </form>
 </dialog>
 <div id="toast" role="status" aria-live="polite"></div>

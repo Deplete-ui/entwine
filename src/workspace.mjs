@@ -6,6 +6,9 @@ import { titleOf } from './obsidian.mjs';
 const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Thread ids: the timestamp names Transcript.defaultFile produces (with an optional -N), or a project-style id.
 const THREAD_ID = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-\d{1,3})?|[a-z0-9][a-z0-9-]{0,39})$/;
+// Older chat sessions may have any simple file name (the CLI's --out): accepted in Chats only, never with a leading dot.
+const LEGACY_CHAT_ID = /^[\w-][\w.-]{0,99}$/;
+const DEFAULT_THREAD_LIMIT = 100;
 const CHATS = { id: 'chats', name: 'Chats', folder: null, builtin: true };
 
 export class WorkspaceError extends Error {
@@ -49,17 +52,21 @@ export class Workspace {
     this.#write(this.#read().filter((p) => p.id !== id));
   }
 
-  listThreads(projectId) {
+  /** The newest `limit` threads of a project: names are sorted and cut before any file is read. */
+  listThreads(projectId, { limit = DEFAULT_THREAD_LIMIT } = {}) {
     const dir = this.#threadsDir(projectId);
     if (!fs.existsSync(dir)) return [];
+    const ok = idPattern(projectId);
     return fs.readdirSync(dir)
-      .filter((f) => f.endsWith('.jsonl') && THREAD_ID.test(f.slice(0, -6)))
-      .map((f) => ({ id: f.slice(0, -6), kind: 'chat', ...summarizeThread(path.join(dir, f)) }))
-      .sort((a, b) => b.id.localeCompare(a.id));
+      .filter((f) => f.endsWith('.jsonl') && ok(f.slice(0, -6)))
+      .map((f) => f.slice(0, -6))
+      .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+      .slice(0, limit)
+      .map((id) => ({ id, kind: 'chat', ...summarizeThread(path.join(dir, `${id}.jsonl`)) }));
   }
 
   threadFile(projectId, threadId) {
-    if (!THREAD_ID.test(String(threadId ?? ''))) throw new WorkspaceError(400, 'bad thread id');
+    if (!idPattern(projectId)(String(threadId ?? ''))) throw new WorkspaceError(400, 'bad thread id');
     return path.join(this.#threadsDir(projectId), `${threadId}.jsonl`);
   }
 
@@ -88,11 +95,18 @@ export class Workspace {
     return p;
   }
 
+  /** The saved projects. Only a missing registry means "none": anything else unreadable is an error, so it is never overwritten. */
   #read() {
-    try {
-      const list = JSON.parse(fs.readFileSync(this.registryFile, 'utf8'));
-      return Array.isArray(list) ? list.filter((p) => p && PROJECT_ID.test(p.id) && typeof p.name === 'string') : [];
-    } catch { return []; }
+    let raw;
+    try { raw = fs.readFileSync(this.registryFile, 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') return [];
+      throw new WorkspaceError(500, `can't read ${this.registryFile} (${e.code ?? e.message}); nothing was changed`);
+    }
+    let list;
+    try { list = JSON.parse(raw); } catch {
+      throw new WorkspaceError(500, `${this.registryFile} is not valid JSON: fix it or move it aside; nothing was changed`);
+    }
+    return Array.isArray(list) ? list.filter((p) => p && PROJECT_ID.test(p.id) && typeof p.name === 'string') : [];
   }
 
   #write(list) {
@@ -104,6 +118,8 @@ export class Workspace {
 }
 
 /** Title (the first question), model-turn count and mtime of a thread file; torn lines are skipped. */
+const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
+
 export function summarizeThread(file) {
   let first = null; let turns = 0;
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {

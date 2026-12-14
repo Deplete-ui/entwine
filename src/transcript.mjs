@@ -26,11 +26,14 @@ export class Transcript extends EventEmitter {
   }
 
   static open(file) {
-    const events = fs.existsSync(file)
-      ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) // a torn line from a crash mid-write is skipped
-      : [];
-    return new Transcript({ file, events });
+    const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    const events = raw.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); // a torn line from a crash mid-write is skipped
+    const t = new Transcript({ file, events });
+    t.#tornTail = raw.length > 0 && !raw.endsWith('\n'); // the next write must start on a fresh line
+    return t;
   }
+
+  #tornTail = false;
 
   static defaultFile(dir = path.join(os.homedir(), '.duet', 'sessions')) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -58,7 +61,8 @@ export class Transcript extends EventEmitter {
     this.events.push(ev);
     if (this.file) {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.appendFileSync(this.file, JSON.stringify(ev) + '\n');
+      fs.appendFileSync(this.file, (this.#tornTail ? '\n' : '') + JSON.stringify(ev) + '\n');
+      this.#tornTail = false;
     }
     this.emit('append', ev);
     return ev;

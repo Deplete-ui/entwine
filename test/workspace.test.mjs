@@ -68,3 +68,44 @@ test('workspace: a torn last line is skipped when summarizing a thread', () => {
   const s = summarizeThread(file);
   assert.equal(s.turns, 1); assert.equal(s.title, 'first question');
 });
+
+// ---- final-review fixes --------------------------------------------------------------------
+
+test('transcript: after a torn last line, the next event starts on its own line and survives a reopen', async () => {
+  const { Transcript } = await import('../src/transcript.mjs');
+  const file = path.join(tmp(), 't.jsonl');
+  fs.writeFileSync(file, line({ id: 'a', author: 'user', text: 'one' }) + '{"author":"cla');
+  const t = Transcript.open(file);
+  t.append('user', 'two');
+  assert.deepEqual(Transcript.open(file).events.map((e) => e.text), ['one', 'two']);
+});
+
+test('workspace: listing threads reads at most the newest `limit` files', () => {
+  const home = tmp();
+  const dir = path.join(home, 'sessions'); fs.mkdirSync(dir);
+  for (let i = 0; i < 105; i++) fs.writeFileSync(path.join(dir, `2026-01-01T00-${String(Math.floor(i / 60)).padStart(2, '0')}-${String(i % 60).padStart(2, '0')}.jsonl`), '');
+  const list = new Workspace({ home }).listThreads('chats', { limit: 100 });
+  assert.equal(list.length, 100);
+  assert.ok(list[0].id > list[99].id, 'newest first');
+});
+
+test('workspace: an unreadable projects.json is reported, never overwritten', () => {
+  const home = tmp();
+  fs.writeFileSync(path.join(home, 'projects.json'), '[{"id":"keep","name":"Keep"'); // a hand-edit gone wrong
+  const ws = new Workspace({ home });
+  assert.equal(status(() => ws.createProject({ name: 'New', folder: folder() })), 500);
+  assert.equal(status(() => ws.listProjects()), 500);
+  assert.equal(fs.readFileSync(path.join(home, 'projects.json'), 'utf8'), '[{"id":"keep","name":"Keep"');
+});
+
+test('workspace: legacy chat sessions with free-form names still list and open; traversal is still refused', () => {
+  const home = tmp();
+  const dir = path.join(home, 'sessions'); fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'My_Notes.jsonl'), line({ author: 'user', text: 'hi' }));
+  fs.writeFileSync(path.join(dir, 'a.b.jsonl'), '');
+  const ws = new Workspace({ home });
+  assert.deepEqual(ws.listThreads('chats').map((t) => t.id).sort(), ['My_Notes', 'a.b']);
+  assert.equal(ws.threadFile('chats', 'My_Notes'), path.join(dir, 'My_Notes.jsonl'));
+  for (const bad of ['..', '../x', 'a/b', 'a\\b', '.hidden']) assert.equal(status(() => ws.threadFile('chats', bad)), 400, bad);
+  assert.equal(status(() => ws.threadFile('chats', 'Upper')), null);
+});

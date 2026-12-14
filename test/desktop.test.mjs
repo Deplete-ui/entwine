@@ -315,3 +315,12 @@ test('ui: the page loads the avatars and app modules, with no inline style or sc
   const app = await req(s.port, { path: '/app.js', headers: { authorization: `Bearer ${s.token}` } });
   assert.match(app.body, /import \{ createAvatar \} from '\/avatars\.js'/);
 });
+
+test('ui: Enter in the New project dialog creates the project (Create is the form\'s default button)', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const page = (await req(s.port, { headers: { authorization: `Bearer ${s.token}` } })).body;
+  const dlg = page.slice(page.indexOf('<dialog id="projectDlg">'), page.indexOf('</dialog>', page.indexOf('<dialog id="projectDlg">')));
+  const firstSubmit = dlg.match(/<button(?![^>]*type="button")[^>]*>/)?.[0] ?? '';
+  assert.match(firstSubmit, /id="createProject"/);
+});

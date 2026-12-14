@@ -112,10 +112,14 @@ function effects() {
 const live = new Set();
 let pointer = null;
 let frameId = 0;
-const reduced = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+let motionQuery;
+const reduced = () => Boolean((motionQuery ??= globalThis.matchMedia?.('(prefers-reduced-motion: reduce)'))?.matches);
 
+// All layout reads first, then all writes: interleaving them would force a layout per avatar per frame.
 function tick(t) {
-  for (const a of live) a.step(t);
+  const still = reduced();
+  const rects = [...live].map((a) => a.measure(still));
+  [...live].forEach((a, i) => a.step(t, rects[i], still));
   frameId = live.size ? requestAnimationFrame(tick) : 0;
 }
 
@@ -138,8 +142,12 @@ function untrack(a) {
 
 function onPointer(e) { pointer = { x: e.clientX, y: e.clientY }; }
 
-/** An animated avatar for a member. Call setState as the member's lane changes; destroy when removed. */
-export function createAvatar(member, { size = 32, state = 'idle' } = {}) {
+/**
+ * An avatar for a member. Call setState as the member's lane changes; destroy when removed.
+ * live: false draws the eyes once and leaves them (CSS still animates the body): for the many small
+ * avatars in a transcript, so the per-frame loop only runs for the few that matter.
+ */
+export function createAvatar(member, { size = 32, state = 'idle', live: animated = true } = {}) {
   const look = memberLook(member);
   const spot = EYES[look.kind];
   const eyes = spot.x.map(() => el('rect', { class: 'e' }));
@@ -161,15 +169,18 @@ export function createAvatar(member, { size = 32, state = 'idle' } = {}) {
       current = s;
     },
     destroy() { untrack(avatar); svg.remove(); },
-    step(t) {
-      if (t > nextBlink) { blinkUntil = t + 130; nextBlink = t + 1800 + Math.random() * 4200; }
-      const still = reduced();
-      const [tx, ty] = still ? [0, 0] : gaze(current, t, pointer, svg.getBoundingClientRect());
-      const k = current === 'working' ? 0.35 : 0.16;
+    /** The avatar's box, only when its eyes follow the pointer this frame (the one state that needs it). */
+    measure(still) {
+      return !still && current === 'idle' && pointer ? svg.getBoundingClientRect() : null;
+    },
+    step(t, rect, still, snap = false) {
+      if (!snap && t > nextBlink) { blinkUntil = t + 130; nextBlink = t + 1800 + Math.random() * 4200; }
+      const [tx, ty] = still ? [0, 0] : gaze(current, t, rect ? pointer : null, rect);
+      const k = snap ? 1 : current === 'working' ? 0.35 : 0.16;
       x += (tx - x) * k; y += (ty - y) * k;
-      const blink = !still && t < blinkUntil;
+      const blink = !snap && !still && t < blinkUntil;
       const [tw, th] = eyeShape(current, blink, 0);
-      w += (tw - w) * 0.25; h += (th - h) * 0.35; // ease toward the target shape
+      w += (tw - w) * (snap ? 1 : 0.25); h += (th - h) * (snap ? 1 : 0.35); // ease toward the target shape
       eyes.forEach((eye, i) => {
         const eh = h * (eyeShape(current, blink, i)[1] / th); // eye 1 keeps its ratio (shorter while thinking)
         const cx = spot.x[i] + x; const cy = spot.y + y;
@@ -179,6 +190,7 @@ export function createAvatar(member, { size = 32, state = 'idle' } = {}) {
       });
     },
   };
-  track(avatar);
+  if (animated) track(avatar);
+  else avatar.step(0, null, true, true); // eyes drawn once, at rest
   return avatar;
 }
