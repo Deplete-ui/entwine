@@ -13,11 +13,12 @@ import { projectPrompt, systemPrompt } from '../transcript.mjs';
  */
 export class ClaudeCodeProvider {
   // Empty scratch cwd: no project CLAUDE.md or local context leaks into the chat lane.
-  constructor({ bin = process.env.DUET_CLAUDE_BIN || 'claude', model = process.env.DUET_CLAUDE_MODEL || null, cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-claude-')) } = {}) {
+  constructor({ bin = process.env.DUET_CLAUDE_BIN || 'claude', model = process.env.DUET_CLAUDE_MODEL || null, cwd = null, spawnFn = spawn } = {}) {
     this.name = 'claude';
     this.bin = bin;
     this.model = model;
-    this.cwd = cwd;
+    this.cwd = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'duet-claude-'));
+    this.spawnFn = spawnFn; // injectable for tests
   }
 
   check() { return null; }
@@ -40,7 +41,8 @@ export class ClaudeCodeProvider {
   }
 
   async *stream(events, { signal } = {}) {
-    const child = spawn(this.bin, this.args(), { cwd: this.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    // The prompt goes over stdin, never argv: one argument is capped at 128 KiB (MAX_ARG_STRLEN).
+    const child = this.spawnFn(this.bin, this.args(), { cwd: this.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     const onAbort = () => child.kill('SIGTERM');
     signal?.addEventListener('abort', onAbort, { once: true });
     let stderr = '';
@@ -57,7 +59,16 @@ export class ClaudeCodeProvider {
         if (!line.trim()) continue;
         let j;
         try { j = JSON.parse(line); } catch { continue; }
-        if (j.type === 'stream_event' && j.event?.type === 'content_block_delta' && j.event.delta?.type === 'text_delta') {
+        if (j.type === 'system' && j.subtype === 'init') {
+          // Contract: the chat lane must start with zero tools and zero MCP servers. Refuse
+          // before any model output if the CLI ignored our flags (e.g. a future default change).
+          if ((j.tools?.length ?? 0) > 0 || (j.mcp_servers?.length ?? 0) > 0) {
+            throw new ToolUseError(`claude lane started with tools enabled (${[...(j.tools ?? []), ...(j.mcp_servers ?? []).map((m) => m.name ?? m)].slice(0, 5).join(', ')}); refusing`);
+          }
+          if (j.claude_code_version) yield { type: 'meta', cliVersion: j.claude_code_version };
+        } else if (isToolUse(j)) {
+          throw new ToolUseError('claude lane attempted tool use; turn refused and process killed');
+        } else if (j.type === 'stream_event' && j.event?.type === 'content_block_delta' && j.event.delta?.type === 'text_delta') {
           sawText = true;
           yield { type: 'text', text: j.event.delta.text };
         } else if (j.type === 'result') {
@@ -79,6 +90,15 @@ export class ClaudeCodeProvider {
       if (child.exitCode === null) child.kill('SIGTERM');
     }
   }
+}
+
+export class ToolUseError extends Error {}
+
+function isToolUse(j) {
+  const toolish = (b) => b && /tool_use|tool_result/.test(b.type ?? '');
+  if (j.type === 'stream_event' && j.event?.type === 'content_block_start') return toolish(j.event.content_block);
+  if ((j.type === 'assistant' || j.type === 'user') && Array.isArray(j.message?.content)) return j.message.content.some(toolish);
+  return false;
 }
 
 /** The child inherits our env minus other providers' secrets and duet's own config. */

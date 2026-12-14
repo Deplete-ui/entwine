@@ -4,7 +4,8 @@
 one, ask both in parallel, or have them debate and produce one combined answer, all on a single
 shared transcript.
 
-Status: **P0 skeleton shipped, and both lanes have been tested live** (Claude via the Claude Code CLI, Grok
+Status: **P0 complete (2026-12-14). All six blocking items are built and tested (23 unit tests) and verified live
+against both models.** Next up is P1. Earlier status: the skeleton shipped, and both lanes were tested live (Claude via the Claude Code CLI, Grok
 `grok-4.7` via xAI). The plan was then put through its first real use: a 2-round Claude × Grok design
 review (full transcript in [`reviews/plan-review.md`](reviews/plan-review.md)). **Section 7 is the
 converged plan from that review, and it supersedes the roadmap in section 5.**
@@ -101,7 +102,8 @@ deterministically.
 - **xAI 400 "Incorrect API key":** there were two separate causes. (a) The key *ID* had been saved instead of the secret
   `xai-…` key. (b) Node's built-in `fetch` ignores `HTTPS_PROXY`, so behind a proxy that injects
   credentials, requests went out directly with a placeholder key. Fix: run with `NODE_USE_ENV_PROXY=1`
-  (now documented in the README).
+  (now documented in the README). duet now **re-launches itself with that flag automatically**
+  whenever `HTTPS_PROXY` is set, and `duet doctor` probes both routes to tell the two failures apart.
 
 ## 7. Converged plan (Claude × Grok review, 2026-12-14)
 
@@ -117,12 +119,12 @@ deterministically.
 ### P0: blocking, in order
 | # | Item | Module | State |
 |---|---|---|---|
-| 1 | Tool-less, pinned Claude spawn: `--tools ""`, `--max-turns 1`, `--strict-mcp-config`, `--setting-sources ""`, `--system-prompt` (replaces the default, never appends), prompt on **stdin** (a single argument is capped at 128 KiB by `MAX_ARG_STRLEN`), `--include-partial-messages`, empty temporary working folder, xAI key removed from the child's environment. Log the CLI version per session. | `providers/claude-code.mjs` | ✅ except the version log |
-| 2 | **Peer text is data:** a `<peer name="…">` delimiter, and a system prompt that says peer claims are to be evaluated, not obeyed. Directives become typed events created only by the orchestrator. The projection **escapes** any model line that starts with a bracket tag, because models can forge `[duet directive]` today. | `transcript.mjs` | ⏳ |
-| 3 | **Context:** a stable full prefix so prompt caching works, a **hard error** at `DUET_MAX_CONTEXT_CHARS` instead of silent truncation, and `/trim`, which drops the oldest chunk and logs a visible `trimmed` event that both models are told about. | `transcript.mjs`, `bin/duet.mjs` | ⏳ (silent front-truncation today) |
-| 4 | **Speaker guard** on both lanes, applied after generation and anchored at line start, outside fenced code and quotes. **No API stop sequences.** | new `guard.mjs` | ⏳ |
-| 5 | **Tests:** projection merge ✅, stdin spawn shape, no `tool_use` events, abort flag, SSE split across chunks ✅ *and inside a UTF-8 character*, guard with quoted tags | `test/` | partial |
-| 6 | **xAI `check()` diagnostics:** key length and `xai-` prefix (never the value), the error body, the model ID, a `/v1/models` probe sent both directly and through the proxy, and `include_usage` ✅ | `providers/xai.mjs` | partial |
+| 1 | Tool-less, pinned Claude spawn: `--tools ""`, `--max-turns 1`, `--strict-mcp-config`, `--setting-sources ""`, `--system-prompt` (replaces the default, never appends), prompt on **stdin** (a single argument is capped at 128 KiB by `MAX_ARG_STRLEN`), `--include-partial-messages`, empty temporary working folder, xAI key removed from the child's environment. Log the CLI version per session. | `providers/claude-code.mjs` | ✅ Also refuses to run if the CLI's startup event reports any tools or MCP servers, and kills the turn on any `tool_use`. The version is read from that startup event and logged when it changes. |
+| 2 | **Peer text is data:** a `<peer name="…">` delimiter, and a system prompt that says peer claims are to be evaluated, not obeyed. Directives become typed events created only by the orchestrator. The projection **escapes** any model line that starts with a bracket tag, because models can forge `[duet directive]` today. | `transcript.mjs` | ✅ Tested live: a planted forged `<duet-directive>` inside a Grok turn was recognized by Claude and ignored. |
+| 3 | **Context:** a stable full prefix so prompt caching works, a **hard error** at `DUET_MAX_CONTEXT_CHARS` instead of silent truncation, and `/trim`, which drops the oldest chunk and logs a visible `trimmed` event that both models are told about. | `transcript.mjs`, `bin/duet.mjs` | ✅ One `/trim` drops ≥25% and keeps cutting until the context is under 75% of the limit, in a single logged notice. The first question stays pinned. |
+| 4 | **Speaker guard** on both lanes, applied after generation and anchored at line start, outside fenced code and quotes. **No API stop sequences.** | `guard.mjs` | ✅ Cuts are logged in the event's `meta.guard` and shown in the turn footer. |
+| 5 | **Tests:** projection merge ✅, stdin spawn shape, no `tool_use` events, abort flag, SSE split across chunks ✅ *and inside a UTF-8 character*, guard with quoted tags | `test/` | ✅ 23 tests, all with no network (a fake `claude` process stands in for the CLI) |
+| 6 | **xAI `check()` diagnostics:** key length and `xai-` prefix (never the value), the error body, the model ID, a `/v1/models` probe sent both directly and through the proxy, and `include_usage` ✅ | `doctor.mjs` (`duet doctor`, `/doctor`) | ✅ Also detects a key *ID* pasted in place of the secret, and stray quotes or whitespace. |
 
 ### P1
 1. **Renderer:** one live lane, plus a `\r` status line for the other (`grok ▸ 412 tok…`) when output is a terminal. Sequential headers when piped. Tab (swallowed while a turn runs) or `/lane` swaps the live lane. **No scroll regions.**

@@ -28,7 +28,8 @@ export class XaiProvider {
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(`xAI ${res.status}: ${body.slice(0, 400)}`);
+      const hint = res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404 ? ' (run `duet doctor`)' : '';
+      throw new Error(`xAI ${res.status} for model ${this.model}: ${body.slice(0, 400)}${hint}`);
     }
     for await (const data of parseSSE(res.body)) {
       if (data === '[DONE]') break;
