@@ -19,11 +19,13 @@ export class ClaudeCodeProvider {
     this.model = model;
     this.cwd = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'duet-claude-'));
     this.spawnFn = spawnFn; // injectable for tests
+    this.billed = null; // unknown until the CLI's init event says how it authenticates
+    this.rate = null; // observed USD per input/output token, for budget projections
   }
 
   check() { return null; }
 
-  args() {
+  args(system = systemPrompt('claude', 'grok')) {
     const a = [
       '-p',
       '--output-format', 'stream-json',
@@ -34,15 +36,33 @@ export class ClaudeCodeProvider {
       '--max-turns', '1',
       '--strict-mcp-config',
       '--setting-sources', '',
-      '--system-prompt', systemPrompt('claude', 'grok'),
+      '--system-prompt', system,
     ];
     if (this.model) a.push('--model', this.model);
     return a;
   }
 
-  async *stream(events, { signal } = {}) {
+  stream(events, { signal } = {}) {
+    return this.#run(this.args(), projectPrompt(events, 'claude'), signal);
+  }
+
+  /** Fresh-context call: no transcript, no duet persona. Used for summaries and blind judging. */
+  complete(prompt, { system, signal } = {}) {
+    return this.#run(this.args(system), prompt, signal);
+  }
+
+  /**
+   * Projected USD for a call, from the rate observed on earlier turns. Undefined before the first
+   * turn. Only meaningful when `billed` is true (API key); on a Claude plan the figure is notional.
+   */
+  async estimate(inputChars, expectedOutTokens) {
+    if (!this.rate) return undefined;
+    return Math.ceil(inputChars / 3.5) * this.rate.in + expectedOutTokens * this.rate.out;
+  }
+
+  async *#run(args, input, signal) {
     // The prompt goes over stdin, never argv: one argument is capped at 128 KiB (MAX_ARG_STRLEN).
-    const child = this.spawnFn(this.bin, this.args(), { cwd: this.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = this.spawnFn(this.bin, args, { cwd: this.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     const onAbort = () => child.kill('SIGTERM');
     signal?.addEventListener('abort', onAbort, { once: true });
     let stderr = '';
@@ -51,7 +71,7 @@ export class ClaudeCodeProvider {
       child.on('error', reject);
       child.on('close', (code) => resolve(code));
     });
-    child.stdin.end(projectPrompt(events, 'claude'));
+    child.stdin.end(input);
 
     let sawText = false;
     try {
@@ -65,6 +85,8 @@ export class ClaudeCodeProvider {
           if ((j.tools?.length ?? 0) > 0 || (j.mcp_servers?.length ?? 0) > 0) {
             throw new ToolUseError(`claude lane started with tools enabled (${[...(j.tools ?? []), ...(j.mcp_servers ?? []).map((m) => m.name ?? m)].slice(0, 5).join(', ')}); refusing`);
           }
+          // apiKeySource "none" = signed in with a Claude plan (no per-call charge); anything else is a billed key.
+          if (j.apiKeySource !== undefined) this.billed = j.apiKeySource !== 'none';
           if (j.claude_code_version) yield { type: 'meta', cliVersion: j.claude_code_version };
         } else if (isToolUse(j)) {
           throw new ToolUseError('claude lane attempted tool use; turn refused and process killed');
@@ -74,12 +96,14 @@ export class ClaudeCodeProvider {
         } else if (j.type === 'result') {
           if (j.is_error) throw new Error(`claude: ${j.result || j.subtype || 'error'}`);
           if (!sawText && j.result) yield { type: 'text', text: j.result };
-          yield {
-            type: 'usage',
-            inputTokens: (j.usage?.input_tokens ?? 0) + (j.usage?.cache_read_input_tokens ?? 0) + (j.usage?.cache_creation_input_tokens ?? 0),
-            outputTokens: j.usage?.output_tokens,
-            costUsd: j.total_cost_usd,
-          };
+          const inputTokens = (j.usage?.input_tokens ?? 0) + (j.usage?.cache_read_input_tokens ?? 0) + (j.usage?.cache_creation_input_tokens ?? 0);
+          const outputTokens = j.usage?.output_tokens ?? 0;
+          if (j.total_cost_usd && inputTokens) {
+            // Conservative split: price output at 5x input (typical across Claude models).
+            const unitIn = j.total_cost_usd / (inputTokens + 5 * outputTokens);
+            this.rate = { in: unitIn, out: 5 * unitIn };
+          }
+          yield { type: 'usage', inputTokens, outputTokens, costUsd: j.total_cost_usd, billed: this.billed ?? true };
         }
       }
       const code = await exited;

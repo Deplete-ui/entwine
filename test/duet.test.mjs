@@ -263,13 +263,14 @@ test('@both: same snapshot, deterministic commit order, failure isolated', async
   assert.deepEqual(t.events.map((e) => e.author), ['user', 'claude']);
 });
 
-test('debate alternates via typed directives and ends in a synthesis', async () => {
+test('collab: blind parallel opening, symmetric parallel rounds, joint synthesis', async () => {
   const t = new Transcript();
   const o = new Orchestrator({ providers: mocks(), transcript: t, out: sink() });
-  await o.debate('topic', 2);
-  const speakers = t.events.filter((e) => e.author !== 'directive').map((e) => e.author);
-  assert.deepEqual(speakers, ['user', 'claude', 'grok', 'claude', 'grok', 'claude']);
-  assert.equal(t.events.at(-2).meta.directive, 'synthesis');
+  await o.collab('topic', 2);
+  const speakers = t.events.filter((e) => !['directive', 'notice'].includes(e.author)).map((e) => e.author);
+  // Each round commits both teammates in a fixed order; neither ever goes "first" in what it saw.
+  assert.deepEqual(speakers, ['user', 'claude', 'grok', 'claude', 'grok', 'claude', 'grok']);
+  assert.deepEqual(t.events.filter((e) => e.author === 'directive').map((e) => e.meta.directive), ['blind', 'round', 'joint-synthesis']);
 });
 
 test('abort: partial text is kept in the log with aborted:true, hidden from both models', async () => {

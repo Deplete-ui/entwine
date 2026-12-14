@@ -58,13 +58,18 @@ deterministically.
 
 ## 3. Interaction modes
 
+**Design principle (from the user): the two models are teammates on a group project, not rivals,
+and neither one ranks above the other.** Nothing in duet gives either model a standing advantage:
+no first speaker, no last word, no permanent judge.
+
 | Mode | Syntax | Semantics |
 |---|---|---|
 | Direct | `@claude …` / `@grok …` | Single lane |
 | Fan-out | `@both …` (default) | Independent parallel answers to the same snapshot. Neither model sees the other's answer this turn. |
-| Critique | `/critique grok` | Grok reviews Claude's latest answer and gives an improved version |
-| Debate | `/debate 3 <topic>` | Alternating rounds; each model sees the other's last turn. Ends in a synthesis by a judge. |
-| Synthesis | `/synth [judge]` | Merges into points of agreement, remaining disagreements with each side's strongest argument, and a plan |
+| Collaborate | `/collab 3 <topic>` (`/debate` is an alias) | Round 1 is **blind**: both answer in parallel. In each later round both respond to each other's previous answers, **in parallel**, so each gets the same snapshot. Ends in a joint synthesis. |
+| Joint synthesis | `/synth` | Both write a synthesis independently in a fixed format, and **duet's code merges them**. Each point is credited to both or to one, with "already in both blind openings" vs. "reached in discussion" labels derived from the log. No model edits the other's synthesis. |
+| Blind judge (opt-in) | `/synth judge` | A fresh-context call (no persona, no memory of the discussion) with the teammates relabeled A/B by a log-seeded coin flip, model names scrubbed, and the mapping logged first. **The judge role rotates** between the two models. |
+| Review | `/review grok` | Grok reviews Claude's latest answer as a teammate: keeps what's strong, fixes what isn't, builds an improved version |
 
 ## 4. Known failure modes (and mitigations)
 
@@ -126,15 +131,42 @@ deterministically.
 | 5 | **Tests:** projection merge ✅, stdin spawn shape, no `tool_use` events, abort flag, SSE split across chunks ✅ *and inside a UTF-8 character*, guard with quoted tags | `test/` | ✅ 23 tests, all with no network (a fake `claude` process stands in for the CLI) |
 | 6 | **xAI `check()` diagnostics:** key length and `xai-` prefix (never the value), the error body, the model ID, a `/v1/models` probe sent both directly and through the proxy, and `include_usage` ✅ | `doctor.mjs` (`duet doctor`, `/doctor`) | ✅ Also detects a key *ID* pasted in place of the secret, and stray quotes or whitespace. |
 
-### P1
-1. **Renderer:** one live lane, plus a `\r` status line for the other (`grok ▸ 412 tok…`) when output is a terminal. Sequential headers when piped. Tab (swallowed while a turn runs) or `/lane` swaps the live lane. **No scroll regions.**
-2. **Judging:** `/debate` ends in a **dual synthesis**, where both models synthesize and duet prints only the differences. It falls back to one judge if the budget can't cover both. `/synth judge` is a fresh call with the answers relabeled A/B, and the mapping is logged *before* the call. The header states that writing style can still reveal authorship.
-3. **Aborted partials:** committed with `aborted: true`, left out of the projection, and visible in the renderer.
-4. **`/blind` opening.** Labels for "independently reached" vs "adopted" are **derived from the log** (blind round vs later rounds) and passed to the synthesis as data, not judged by a model.
-5. **`--max-usd`:** checked *before* each round using projected cost. Real dollars for xAI and plan usage for Claude are tracked separately.
-6. **`summary` event and chunked drop**, shipped together.
-7. **Live contract test:** a 200 KB prompt through `claude -p` on stdin.
+### P1 ✅ complete (2026-12-14)
 
-**P1 exit criterion:** a live 3-round debate for under $0.50, with zero tag leaks (caught by the guard test, not by reading the output) and zero `tool_use` events in the log.
+The teammate principle reshaped items 2 and 4. Instead of "one synthesizes, one judges", both
+synthesize and duet's code merges, and any role a single model must hold (blind judge, trim
+summarizer) rotates.
 
-**Cut:** Obsidian export, Ink TUI (breaks zero-deps), MCP tools until there's a sandbox. **Deferred:** side-by-side panes, more providers.
+| # | Item | Module | State |
+|---|---|---|---|
+| 1 | **Renderer:** one live lane, the other on a bottom status line (`grok ▸ 412 tok · Tab to switch`). The live lane's unfinished line shares that row, so it is redrawn with `\r` alone: no scroll regions. Tab (via the readline completer, swallowed mid-turn) or `/lane` swaps lanes, and the paused lane resumes under "(continued)". Piped output keeps plain sequential headers. | `render.mjs` | ✅ |
+| 2 | **Joint synthesis** merged in code, with points credited to each teammate. Falls back to one blind judge when the budget can't cover two syntheses. Opt-in rotating blind judge with an A/B relabel, names scrubbed, mapping logged before the call, and style caveat shown. | `merge.mjs`, `orchestrator.mjs` | ✅ |
+| 3 | **Aborted partials** (shipped in P0) | `orchestrator.mjs` | ✅ |
+| 4 | **Blind opening** is the first round of every `/collab`. Independence labels come from the log, by lexical coverage of each point in *both* blind answers. Thresholds were calibrated on the live run in `reviews/p2-collab.jsonl`. | `merge.mjs` | ✅ |
+| 5 | **`--max-usd` / `/budget`:** checked *before* each round from projected cost. Grok is priced from xAI's live `/v1/models` table (no hard-coded prices), cache discount applied and reasoning tokens billed as output. Claude counts only if the CLI reports a billed API key (`apiKeySource`); on a plan its cost is shown as notional. | `budget.mjs`, `providers/*` | ✅ |
+| 6 | **`/trim` with summary:** one cut, and a fresh-context summary of the removed turns by a **rotating** teammate. Earlier summaries are folded in. The summary travels as quoted `<summary>` data, never with app authority. `--no-summary` to skip. | `orchestrator.mjs`, `transcript.mjs` | ✅ |
+| 7 | **Live contract tests** (`npm run test:live`): a 200 KB prompt over stdin, the secret word at the end recovered, and 64k input tokens counted. The lane stays tool-less even when asked to run `ls`. xAI pricing resolves and a call is costed. | `live/contract.live.mjs` | ✅ 3/3 |
+
+**Exit criterion: met.** A live 3-round collaboration on P2 planning (`reviews/p2-collab.md`) cost
+**$0.06 billed** against a $0.50 cap (Claude's $0.16 was plan usage, not billed). It had **0 tag
+leaks** (re-checked with the guard on the logged text), **0 tool use**, and 0 aborted turns. Tests:
+45 unit (network-free) and 3 live.
+
+**Known limit:** merge matching is lexical. Paraphrases with few shared distinctive words (e.g. "Ship
+N-slot panes" vs. "Build panes as N visible lanes") show up as two one-sided points rather than one
+shared point. The output says so. It errs toward listing two points separately rather than merging
+two different claims.
+
+## 8. P2, as planned by the teammates
+
+Written by Claude and Grok themselves in that live collaboration. Each credited the other and said
+where they'd changed their mind. Full transcript: `reviews/p2-collab.md`.
+
+1. **OS keychain** for keys: no plaintext keys on disk; env vars only as an explicit override. *(Both put this first in their blind openings.)*
+2. **Panes as N slots**, not a hardcoded pair: every lane visible at once, Tab kept for narrow terminals. *(Grok argued for this; Claude was persuaded that the fairness of the blind opening and the merge only shows when both lanes are visible.)*
+3. **N-generic convergence detection:** a claim-level diff, then a "still disagree on X?" probe, with early stop wired to the cost cap. The contested set goes to the code merge and is shown in the panes.
+4. **MCP design note only:** sandbox bounds, approval UX, and who runs when both teammates request a tool. Implementation is gated on the note. *(Grok: if P2 slips, this must not be cut.)*
+5. **Obsidian export** of the synthesis and the dissent, not the raw transcript. Cut first if P2 slips.
+
+**P3:** a third provider (Gemini or local) dropped into the N slots with no new two-model special
+cases, then MCP implementation if the design note holds up.

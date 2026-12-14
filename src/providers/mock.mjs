@@ -7,6 +7,9 @@ export class MockProvider {
     this.reply = reply || ((events) => `${name} heard: ${events.at(-1)?.text ?? ''}`);
   }
   check() { return null; }
+  billed = false;
+  async estimate() { return 0; }
+  complete(prompt, { signal } = {}) { return this.stream([{ author: 'user', text: prompt }], { signal }); }
   async *stream(events, { signal } = {}) {
     for (const w of this.reply(events).split(/(?<= )/)) {
       if (signal?.aborted) return;

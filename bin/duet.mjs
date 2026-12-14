@@ -10,6 +10,7 @@ import { XaiProvider } from '../src/providers/xai.mjs';
 import { MockProvider } from '../src/providers/mock.mjs';
 import { color } from '../src/render.mjs';
 import { runDoctor } from '../src/doctor.mjs';
+import { Budget } from '../src/budget.mjs';
 
 // Node's fetch ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 is set at startup. Behind a proxy
 // (corporate network, cloud sandbox) that silently breaks the Grok lane, so re-launch once with it.
@@ -26,27 +27,33 @@ if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_US
 }
 
 const HELP = `
-duet — Claude and Grok in one terminal
+duet — Claude and Grok as teammates in one terminal
 
   <message>              send to the default target (both, unless changed)
-  @claude <message>      send to Claude only
-  @grok <message>        send to Grok only
-  @both <message>        send to both in parallel (independent answers)
+  @claude / @grok <msg>  send to one teammate
+  @both <message>        both answer in parallel, without seeing each other's answer
 
-  /debate [N] <topic>    N alternating rounds (default 2), then a synthesis
-  /critique <claude|grok>  that model critiques the other's latest answer
-  /synth [claude|grok]   consolidate the discussion into one final answer
+  /collab [N] <topic>    group project: a blind round (parallel, independent), then N-1 rounds
+                         where both answer each other in parallel, then a joint synthesis
+                         (default N=2; /debate is an alias)
+  /review <claude|grok>  that teammate reviews the other's latest answer and builds on it
+  /synth                 joint synthesis: both write one independently, duet merges and credits
+  /synth judge           opt-in neutral review: fresh context, teammates relabeled A/B,
+                         and the judge role rotates between the two models
+  /trim [--no-summary]   drop old context in one logged cut, keeping a rotating-teammate summary
+  /budget [usd]          show spend, or set the cap on billed spend
+  /lane [claude|grok]    switch which answer streams live (Tab does the same mid-answer)
   /target <claude|grok|both>  change the default target
   /model <claude|grok> <id>   switch model for a lane
-  /trim                  drop the oldest context (≥25%, until under 75% of the limit; logged, both models told)
   /doctor                diagnose the Claude CLI, xAI key, proxy and model
   /export <file.md>      write the transcript as Markdown
   /history               print the transcript
   /help, /quit           (Ctrl-C cancels a running turn; at the prompt it exits)
 
-  One-shot:  duet "question"            (asks both, prints, exits)
-             duet --debate 2 "topic"    (runs a debate non-interactively)
-  Resume:    duet --resume <session.jsonl>
+  One-shot:  duet "question"                 (asks both, prints, exits)
+             duet --collab 2 "topic"         (runs a collaboration non-interactively)
+  Options:   --max-usd <n>   cap billed spend (xAI; Claude too if it uses an API key)
+             --resume <session.jsonl>   --out <file.jsonl>   --to <claude|grok|both>
   Diagnose:  duet doctor
 `;
 
@@ -55,7 +62,8 @@ function parseArgv(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--resume') o.resume = argv[++i];
-    else if (a === '--debate') o.debate = Number(argv[++i]);
+    else if (a === '--debate' || a === '--collab') o.collab = Number(argv[++i]);
+    else if (a === '--max-usd') o.maxUsd = Number(argv[++i]);
     else if (a === '--to') o.to = argv[++i];
     else if (a === '--out') o.out = argv[++i];
     else if (a === '-h' || a === '--help') o.help = true;
@@ -76,7 +84,8 @@ const providers = process.env.DUET_MOCK
   : { claude: new ClaudeCodeProvider(), grok: new XaiProvider() };
 
 const transcript = argv.resume ? Transcript.open(argv.resume) : new Transcript({ file: argv.out || Transcript.defaultFile() });
-const orch = new Orchestrator({ providers, transcript });
+const budget = new Budget({ maxUsd: Number.isFinite(argv.maxUsd) ? argv.maxUsd : Number(process.env.DUET_MAX_USD || Infinity) });
+const orch = new Orchestrator({ providers, transcript, budget });
 let defaultTargets = argv.to ? parseInput(`@${argv.to} x`).targets : [...AGENTS];
 
 for (const a of AGENTS) {
@@ -90,7 +99,7 @@ if (argv.positional.length) {
   process.on('SIGINT', () => (orch.busy ? orch.abort() : process.exit(130)));
   let code = 0;
   try {
-    if (argv.debate) await orch.debate(text, argv.debate);
+    if (argv.collab) code = (await orch.collab(text, argv.collab))?.length ? 0 : 1;
     else {
       const a = parseInput(text, defaultTargets);
       code = (await orch.say(a.text, a.targets)).length ? 0 : 1;
@@ -99,14 +108,21 @@ if (argv.positional.length) {
     process.stderr.write(color('red', `${e.message}\n`, process.stderr.isTTY));
     code = 1;
   }
-  process.stderr.write(color('dim', `\ntranscript: ${transcript.file}\n`, process.stderr.isTTY));
+  process.stderr.write(color('dim', `\n${budget.summary()}\ntranscript: ${transcript.file}\n`, process.stderr.isTTY));
   process.exit(code);
 }
 
 // ---- interactive REPL ----------------------------------------------------
 // Serialize input: a line typed while a turn runs waits its turn instead of racing it.
 let queue = Promise.resolve();
-const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+const COMMANDS = ['/collab', '/debate', '/review', '/critique', '/synth', '/synth judge', '/trim', '/budget', '/lane', '/target', '/model', '/doctor', '/export', '/history', '/help', '/quit', '@claude', '@grok', '@both'];
+// Tab: mid-answer it swaps the live lane (and is swallowed); at the prompt it completes commands.
+function completer(line) {
+  if (orch.busy) { orch.swapLane(); return [[], line]; }
+  const hits = COMMANDS.filter((c) => c.startsWith(line));
+  return [hits.length ? hits : [], line];
+}
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY, completer: process.stdin.isTTY ? completer : undefined });
 const prompt = () => {
   rl.setPrompt(color('dim', `duet[${defaultTargets.length > 1 ? 'both' : defaultTargets[0]}]> `, process.stdout.isTTY));
   rl.prompt();
@@ -118,7 +134,7 @@ rl.on('SIGINT', () => {
 // Drain queued input before exiting (matters for piped scripts: stdin EOF arrives immediately).
 rl.on('close', () => {
   queue.finally(() => {
-    process.stdout.write(`\n${color('dim', `transcript: ${transcript.file}`, process.stdout.isTTY)}\n`);
+    process.stdout.write(`\n${color('dim', `${budget.summary()}\ntranscript: ${transcript.file}`, process.stdout.isTTY)}\n`);
     process.exit(0);
   });
 });
@@ -127,6 +143,12 @@ process.stdout.write(color('dim', `duet · claude ⇄ grok · /help for commands
 prompt();
 
 rl.on('line', (line) => {
+  // /lane acts immediately; everything else waits for the running turn.
+  const a = parseInput(line);
+  if (a.kind === 'command' && a.name === 'lane') {
+    if (!orch.swapLane(AGENTS.includes(a.args[0]) ? a.args[0] : null)) process.stdout.write('nothing to switch to\n');
+    return;
+  }
   queue = queue.then(() => handle(line)).catch((e) => process.stderr.write(color('red', `${e.message}\n`, process.stderr.isTTY))).then(() => { if (!rl.closed) prompt(); });
 });
 
@@ -141,18 +163,24 @@ async function handle(line) {
     case 'help': process.stdout.write(HELP); return;
     case 'quit': case 'exit': rl.close(); return;
     case 'target': defaultTargets = parseInput(`@${a.args[0] || 'both'} x`).targets; return;
-    case 'critique': {
+    case 'review': case 'critique': {
       const who = a.args[0] && AGENTS.includes(a.args[0]) ? a.args[0] : otherOf(transcript.events.findLast((e) => AGENTS.includes(e.author))?.author || 'grok');
       return orch.critique(who);
     }
-    case 'debate': {
+    case 'collab': case 'debate': {
       const n = Number(a.args[0]);
       const rounds = Number.isInteger(n) && n > 0 ? n : 2;
       const topic = Number.isInteger(n) && n > 0 ? a.args.slice(1).join(' ') : a.raw;
-      if (!topic) { process.stdout.write('usage: /debate [N] <topic>\n'); return; }
-      return orch.debate(topic, rounds);
+      if (!topic) { process.stdout.write('usage: /collab [N] <topic>\n'); return; }
+      return orch.collab(topic, rounds);
     }
-    case 'synth': return orch.synthesize(AGENTS.includes(a.args[0]) ? a.args[0] : 'claude');
+    case 'synth': return a.args[0] === 'judge' ? orch.judge() : orch.jointSynthesis();
+    case 'budget': {
+      const v = Number(a.args[0]);
+      if (a.args[0] && Number.isFinite(v) && v > 0) budget.maxUsd = v;
+      process.stdout.write(budget.summary() + '\n');
+      return;
+    }
     case 'model': {
       const [lane, id] = a.args;
       if (!AGENTS.includes(lane) || !id) { process.stdout.write('usage: /model <claude|grok> <model-id>\n'); return; }
@@ -167,8 +195,10 @@ async function handle(line) {
       return;
     }
     case 'trim': {
-      const n = transcript.trim({ targetChars: Math.floor(orch.maxContextChars * 0.75) });
-      process.stdout.write(n ? `trimmed ${n.meta.droppedTurns} turn(s), ${n.meta.droppedChars.toLocaleString()} chars; context now ${transcript.contextChars().toLocaleString()} / ${orch.maxContextChars.toLocaleString()} chars\n` : 'nothing to trim\n');
+      const n = await orch.trim({ summarize: !a.args.includes('--no-summary') });
+      const over = transcript.contextChars() > orch.maxContextChars;
+      if (n && over) process.stdout.write(color('red', `still over the limit: the newest turn alone is too large to keep. /export and start a fresh session, or raise DUET_MAX_CONTEXT_CHARS.\n`, process.stdout.isTTY));
+      process.stdout.write(n ? `trimmed ${n.meta.droppedTurns} turn(s), ${n.meta.droppedChars.toLocaleString()} chars${n.meta.summaryBy ? `, summary by ${n.meta.summaryBy}` : ''}; context now ${transcript.contextChars().toLocaleString()} / ${orch.maxContextChars.toLocaleString()} chars\n` : 'nothing to trim\n');
       return;
     }
     case 'doctor': runDoctor({ grokModel: providers.grok.model, claudeBin: process.env.DUET_CLAUDE_BIN || 'claude' }); return;

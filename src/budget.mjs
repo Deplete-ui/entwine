@@ -1,0 +1,56 @@
+/**
+ * Spend tracking and a hard cap that is checked BEFORE each round, using projected cost.
+ *
+ * Two currencies, never mixed:
+ *  - billed: real money (xAI always; Claude only when the CLI uses an API key).
+ *  - notional: Claude's reported cost while signed in with a Claude plan. Shown, never capped:
+ *    the plan's real limit is its usage window, not dollars.
+ */
+export class BudgetError extends Error {}
+
+export class Budget {
+  constructor({ maxUsd = Infinity } = {}) {
+    this.maxUsd = maxUsd;
+    this.billed = { claude: 0, grok: 0 };
+    this.notional = { claude: 0, grok: 0 };
+    this.outTokens = { claude: [], grok: [] }; // recent output sizes, for projections
+  }
+
+  record(lane, meta) {
+    if (meta.outputTokens != null) this.outTokens[lane] = [...this.outTokens[lane], meta.outputTokens].slice(-5);
+    if (meta.costUsd == null) return;
+    (meta.billed ? this.billed : this.notional)[lane] += meta.costUsd;
+  }
+
+  get spent() { return this.billed.claude + this.billed.grok; }
+
+  expectedOut(lane) {
+    const xs = this.outTokens[lane];
+    return xs.length ? Math.max(...xs) : 2000; // worst recent turn; reasoning models run long
+  }
+
+  /**
+   * Throws BudgetError if running `lanes` now could push billed spend past the cap.
+   * Lanes we can't price yet (Claude before its first turn) project as 0 and say so.
+   */
+  async assertCanAfford(providers, lanes, inputChars, what = 'this round') {
+    if (this.maxUsd === Infinity) return 0;
+    let projected = 0;
+    for (const lane of lanes) {
+      const p = providers[lane];
+      if (p.billed === false) continue;
+      projected += (await p.estimate?.(inputChars, this.expectedOut(lane))) ?? 0;
+    }
+    if (this.spent + projected > this.maxUsd) {
+      throw new BudgetError(`budget: ${what} is projected at ~$${projected.toFixed(3)}; with $${this.spent.toFixed(3)} spent that would pass the $${this.maxUsd.toFixed(2)} cap (--max-usd). Raise it with /budget <usd>.`);
+    }
+    return projected;
+  }
+
+  summary() {
+    const f = (n) => `$${n.toFixed(4)}`;
+    const parts = [`billed ${f(this.spent)}${this.maxUsd !== Infinity ? ` of ${f(this.maxUsd)} cap` : ''} (grok ${f(this.billed.grok)}, claude ${f(this.billed.claude)})`];
+    if (this.notional.claude) parts.push(`claude plan usage ≈ ${f(this.notional.claude)} notional (not billed)`);
+    return parts.join(' · ');
+  }
+}

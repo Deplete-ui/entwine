@@ -1,34 +1,91 @@
 import { parseSSE } from '../sse.mjs';
 import { projectMessages } from '../transcript.mjs';
 
-/** Grok via the xAI API (OpenAI-compatible chat completions, SSE streaming). */
+/**
+ * Grok via the xAI API (OpenAI-compatible chat completions, SSE streaming).
+ * Cost is computed from xAI's own published per-token prices (GET /v1/models), fetched once per
+ * session, so there is no hard-coded price table to drift. Reasoning tokens are billed as output.
+ */
 export class XaiProvider {
-  constructor({ apiKey = process.env.XAI_API_KEY, model = process.env.DUET_GROK_MODEL || 'grok-4.7', baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1' } = {}) {
+  constructor({
+    apiKey = process.env.XAI_API_KEY,
+    model = process.env.DUET_GROK_MODEL || 'grok-4.7',
+    effort = process.env.DUET_GROK_EFFORT || null,
+    baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1',
+    fetchFn = globalThis.fetch,
+  } = {}) {
     this.name = 'grok';
     this.apiKey = apiKey;
     this.model = model;
+    this.effort = effort;
     this.baseUrl = baseUrl;
+    this.fetchFn = fetchFn;
+    this.billed = true; // API usage is always real money
+    this.prices = new Map(); // model -> price row | null
   }
 
   check() {
     return this.apiKey ? null : 'XAI_API_KEY is not set (create one at console.x.ai; a SuperGrok/X Premium plan does not include API credits).';
   }
 
-  async *stream(events, { signal } = {}) {
-    const res = await fetch(`${this.baseUrl}/chat/completions`, {
+  /** xAI price row for the current model, or null if unavailable. Cached per model. */
+  async pricing() {
+    if (this.prices.has(this.model)) return this.prices.get(this.model);
+    let row = null;
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: { authorization: `Bearer ${this.apiKey}` } });
+      if (res.ok) row = (await res.json()).data?.find((m) => m.id === this.model || m.aliases?.includes(this.model)) ?? null;
+    } catch { /* pricing is best-effort; the budget reports it can't price grok */ }
+    this.prices.set(this.model, row);
+    return row;
+  }
+
+  /** USD for one call. xAI prices are integers in units of 1e-10 USD per token. */
+  static cost(usage, p) {
+    if (!p || !usage) return undefined;
+    const long = usage.prompt_tokens > (p.long_context_threshold ?? Infinity);
+    const unit = 1e-10;
+    const inP = (long ? p.prompt_text_token_price_long_context : p.prompt_text_token_price) ?? p.prompt_text_token_price;
+    const cachedP = (long ? p.cached_prompt_text_token_price_long_context : p.cached_prompt_text_token_price) ?? inP;
+    const outP = (long ? p.completion_text_token_price_long_context : p.completion_text_token_price) ?? p.completion_text_token_price;
+    const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+    const out = (usage.completion_tokens ?? 0) + (usage.completion_tokens_details?.reasoning_tokens ?? 0);
+    return ((usage.prompt_tokens - cached) * inP + cached * cachedP + out * outP) * unit;
+  }
+
+  /** Projected worst-case USD for a call: no cache hits, output like recent turns. */
+  async estimate(inputChars, expectedOutTokens) {
+    const p = await this.pricing();
+    if (!p) return undefined;
+    return XaiProvider.cost({ prompt_tokens: Math.ceil(inputChars / 3.5), completion_tokens: expectedOutTokens }, p);
+  }
+
+  stream(events, { signal } = {}) {
+    return this.#run(projectMessages(events, 'grok'), signal);
+  }
+
+  /** Fresh-context call: no transcript, no duet persona. Used for summaries and blind judging. */
+  complete(prompt, { system, signal } = {}) {
+    return this.#run([{ role: 'system', content: system }, { role: 'user', content: prompt }], signal);
+  }
+
+  async *#run(messages, signal) {
+    const pricing = this.pricing(); // in parallel with the completion
+    const res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       signal,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.apiKey}` },
       body: JSON.stringify({
         model: this.model,
-        messages: projectMessages(events, 'grok'),
+        messages,
         stream: true,
         stream_options: { include_usage: true },
+        ...(this.effort ? { reasoning_effort: this.effort } : {}),
       }),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      const hint = res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404 ? ' (run `duet doctor`)' : '';
+      const hint = [400, 401, 403, 404].includes(res.status) ? ' (run `duet doctor`)' : '';
       throw new Error(`xAI ${res.status} for model ${this.model}: ${body.slice(0, 400)}${hint}`);
     }
     for await (const data of parseSSE(res.body)) {
@@ -37,7 +94,17 @@ export class XaiProvider {
       try { j = JSON.parse(data); } catch { continue; }
       const text = j.choices?.[0]?.delta?.content;
       if (text) yield { type: 'text', text };
-      if (j.usage) yield { type: 'usage', inputTokens: j.usage.prompt_tokens, outputTokens: j.usage.completion_tokens, model: j.model };
+      if (j.usage) {
+        yield {
+          type: 'usage',
+          inputTokens: j.usage.prompt_tokens,
+          outputTokens: (j.usage.completion_tokens ?? 0) + (j.usage.completion_tokens_details?.reasoning_tokens ?? 0),
+          reasoningTokens: j.usage.completion_tokens_details?.reasoning_tokens,
+          costUsd: XaiProvider.cost(j.usage, await pricing),
+          billed: true,
+          model: j.model,
+        };
+      }
     }
   }
 }
