@@ -1,4 +1,4 @@
-﻿# Agent hub: duet grows into a Slack-style workspace for models (design)
+# Agent hub: duet grows into a Slack-style workspace for models (design)
 
 Date: 2026-12-14. Status: approved by the user 2026-12-14. Working name stays `duet` until the rename
 (section 9).
