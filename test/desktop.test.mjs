@@ -449,3 +449,12 @@ test('ui: + Work is live and the work view has approval and pause controls', asy
   assert.doesNotMatch(page, /\sstyle=/);
   assert.doesNotMatch(page, /<script(?![^>]*\bsrc=)[^>]*>/);
 });
+
+test('ui: the approval card module is served as a script with the CSP', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const r = await req(s.port, { path: '/cards.js', headers: { authorization: `Bearer ${s.token}` } });
+  assert.equal(r.status, 200);
+  assert.match(r.headers['content-type'], /javascript/);
+  assert.match(r.body, /export function approvalBody/);
+});

@@ -281,3 +281,18 @@ test('agent run: a --resume that fails before init emits resume:failed', async (
   assert.ok(!types.includes('turn:end'), 'the error result is not reported as a finished turn');
   assert.equal(ev.at(-1).type, 'exit');
 });
+
+test('agent run: inside Electron the bridge runs as Node (ELECTRON_RUN_AS_NODE), and under Node it does not', async () => {
+  const configFor = async (electron) => {
+    const { spawnFn, calls } = fakeSpawn({ lines: fixtureLines('init') });
+    const run = runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: false, prompt: 'p', approve, spawnFn, launch, electron });
+    const c = calls[0];
+    const config = JSON.parse(fs.readFileSync(c.args[c.args.indexOf('--mcp-config') + 1], 'utf8'));
+    await collect(run);
+    return config.mcpServers.hub;
+  };
+  const inElectron = await configFor(true);
+  assert.equal(inElectron.env.ELECTRON_RUN_AS_NODE, '1', 'process.execPath is electron.exe in the desktop app');
+  assert.equal(inElectron.env.HUB_APPROVE_TOKEN, approve.token);
+  assert.equal((await configFor(false)).env.ELECTRON_RUN_AS_NODE, undefined);
+});

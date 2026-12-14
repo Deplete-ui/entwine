@@ -208,3 +208,26 @@ test('live agent: --resume with an unknown session id fails in a recognizable wa
   assert.match(r.stderr, /No conversation found with session ID/);
   assert.equal(result(r.json)?.is_error, true);
 });
+
+// Opt-in (about 7 minutes): DUET_LIVE_LONG=1. Proves Claude Code waits past the MCP SDK's default
+// tool timeout for the permission prompt when MCP_TOOL_TIMEOUT is set, and that the bridge waits too.
+const LONG_MS = 6 * 60_000;
+test('live agent: an approval answered after 6 minutes still lands', { timeout: LONG_MS + 300_000, skip: skip || (process.env.DUET_LIVE_LONG ? false : 'set DUET_LIVE_LONG=1 to run the 6-minute wait') }, async () => {
+  hub.requests.length = 0;
+  hub.policy = () => null; // hold
+  const started = Date.now();
+  let answered = false;
+  const timer = setInterval(() => {
+    if (answered || !hub.requests.length || Date.now() - started < LONG_MS) return;
+    answered = true;
+    const res = hub.held.at(-1);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ behavior: 'allow', updatedInput: hub.requests.at(-1).input }));
+  }, 1000);
+  try {
+    const r = await runClaude({ resume: false, session: crypto.randomUUID(), prompt: 'Create the file late.txt containing exactly late-ok. Use the Write tool. If a hook blocks it, follow the hook\'s instructions and retry.' });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(answered, 'the approval was held for 6 minutes');
+    assert.equal(fs.readFileSync(path.join(cwd, 'late.txt'), 'utf8').trim(), 'late-ok');
+  } finally { clearInterval(timer); }
+});

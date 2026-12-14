@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { HttpError } from './engine.mjs';
 
 export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
-const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/avatars.js': ['avatars.js', 'text/javascript; charset=utf-8'] };
+const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/avatars.js': ['avatars.js', 'text/javascript; charset=utf-8'], '/cards.js': ['cards.js', 'text/javascript; charset=utf-8'] };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY = 1 << 20;
 

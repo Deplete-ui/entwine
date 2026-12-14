@@ -27,6 +27,7 @@ const sameFolder = (a, b) => {
 export class AgentManager extends EventEmitter {
   #runs = new Map(); // threadKey -> run
   #transcripts = new Map(); // threadKey -> Transcript (this manager is the only writer)
+  #billed = new Map(); // agent -> whether its latest run was billed (an API key) or on a plan
 
   constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, approveUrl }) {
     super();
@@ -67,7 +68,7 @@ export class AgentManager extends EventEmitter {
       throw new WorkspaceError(409, 'another thread is already working in this project folder: one task per folder at a time');
     }
     const agent = t.events[0].meta.agent;
-    if (!overCapOnce && this.#overCap(t)) {
+    if (!overCapOnce && this.#overCap(t, agent)) {
       const cap = this.budget.maxUsd.toFixed(2);
       t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${cap} spending cap is reached: raise the cap, or run this task anyway once`, task });
       this.#emitStatus(projectId, threadId);
@@ -158,9 +159,11 @@ export class AgentManager extends EventEmitter {
     return { sessionId, resume };
   }
 
-  #overCap(t) {
+  /** At the cap, an agent is paused unless it is known to run on a plan: its latest run anywhere, else this thread's, else assume billed. */
+  #overCap(t, agent) {
     if (!Number.isFinite(this.budget.maxUsd) || this.budget.spent < this.budget.maxUsd) return false;
-    return t.events.findLast((e) => e.meta?.type === 'agent:end')?.meta.billed === true;
+    const known = this.#billed.get(agent) ?? t.events.findLast((e) => e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed;
+    return known !== false;
   }
 
   async #drive(run, t, { task, sessionId, resume }) {
@@ -186,7 +189,7 @@ export class AgentManager extends EventEmitter {
     const out = { started: false, resumeFailed: false, reason: '', end: null, exit: null };
     const calls = new Map();
     for await (const e of run.handle.events) {
-      if (e.type === 'init') { out.started = true; run.billed = e.billed; }
+      if (e.type === 'init') { out.started = true; run.billed = e.billed; this.#billed.set(run.agent, e.billed); }
       else if (e.type === 'text') t.append(run.agent, e.text, { type: 'agent:text' });
       else if (e.type === 'tool:call') {
         calls.set(e.toolUseId, e);

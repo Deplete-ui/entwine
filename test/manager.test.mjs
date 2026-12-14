@@ -269,3 +269,22 @@ test('agents: an approval for an unknown agent key is denied without a card', as
   assert.deepEqual(await m.approve('nobody', { tool_name: 'Write', input: {} }), { behavior: 'deny', message: 'the run ended' });
   assert.deepEqual(m.approvals.pending(), []);
 });
+
+test('agents: the cap holds for a new thread too — billed spend from another thread, or unknown billing, pauses it', async () => {
+  const billedRun = () => [INIT(true), { type: 'turn:end', costUsd: 0.06, billed: true, numTurns: 1, isError: false, result: 'ok' }, { type: 'exit', code: 0, stderr: '' }];
+  const { m, ps, thread, fr } = setup({ maxUsd: 0.05, script: billedRun, projects: 2 });
+  const a = thread(ps[0]).threadId;
+  await m.send(ps[0], a, 'one');
+  await m.whenIdle(ps[0], a);
+  const b = thread(ps[1]).threadId;
+  assert.equal((await m.send(ps[1], b, 'fresh thread')).status, 'paused', 'a known billed agent is paused in a new thread');
+  assert.equal(fr.runs.length, 1);
+
+  const other = setup({ maxUsd: 0.05 });
+  other.budget.record('grok', { costUsd: 0.1, billed: true }); // over the cap before Claude ever ran
+  const c = other.thread().threadId;
+  assert.equal((await other.m.send(other.p, c, 'first task')).status, 'paused', 'unknown billing counts as billed at the cap');
+  await other.m.send(other.p, c, 'first task', { overCapOnce: true });
+  await other.m.whenIdle(other.p, c);
+  assert.equal(other.fr.runs.length, 1);
+});

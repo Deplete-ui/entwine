@@ -2,6 +2,7 @@
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
+import { approvalBody, toolSummary } from '/cards.js';
 
 {
   const $ = (id) => document.getElementById(id);
@@ -224,22 +225,6 @@ import { createAvatar } from '/avatars.js';
   // ---- work threads: an agent working in the project folder ---------------------------------
   const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
   const json = (v) => JSON.stringify(v, null, 2);
-  /** One line saying what a tool call touches. */
-  function toolSummary(name, input = {}) {
-    const v = input.command ?? input.file_path ?? input.notebook_path ?? input.pattern ?? input.url ?? input.query ?? input.path
-      ?? Object.values(input).find((x) => typeof x === 'string') ?? '';
-    return clip(String(v).replace(/\s+/g, ' '), 140);
-  }
-  /** Exactly what an approval would allow, per tool. */
-  function approvalBody(tool, input = {}) {
-    if (tool === 'Bash') return `<pre>${esc(input.command)}</pre><div class="hint">runs in <code>${esc(S.folders[S.project] ?? 'the project folder')}</code>${input.description ? ` · ${esc(input.description)}` : ''}</div>`;
-    if (tool === 'Edit' || tool === 'MultiEdit') {
-      const edits = tool === 'Edit' ? [input] : input.edits ?? [];
-      return `<div class="hint"><code>${esc(input.file_path)}</code></div>${edits.map((e) => `<pre class="old">${esc(e.old_string)}</pre><pre class="new">${esc(e.new_string)}</pre>`).join('')}`;
-    }
-    if (tool === 'Write') return `<div class="hint">new contents of <code>${esc(input.file_path)}</code></div><pre class="new">${esc(clip(input.content, 4000))}</pre>`;
-    return `<pre>${esc(json(input))}</pre>`;
-  }
   function approvalCard(e, answer) {
     const m = e.meta;
     const pending = !answer && agentLive();
@@ -248,7 +233,7 @@ import { createAvatar } from '/avatars.js';
       : pending
         ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button><button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
         : '<div class="verdict">Not answered: the run ended</div>';
-    return `<div class="approval${pending ? ' open' : ''}"><h3>Claude wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input)}${foot}</div>`;
+    return `<div class="approval${pending ? ' open' : ''}"><h3>Claude wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
   }
   function workHtml() {
     const results = new Map(); const answers = new Map();
