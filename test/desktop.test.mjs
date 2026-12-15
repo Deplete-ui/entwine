@@ -493,7 +493,7 @@ test('ui: + Work is live and the work view has approval and pause controls', asy
   assert.match(app, /data-work="/, '+ Work opens a work thread for its project');
   assert.doesNotMatch(app, /data-work="[^"]*"[^>]*disabled/);
   for (const route of ['/api/thread/new-work', '/api/work', '/api/approval', '/api/agent/stop']) assert.ok(app.includes(route), route);
-  for (const label of ['Allow', 'Deny', 'Run anyway once', 'Raise cap', 'Paused at the spending cap', 'Give Claude a task']) assert.ok(app.includes(label) || page.includes(label), label);
+  for (const label of ['Allow', 'Deny', 'Run anyway once', 'Raise cap', 'Paused at the spending cap', ' a task…']) assert.ok(app.includes(label) || page.includes(label), label);
   for (const ev of ['agent-status', 'approval']) assert.ok(app.includes(`'${ev}'`), `listens for ${ev}`);
   assert.doesNotMatch(app, /\sstyle=/, 'no inline style in generated markup');
   assert.doesNotMatch(page, /\sstyle=/);
