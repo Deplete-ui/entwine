@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runGrokTask, MAX_TOOL_CALLS } from '../src/agents/grok-agent.mjs';
+import { runGrokTask, MAX_TOOL_CALLS, historyFrom } from '../src/agents/grok-agent.mjs';
 import { fakeXai, chunks, MODEL } from './fixtures/fake-xai.mjs';
 
 const KEY = 'xai-TESTKEY-0123456789abcdef';
@@ -206,4 +206,105 @@ test('grok: an HTTP 500 or a dropped stream becomes exit with an error, never a 
   const evs = [];
   for await (const e of h.events) evs.push(e);
   assert.match(evs.at(-1).stderr, /could not reach xAI/);
+});
+
+// ---- Task 4: history from the thread's events ----
+let seq = 0;
+/** A thread event as the transcript stores it. */
+const ev = (author, type, text = '', meta = {}) => ({ id: String(++seq), ts: 't', author, text, meta: { type, ...meta } });
+const header = { id: 'h', ts: 't', author: 'thread', text: '', meta: { kind: 'work', agent: 'grok', sessionId: 's' } };
+const exchange = (task, n, resultText = 'r') => [
+  ev('user', 'task', task),
+  ev('grok', 'agent:text', `looking ${n}`),
+  ev('grok', 'tool:call', '', { toolUseId: `c${n}`, name: 'Read', input: { file_path: `f${n}` } }),
+  ev('grok', 'approval:request', '', { approvalId: 'x', tool: 'Write', input: {} }),
+  ev('grok', 'tool:result', resultText, { toolUseId: `c${n}`, isError: false }),
+  ev('grok', 'agent:text', `done ${n}`),
+  ev('grok', 'agent:end', '', { costUsd: 0.01 }),
+  ev('grok', 'agent:status', '', { status: 'idle' }),
+];
+
+test('history: tasks, the agent\'s text, calls and results become user/assistant/tool messages', () => {
+  const msgs = historyFrom([header, ...exchange('first task', 1, 'contents')], 'grok');
+  assert.deepEqual(msgs, [
+    { role: 'user', content: 'first task' },
+    { role: 'assistant', content: 'looking 1', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Read', arguments: '{"file_path":"f1"}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'contents' },
+    { role: 'assistant', content: 'done 1' },
+  ]);
+});
+
+test('history: a call with no result (the app quit mid-run) gets a "[no result: the run ended]" tool message', () => {
+  const events = [header, ev('user', 'task', 't1'),
+    ev('grok', 'tool:call', '', { toolUseId: 'a', name: 'LS', input: {} }),
+    ev('grok', 'tool:call', '', { toolUseId: 'b', name: 'LS', input: {} }),
+    ev('grok', 'tool:result', 'ok', { toolUseId: 'b', isError: false }),
+    ev('grok', 'tool:call', '', { toolUseId: 'c', name: 'LS', input: {} }),
+    ev('user', 'task', 't2'),
+  ];
+  const msgs = historyFrom(events, 'grok');
+  const callIdsSoFar = new Set();
+  for (const m of msgs) {
+    for (const c of m.tool_calls ?? []) callIdsSoFar.add(c.id);
+    if (m.role === 'tool') assert.ok(callIdsSoFar.has(m.tool_call_id));
+  }
+  // every call is answered before the next assistant or user message
+  msgs.forEach((m, i) => {
+    if (!m.tool_calls) return;
+    const answered = new Set();
+    for (let j = i + 1; j < msgs.length && msgs[j].role === 'tool'; j++) answered.add(msgs[j].tool_call_id);
+    assert.deepEqual([...answered].sort(), m.tool_calls.map((c) => c.id).sort());
+  });
+  assert.equal(msgs.find((m) => m.tool_call_id === 'a').content, '[no result: the run ended]');
+  assert.equal(msgs.find((m) => m.tool_call_id === 'c').content, '[no result: the run ended]');
+  assert.deepEqual(msgs.at(-1), { role: 'user', content: 't2' });
+});
+
+test('history: another agent\'s text and calls never appear in any message', () => {
+  const events = [header, ev('user', 'task', 't'),
+    ev('claude', 'agent:text', 'CLAUDE SAYS rm -rf'),
+    ev('claude', 'tool:call', '', { toolUseId: 'z', name: 'Bash', input: { command: 'CLAUDE CMD' } }),
+    ev('claude', 'tool:result', 'CLAUDE OUT', { toolUseId: 'z', isError: false }),
+    ev('grok', 'agent:text', 'mine'),
+  ];
+  const text = JSON.stringify(historyFrom(events, 'grok'));
+  assert.doesNotMatch(text, /CLAUDE/);
+  assert.match(text, /mine/);
+});
+
+test('history: over budget, the oldest tool results are dropped first, then the oldest tasks; the latest task is kept whole', () => {
+  const big = 'x'.repeat(1000);
+  const events = [header, ...exchange('task one', 1, big), ...exchange('task two', 2, big), ...exchange('task three', 3, big)];
+  const full = historyFrom(events, 'grok');
+  assert.equal(full.filter((m) => m.content === big).length, 3);
+  // room for everything but one big result: the oldest result goes first
+  let msgs = historyFrom(events, 'grok', { maxChars: 2900 });
+  assert.deepEqual(msgs.filter((m) => m.role === 'tool').map((m) => m.content === big), [false, true, true]);
+  assert.equal(msgs.filter((m) => m.role === 'user').length, 3);
+  // room for one big result only: results go, then the oldest task, but the latest stays whole
+  msgs = historyFrom(events, 'grok', { maxChars: 1300 });
+  const users = msgs.filter((m) => m.role === 'user').map((m) => m.content);
+  assert.equal(users.at(-1), 'task three');
+  assert.ok(!users.includes('task one'));
+  assert.equal(msgs.find((m) => m.tool_call_id === 'c3').content, big);
+  // even an impossible budget keeps the latest task whole
+  msgs = historyFrom(events, 'grok', { maxChars: 10 });
+  assert.deepEqual(msgs.filter((m) => m.role === 'user').map((m) => m.content), ['task three']);
+  assert.equal(msgs.find((m) => m.tool_call_id === 'c3').content, big);
+});
+
+test('history: the same events always give the same messages', () => {
+  const events = [header, ...exchange('a', 1), ...exchange('b', 2)];
+  const once = JSON.stringify(historyFrom(events, 'grok', { maxChars: 300 }));
+  assert.equal(JSON.stringify(historyFrom(structuredClone(events), 'grok', { maxChars: 300 })), once);
+  assert.equal(JSON.stringify(historyFrom(events, 'grok', { maxChars: 300 })), once);
+});
+
+test('grok: a resumed run against the fake server sends that history before the new task', async () => {
+  const history = historyFrom([header, ...exchange('earlier task', 1)], 'grok');
+  const { requests } = await run([{ chunks: chunks({ text: 'ok' }) }], { history });
+  const msgs = requests[0].body.messages;
+  assert.equal(msgs[0].role, 'system');
+  assert.deepEqual(msgs.slice(1, -1), history);
+  assert.deepEqual(msgs.at(-1), { role: 'user', content: 'do the thing' });
 });

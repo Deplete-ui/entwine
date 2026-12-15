@@ -97,6 +97,60 @@ const assistantMessage = (reply) => ({
   } : {}),
 });
 
+const NO_RESULT = '[no result: the run ended]';
+const DROPPED = '[result dropped to fit the context]';
+const HISTORY_CHARS = 200_000;
+const sizeOf = (m) => (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+const total = (exchanges) => exchanges.flat().reduce((n, m) => n + sizeOf(m), 0);
+
+/** The thread's events as exchanges (a task and what `agent` did about it), each a valid message chain. */
+function exchangesFrom(events, agent) {
+  const exchanges = [];
+  let msgs = null; let asst = null; let open = [];
+  const answerOpen = () => { for (const id of open) msgs.push({ role: 'tool', tool_call_id: id, content: NO_RESULT }); open = []; };
+  for (const e of events) {
+    const type = e.meta?.type;
+    if (type === 'task') {
+      if (msgs) answerOpen();
+      msgs = [{ role: 'user', content: String(e.text ?? '') }];
+      exchanges.push(msgs); asst = null;
+      continue;
+    }
+    if (!msgs || e.author !== agent) continue; // another agent's words never become this one's history
+    if (type === 'agent:text') {
+      answerOpen();
+      asst = { role: 'assistant', content: String(e.text ?? '') };
+      msgs.push(asst);
+    } else if (type === 'tool:call') {
+      if (!asst || msgs.at(-1) !== asst) { answerOpen(); asst = { role: 'assistant', content: null }; msgs.push(asst); }
+      asst.tool_calls = [...(asst.tool_calls ?? []), { id: e.meta.toolUseId, type: 'function', function: { name: e.meta.name, arguments: JSON.stringify(e.meta.input ?? {}) } }];
+      open.push(e.meta.toolUseId);
+    } else if (type === 'tool:result' && open.includes(e.meta.toolUseId)) {
+      open = open.filter((id) => id !== e.meta.toolUseId);
+      msgs.push({ role: 'tool', tool_call_id: e.meta.toolUseId, content: String(e.text ?? '') });
+    }
+  }
+  if (msgs) answerOpen();
+  return exchanges;
+}
+
+/**
+ * The OpenAI messages a resumed run sends before its new task, rebuilt from the thread's events
+ * (no system message). Deterministic. Over `maxChars`, the oldest tool results are dropped first,
+ * then the oldest exchanges; the latest exchange is always kept whole.
+ */
+export function historyFrom(events, agent, { maxChars = HISTORY_CHARS } = {}) {
+  let exchanges = exchangesFrom(events, agent);
+  if (total(exchanges) <= maxChars) return exchanges.flat();
+  const older = exchanges.slice(0, -1).flat().filter((m) => m.role === 'tool');
+  for (const m of older) {
+    if (total(exchanges) <= maxChars) break;
+    m.content = DROPPED; // these message objects are this call's own
+  }
+  while (exchanges.length > 1 && total(exchanges) > maxChars) exchanges = exchanges.slice(1);
+  return exchanges.flat();
+}
+
 /**
  * Run one task. `events` yields hub events and always ends with turn:end then exit; `stop()`
  * aborts the API call and kills a running command, and resolves once the run has ended.
