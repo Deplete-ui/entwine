@@ -2,7 +2,7 @@
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
-import { approvalBody, toolSummary } from '/cards.js';
+import { approvalBody, toolSummary, workMenuHtml } from '/cards.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 import { activityHtml } from '/activity.js';
 
@@ -10,7 +10,7 @@ import { activityHtml } from '/activity.js';
   const $ = (id) => document.getElementById(id);
   const AGENTS = ['claude', 'grok'];
   const NAME = { claude: 'Claude', grok: 'Grok' };
-  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, badges: {}, folders: {}, activity: false };
+  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, agents: [], badges: {}, folders: {}, activity: false };
   const LIVE = new Set(['running', 'waiting']);
   const agentLive = () => S.kind === 'work' && LIVE.has(S.agent?.status);
 
@@ -115,7 +115,7 @@ import { activityHtml } from '/activity.js';
 
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
-    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, badges: st.pendingByThread ?? {} });
+    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, agents: st.agents ?? [], badges: st.pendingByThread ?? {} });
     applyTheme(S.settings.theme);
     $('themeBtn').textContent = themeLabel(S.settings.theme);
     renderAll(); renderActBadge();
@@ -137,11 +137,14 @@ import { activityHtml } from '/activity.js';
   // ---- member avatars ------------------------------------------------------------------------
   const memberAv = Object.fromEntries(AGENTS.map((a) => [a, createAvatar(a, { size: 40 })]));
   for (const a of AGENTS) $('members').appendChild(memberAv[a].el);
+  /** The agent a work thread runs (its header names it); null in a chat thread. */
+  const workAgent = () => (S.kind === 'work' ? S.events[0]?.meta?.agent ?? 'claude' : null);
   function renderMembers() {
     for (const a of AGENTS) {
       const lane = S.live?.lanes.get(a);
-      if (S.kind === 'work') { memberAv[a].el.hidden = a !== 'claude'; memberAv[a].setState(WORK_AVATAR[S.agent?.status] ?? 'idle'); continue; }
-      memberAv[a].el.hidden = false;
+      // an <svg>: .hidden is a plain property there, so the attribute is set
+      if (S.kind === 'work') { memberAv[a].el.toggleAttribute('hidden', a !== workAgent()); memberAv[a].setState(WORK_AVATAR[S.agent?.status] ?? 'idle'); continue; }
+      memberAv[a].el.toggleAttribute('hidden', false);
       memberAv[a].setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
     }
   }
@@ -159,7 +162,7 @@ import { activityHtml } from '/activity.js';
 
   function renderChips() {
     renderMembers();
-    $('chips').innerHTML = AGENTS.map((a) => {
+    $('chips').innerHTML = AGENTS.filter((a) => S.kind !== 'work' || a === workAgent()).map((a) => {
       const l = S.lanes[a] ?? {};
       return `<span class="${a}"><b>${NAME[a]}</b>${esc(l.model || 'default model')}${l.problem ? ` · <span class="bad">${esc(a === 'grok' ? 'no API key: add one in Settings' : l.problem)}</span>` : ''}</span>`;
     }).join('');
@@ -238,7 +241,7 @@ import { activityHtml } from '/activity.js';
       : pending
         ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button>${alwaysBtn(S.agent.pending.find((p) => p.id === m.approvalId), m.approvalId)}<button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
         : '<div class="verdict">Not answered: the run ended</div>';
-    return `<div class="approval${pending ? ' open' : ''}"><h3>Claude wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
+    return `<div class="approval${pending ? ' open' : ''}"><h3>${esc(NAME[e.author] ?? e.author)} wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
   }
   const alwaysBtn = (p, id) => (p?.always ? `<button type="button" class="ghost" data-approval="${esc(id)}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(p.alwaysLabel ?? 'Always in this thread')}</button>` : '');
   function workHtml() {
@@ -370,7 +373,7 @@ import { activityHtml } from '/activity.js';
       return `<section class="proj${here ? ' here' : ''}"><div class="proj-h"><span class="pname" title="${esc(p.folder ?? 'Conversations without a project')}">${esc(p.name)}</span>`
         + `${p.folderMissing ? '<span class="warn" title="This project\'s folder is missing">folder missing</span>' : ''}`
         + `<button class="add" data-new="${esc(p.id)}" title="New chat thread">+ Chat</button>`
-        + `${p.builtin ? '' : `<button class="add" data-work="${esc(p.id)}" title="Start Claude working in ${esc(p.folder)}">+ Work</button>`}</div>${threads}</section>`;
+        + `${p.builtin ? '' : `<button class="add" data-work="${esc(p.id)}" aria-haspopup="menu" title="Start an agent working in ${esc(p.folder)}">+ Work</button>`}</div>${threads}</section>`;
     }).join('');
   }
   let sessionsTimer = null;
@@ -380,9 +383,36 @@ import { activityHtml } from '/activity.js';
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.new) { openThread(b.dataset.new, null); $('input').focus(); return; }
-    if (b.dataset.work) { document.body.classList.remove('nav'); showActivity(false); act('/api/thread/new-work', { project: b.dataset.work }).then(() => $('input').focus()); return; }
+    if (b.dataset.work) { toggleWorkMenu(b); return; }
+    if (b.dataset.agent) {
+      closeWorkMenu(); document.body.classList.remove('nav'); showActivity(false);
+      act('/api/thread/new-work', { project: b.dataset.project, agent: b.dataset.agent }).then(() => $('input').focus());
+      return;
+    }
     if (b.dataset.thread && (S.activity || !(b.dataset.project === S.project && b.dataset.thread === S.thread))) openThread(b.dataset.project, b.dataset.thread);
   });
+  // "+ Work" opens a menu of the agents in the registry; one that can't run says why.
+  let workMenuAv = [];
+  function closeWorkMenu() {
+    for (const a of workMenuAv) a.destroy();
+    workMenuAv = [];
+    document.querySelector('.workmenu')?.remove();
+  }
+  function toggleWorkMenu(btn) {
+    const open = document.querySelector('.workmenu');
+    const same = open && open.dataset.for === btn.dataset.work;
+    closeWorkMenu();
+    if (same) return;
+    btn.closest('.proj-h').insertAdjacentHTML('afterend', workMenuHtml(S.agents, btn.dataset.work));
+    const menu = document.querySelector('.workmenu');
+    menu.dataset.for = btn.dataset.work;
+    workMenuAv = [...menu.querySelectorAll('.avslot')].flatMap((slot) => {
+      try { const a = createAvatar(slot.dataset.m, { size: 20, live: false }); slot.appendChild(a.el); return [a]; } catch { return []; }
+    });
+    menu.querySelector('button:not([disabled])')?.focus();
+  }
+  document.addEventListener('click', (e) => { if (!e.target.closest('.workmenu, [data-work]')) closeWorkMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWorkMenu(); });
   $('new').addEventListener('click', () => { openThread(S.project, null); $('input').focus(); });
   $('menu').addEventListener('click', () => document.body.classList.toggle('nav'));
 
@@ -458,7 +488,7 @@ import { activityHtml } from '/activity.js';
     $('roundsWrap').hidden = !collab;
     $('to').classList.toggle('off', collab);
     const who = S.to === 'both' ? 'both teammates' : NAME[S.to];
-    $('input').placeholder = S.kind === 'work' ? 'Give Claude a task…  (Enter to send, Shift+Enter for a new line)'
+    $('input').placeholder = S.kind === 'work' ? `Give ${NAME[workAgent()] ?? workAgent()} a task…  (Enter to send, Shift+Enter for a new line)`
       : collab ? 'A topic for both teammates to work through together…' : `Ask ${who}…  (Enter to send, Shift+Enter for a new line)`;
   }
   async function send() {

@@ -1,7 +1,7 @@
 // What an approval card shows is what Allow approves: tested here as pure functions of the tool input.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalBody, toolSummary } from '../ui/cards.js';
+import { approvalBody, toolSummary, workMenuHtml } from '../ui/cards.js';
 
 test('cards: a Write card shows the whole content, however long, and says how long it is', () => {
   const content = `${'a'.repeat(5000)}TAIL-SECRET`;
@@ -58,4 +58,24 @@ test('activity: rows, stop buttons and approval cards render escaped', async () 
 test('activity: avatar states follow agent status', async () => {
   const { avatarState } = await import('../ui/activity.js');
   assert.deepEqual(['running', 'waiting', 'paused', 'idle', 'stopped', 'error', 'weird'].map(avatarState), ['working', 'waiting', 'waiting', 'idle', 'asleep', 'asleep', 'idle']);
+});
+
+// ---- hub step 4: choosing the agent for a work thread ------------------------------------------
+
+test('ui: the work menu lists every agent and disables an unavailable one with its reason', () => {
+  const agents = [
+    { id: 'claude', label: 'Claude', available: true, why: null },
+    { id: 'grok', label: 'Grok', available: false, why: 'Grok needs an <xAI> API key' },
+    { id: 'gemini', label: 'Gemini', available: true, why: null },
+  ];
+  const html = workMenuHtml(agents, 'site"x');
+  assert.deepEqual([...html.matchAll(/data-agent="([^"]+)"/g)].map((m) => m[1]), ['claude', 'grok', 'gemini']);
+  const btn = (id) => html.match(new RegExp(`<button[^>]*data-agent="${id}"[^>]*>`))[0];
+  assert.match(btn('grok'), / disabled/);
+  assert.doesNotMatch(btn('claude'), / disabled/);
+  assert.match(btn('grok'), /title="Grok needs an &lt;xAI&gt; API key"/);
+  assert.match(html, /data-project="site&quot;x"/);
+  assert.doesNotMatch(html, /<xAI>/);
+  assert.equal((html.match(/class="avslot"/g) ?? []).length, 3);
+  assert.equal(workMenuHtml([], 'p').includes('data-agent'), false);
 });

@@ -25,3 +25,17 @@ export function approvalBody(tool, input = {}, { folder = 'the project folder' }
   }
   return `<pre>${esc(JSON.stringify(input, null, 2))}</pre>`;
 }
+
+/**
+ * The "+ Work" menu: one button per agent in the registry (state().agents). An agent that can't
+ * run now is disabled, with why as its tooltip and under its name.
+ */
+export function workMenuHtml(agents = [], project = '') {
+  const items = agents.map((a) => {
+    const why = a.available ? '' : String(a.why ?? 'not available');
+    const title = a.available ? `Start ${a.label} working in this project` : why;
+    return `<button type="button" role="menuitem" data-agent="${esc(a.id)}" data-project="${esc(project)}" title="${esc(title)}"${a.available ? '' : ' disabled'}>`
+      + `<span class="avslot" data-m="${esc(a.id)}"></span><b>${esc(a.label)}</b>${why ? `<small>${esc(why)}</small>` : ''}</button>`;
+  }).join('');
+  return `<div class="workmenu" role="menu" aria-label="Start an agent working">${items}</div>`;
+}
