@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { resolveInside, ConfineError } from '../src/agents/confine.mjs';
 import { runFileTool, TOOL_DEFS, READ_ONLY } from '../src/agents/grok-tools.mjs';
 
@@ -263,6 +264,32 @@ test('command: killTree uses taskkill /T /F on Windows and a group SIGTERM elsew
 test('command: quotes, &, pipes and %VARS% mean what they mean at a cmd prompt', { skip: !WIN }, async () => {
   const r = await runCommand({ cwd: root(), command: 'echo "a & b" & echo c|findstr c & echo %OS%' });
   assert.deepEqual(r.text.trim().split(/\r?\n/).map((l) => l.trim()), ['"a & b"', 'c', 'Windows_NT']);
+});
+
+test('command: environment values with %X% or a quote, and stray %, mean what they mean at a cmd prompt (expanded once)', { skip: !WIN }, async () => {
+  const vars = { T_FOO: 'a & echo INJECTED', T_BAZ: '%T_FOO%', T_BAR: 'x"y' };
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  const atPrompt = (command) => execFileSync(path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `"${command}"`],
+    { windowsVerbatimArguments: true, encoding: 'utf8' });
+  const lines = (t) => t.trim().split(/\r?\n/).map((l) => l.trim());
+  try {
+    for (const command of ['echo %T_BAZ%', 'echo %T_BAR% ^& echo two', 'echo 100% done & echo %OS%', 'echo 50%', 'echo %^OS% %OS^%', 'echo %&echo %OS%']) {
+      const r = await runCommand({ cwd: root(), command });
+      assert.deepEqual(lines(r.text.replace(/\n\[exit code \d+\]$/, '')), lines(atPrompt(command)), command);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test('command: off Windows, a group kill is forced with SIGKILL once the grace period ends', async () => {
+  const sent = [];
+  const killFn = (pid, sig) => { sent.push([pid, sig]); };
+  killTree({ pid: 77, kill() {} }, { platform: 'linux', group: true, killFn, graceMs: 20 });
+  assert.deepEqual(sent, [[-77, 'SIGTERM']]);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(sent, [[-77, 'SIGTERM'], [-77, 'SIGKILL']]);
 });
 
 test('tools: Read of a file that is one 600 MB line is bounded and never throws (readline would buffer the whole line)', async () => {

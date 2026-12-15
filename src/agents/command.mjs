@@ -10,9 +10,10 @@ const SECRET_ENV = /^(XAI_|DUET_|ANTHROPIC_|CLAUDE_CODE_OAUTH)|GROK/i;
 
 /**
  * Kill `child` and everything it started: taskkill /T /F on Windows; elsewhere SIGTERM to its
- * process group when it leads one (`group`), else to the child.
+ * process group when it leads one (`group`), then SIGKILL to the group once `graceMs` passes;
+ * else SIGTERM to the child.
  */
-export function killTree(child, { spawnFn = spawn, platform = process.platform, group = false } = {}) {
+export function killTree(child, { spawnFn = spawn, platform = process.platform, group = false, killFn = process.kill, graceMs = KILL_GRACE_MS } = {}) {
   if (!child?.pid) return;
   if (platform === 'win32') {
     const tk = spawnFn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
@@ -20,7 +21,11 @@ export function killTree(child, { spawnFn = spawn, platform = process.platform, 
     return;
   }
   if (group) {
-    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { /* not a group leader any more: fall through */ }
+    try {
+      killFn(-child.pid, 'SIGTERM');
+      setTimeout(() => { try { killFn(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ } }, graceMs).unref?.();
+      return;
+    } catch { /* not a group leader any more: fall through */ }
   }
   child.kill('SIGTERM');
 }
@@ -34,8 +39,13 @@ const kb = (n) => `${Math.round(n / 1024)} KB`;
 const MB = 1024 * 1024;
 const size = (n) => (n >= MB && n % MB === 0 ? `${n / MB} MB` : kb(n));
 
-/** `command` escaped so an outer cmd passes it to an inner one unchanged (no quote mode, metacharacters literal). */
-export const caretEscape = (command) => command.replace(/[\^&|<>()"]/g, '^$&');
+/**
+ * `command` escaped so an outer cmd passes it to an inner one unchanged: metacharacters and quotes
+ * caret-escaped (the outer never enters quote mode), and a caret after every % but a final one, so
+ * each %name% the outer sees starts with ^, is undefined and stays as typed; the outer's caret pass
+ * then removes it, and only the inner cmd expands variables, once, as a prompt would.
+ */
+export const caretEscape = (command) => command.replace(/[\^&|<>()"]/g, '^$&').replace(/%(?!\^|$)/g, '%^');
 
 /**
  * The shell to run `command` with, never taken from COMSPEC or SHELL. On Windows a pinned cmd.exe
