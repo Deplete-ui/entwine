@@ -164,3 +164,103 @@ test('tools: an unknown tool or a missing field is an error result, never a thro
   assert.equal((await runFileTool(R, 'Write', { file_path: 'x.txt' })).isError, true);
   assert.equal((await runFileTool(R, 'Read', {})).isError, true);
 });
+
+// ---- Task 2: running a command (Bash) ----
+const { runCommand, commandEnv, killTree } = await import('../src/agents/command.mjs');
+const NODE = `"${process.execPath}"`;
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function gone(pid, ms = 3000) {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (!alive(pid)) return true; await new Promise((r) => setTimeout(r, 50)); }
+  return !alive(pid);
+}
+
+test('command: runs in the project folder with a pinned shell', async () => {
+  const R = root();
+  const saved = process.env.COMSPEC;
+  process.env.COMSPEC = path.join(R, 'not-a-shell.exe');
+  try {
+    const r = await runCommand({ cwd: R, command: WIN ? 'cd' : 'pwd' });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.killed, null);
+    assert.equal(real(r.text.trim()), real(R));
+  } finally {
+    if (saved === undefined) delete process.env.COMSPEC; else process.env.COMSPEC = saved;
+  }
+});
+
+test('command: a failing command is an error result with its exit code', async () => {
+  const r = await runCommand({ cwd: root(), command: `${NODE} -e "process.stderr.write('bad'); process.exit(3)"` });
+  assert.equal(r.isError, true);
+  assert.equal(r.exitCode, 3);
+  assert.match(r.text, /bad/);
+});
+
+test('command: the env carries no keys', () => {
+  const env = commandEnv({ XAI_API_KEY: 'k', XAI_BASE_URL: 'u', ANTHROPIC_API_KEY: 'a', CLAUDE_CODE_OAUTH_TOKEN: 'o', DUET_X: 'd', MY_GROK_KEY: 'g', PATH: 'p' });
+  assert.deepEqual(env, { PATH: 'p' });
+});
+
+test('command: the command itself sees no keys', async () => {
+  process.env.XAI_API_KEY_TEST_ONLY = 'leak';
+  try {
+    const r = await runCommand({ cwd: root(), command: `${NODE} -e "console.log(Object.keys(process.env).filter(k=>/XAI|GROK|DUET|ANTHROPIC/i.test(k)).join(',')||'none')"` });
+    assert.equal(r.text.trim(), 'none');
+  } finally { delete process.env.XAI_API_KEY_TEST_ONLY; }
+});
+
+test('command: output keeps the first and last 16 KB', async () => {
+  const r = await runCommand({ cwd: root(), command: `${NODE} -e "process.stdout.write('A'.repeat(50000)+'B'.repeat(50000))"` });
+  assert.equal(r.isError, false);
+  assert.ok(r.text.startsWith('A'.repeat(16 * 1024)));
+  assert.ok(r.text.trimEnd().endsWith('B'.repeat(16 * 1024)));
+  assert.match(r.text, /67232 bytes omitted/);
+  assert.ok(r.text.length < 40 * 1024);
+});
+
+test('command: a runaway past the hard cap is killed (killed:\'output\')', async () => {
+  const r = await runCommand({ cwd: root(), command: `${NODE} -e "for(;;)process.stdout.write('x'.repeat(65536))"`, hardCapBytes: 512 * 1024 });
+  assert.equal(r.killed, 'output');
+  assert.equal(r.isError, true);
+  assert.match(r.text, /more than 512 KB of output/);
+});
+
+const PARENT_OF_SLEEPER = `${NODE} -e "const c=require('child_process').spawn(process.execPath,['-e','console.log(process.pid);setTimeout(()=>{},60000)'],{stdio:'inherit'});setTimeout(()=>{},60000)"`;
+
+test('command: a timeout kills the tree', async () => {
+  const r = await runCommand({ cwd: root(), command: PARENT_OF_SLEEPER, timeoutMs: 1500 });
+  assert.equal(r.killed, 'timeout');
+  assert.equal(r.isError, true);
+  const pid = Number(r.text.match(/^\d+/m)?.[0]);
+  assert.ok(pid > 0, r.text);
+  assert.ok(await gone(pid), 'the grandchild outlived the timeout');
+});
+
+test('command: abort via signal kills the tree (killed:\'stop\')', async () => {
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 1500);
+  const t0 = Date.now();
+  const r = await runCommand({ cwd: root(), command: PARENT_OF_SLEEPER, signal: ac.signal });
+  assert.equal(r.killed, 'stop');
+  assert.ok(Date.now() - t0 < 10_000);
+  const pid = Number(r.text.match(/^\d+/m)?.[0]);
+  assert.ok(pid > 0, r.text);
+  assert.ok(await gone(pid), 'the grandchild outlived stop');
+  const pre = new AbortController(); pre.abort();
+  assert.equal((await runCommand({ cwd: root(), command: 'echo hi', signal: pre.signal })).killed, 'stop');
+});
+
+test('command: killTree uses taskkill /T /F on Windows and a group SIGTERM elsewhere', () => {
+  const calls = [];
+  const spawnFn = (command, args) => { calls.push({ command, args }); return { on() {} }; };
+  killTree({ pid: 77, exitCode: null, kill: (s) => calls.push({ kill: s }) }, { spawnFn, platform: 'win32' });
+  assert.deepEqual(calls[0], { command: 'taskkill', args: ['/pid', '77', '/T', '/F'] });
+  calls.length = 0;
+  killTree({ pid: 77, exitCode: null, kill: (s) => calls.push({ kill: s }) }, { spawnFn, platform: 'linux' });
+  assert.deepEqual(calls, [{ kill: 'SIGTERM' }]);
+});
+
+test('command: quotes, &, pipes and %VARS% mean what they mean at a cmd prompt', { skip: !WIN }, async () => {
+  const r = await runCommand({ cwd: root(), command: 'echo "a & b" & echo c|findstr c & echo %OS%' });
+  assert.deepEqual(r.text.trim().split(/\r?\n/).map((l) => l.trim()), ['"a & b"', 'c', 'Windows_NT']);
+});

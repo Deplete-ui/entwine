@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolveClaude } from '../providers/claude-bin.mjs';
 import { childEnv } from '../providers/claude-code.mjs';
+import { killTree } from './command.mjs';
 
 export const MAX_TURNS = 40;
 export const TOOL_RESULT_CAP = 4000;
@@ -113,13 +114,7 @@ export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, app
   function stop() {
     if (stopping) return stopping;
     if (child.exitCode !== null && child.exitCode !== undefined) return (stopping = closed.then(() => {}));
-    if (platform === 'win32') {
-      // child.kill() would leave Claude's own children (the bridge, tool processes) running.
-      const tk = spawnFn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      tk.on?.('error', () => child.kill());
-    } else {
-      child.kill('SIGTERM');
-    }
+    killTree(child, { spawnFn, platform }); // child.kill() alone would leave Claude's own children (the bridge, tool processes) running
     return (stopping = closed.then(() => {}));
   }
 
