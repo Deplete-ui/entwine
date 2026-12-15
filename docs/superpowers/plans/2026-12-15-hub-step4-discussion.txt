@@ -1,0 +1,264 @@
+
+=== undefined  ===
+We are designing step 4 of the duet hub, and you two are the teammates who will live in it. Discuss the next steps and land on a concrete build plan.
+
+CONTEXT. duet is a local desktop app (Node 20 ESM, zero runtime deps, node:test, Electron shell, loopback-only server with a per-launch token and strict CSP) that is growing into a Slack-like hub where AI models chat and also run as agents in the user's project folders, overseen from one place. Done so far: step 1 projects and threads; step 2 the Claude agent lane (one claude -p stream-json process per task in the project folder, approvals routed into the hub through a tiny MCP permission-prompt tool, tool calls and results written to the thread as events, Stop kills the process tree, the run resumes its session later); step 3 an Activity view listing every agent across projects (status, current step, files changed, cost, Stop) and one approvals queue with Allow, Deny and Always in this thread (read tools scoped to one folder, or one exact Bash command, never writes; auto-allowed calls are still shown in the thread).
+
+The agent manager drives any lane through one contract: runTask({ cwd, sessionId, resume, prompt, approve }) returns { events, stop }, where events is an async iterable of init, text, tool:call {toolUseId, name, input}, tool:result {toolUseId, text, isError}, turn:end {costUsd, numTurns, billed}, and a final exit. Approvals live in an in-process queue; the manager decides auto-allow by the thread's rules. One spending cap covers all agents and pauses an agent at the cap. The existing Grok chat lane already streams the xAI chat completions API with the key from the OS keychain. Grok has no CLI on this PC.
+
+STEP 4 per the approved design: the Grok agent lane. The xAI chat completions API with function calling; the hub defines the tools and runs them itself: list_dir, read_file, search (read: auto-allowed inside the project folder); write_file, edit_file (need approval); run_command (needs approval; runs in the project folder with a timeout and an output cap). Every path is resolved and must stay inside the project folder; .. and symlinks out are refused before anything runs. The loop is model, tool calls, hub runs the approved ones, results back, model, until the model stops, the user stops it, or a cap of 40 tool calls. Agents run only while the app is open; a Grok thread resumes later from its own thread events. Anti-goals: an agent changes files or runs a command without the user seeing it in the hub; one model's text becomes an instruction to another; a key in a file, log or chat; anything hard-coded to exactly two models.
+
+OPEN QUESTIONS, answer the ones you have a real view on:
+1. Run the Grok loop in-process inside the hub, or as a child process that speaks the same runTask contract? Trade-offs for Stop, crashes, and testing.
+2. Tool names and schemas: reuse Claude Code's names (Read, Write, Edit, Bash, Glob, Grep) so cards, Always rules and Activity work unchanged, or keep the design's names (read_file etc.) and map them?
+3. Confinement on Windows and elsewhere: realpath, symlinks, junctions, case-insensitive paths, 8.3 short names, UNC paths, files created mid-run. And run_command: cwd is confined but a command can touch anything, so approval is the real guard; which shell on Windows, timeout, output cap, killing the tree.
+4. Resuming from thread events: how to rebuild the message history, truncate big tool results, and stay under the context window.
+5. Cost: per-call accounting from the API usage fields, and checking the cap mid-run.
+6. How the user picks Claude or Grok when starting a work thread, without hard-coding two models.
+7. Test strategy: a fake xAI server, recorded fixtures, opt-in live tests.
+8. The biggest risks you see.
+
+End with ONE recommended build order of 4 to 6 tasks, each with what it delivers and the tests that prove it. Be concrete and short; disagree with each other where you actually disagree.
+
+
+=== undefined  ===
+Round 1 of up to 2 (blind): you are all answering in parallel and cannot see each other's answers yet. Give your own best answer.
+
+=== undefined  ===
+**1. In-process vs child process:** In-process, run on the main thread but wrapped so a throw becomes an `exit` event, never an uncaught crash. There's no CLI binary to spawn — unlike Claude, Grok is pure HTTP+tool-exec, so a child process would just be IPC overhead to shuttle events back to the hub for no sandboxing gain (the tool-exec code runs in the host either way). Stop = `AbortController.abort()` on the in-flight fetch plus reject any pending tool execution. If crash isolation turns out to matter in practice, the right upgrade is `worker_threads`, not `child_process` — same-machine crash isolation, no subprocess spawn cost, and you can `postMessage` event objects directly instead of re-serializing stream-json.
+
+**2. Tool names:** Don't make Claude's tool names (`Read`/`Write`/`Edit`/`Bash`) the universal vocabulary — that quietly re-introduces "hard-coded to exactly two models" with Claude as the reference. Keep each lane's native names on the wire (`read_file` for xAI, `Read` for Claude) but normalize to a small canonical `kind` field — `read|write|edit|run|search|list` — that Activity and Always-rules actually key on. A third lane with different native names slots in for free.
+
+**3. Confinement:** Resolve + `fs.realpath` both the project root (once, cached) and every target path (every call, not cached — re-check right before the syscall since symlinks can appear mid-run; accept the small TOCTOU gap as a known limit, not something we solve with locks). Containment check via `path.relative(root, target)` rejecting leading `..` or absolute results. On Windows, use `fs.realpath.native` for consistent casing before comparing — don't trust raw string case or 8.3 short names. Explicitly reject UNC-looking inputs before resolution for clearer error messages, on top of the general containment check. `run_command`: cwd confinement is cosmetic — approval is the only real guard, so the approval card must show the literal full command string, and "Always" must match that exact string, never a prefix/glob. Use `spawn(..., {shell:true})` (OS-default shell per platform) for parity with user expectations; timeout with SIGTERM→SIGKILL grace period; Windows needs `taskkill /T /F` to actually kill the tree (reuse whatever the Claude-lane Stop killer already does, don't rewrite it). Output cap: kill the process once the cap is hit, don't just truncate display — bound resource use, not just transcript size.
+
+**4. Resume:** Replay thread events in order to rebuild context: `tool:call`+`tool:result` pairs become assistant tool_call/tool messages, `turn:end` is metadata-only, not replayed. Keep the *thread's* copy of tool results full-size for the user, but build a separate truncated view for model context — a char-count token estimate, trim oldest tool results first (text stays), never truncate the most recent turn the model is mid-task on.
+
+**5. Cost:** Map xAI `usage` fields through a per-model pricing table into the same `{costUsd, numTurns, billed}` shape Claude already produces, so Activity's aggregate needs zero changes. Cap check must happen *before* issuing the next request (can't unspend an in-flight call) and again right after each `turn:end` — pause before the next tool/model round, never mid-call.
+
+**6. Model picker:** A lane registry — `{id, label, runTask, capabilities}` — with Claude and Grok as two entries. The start-thread UI iterates the registry; there's no Claude-or-Grok branch anywhere in that code path. Trivial today, but it's the thing that actually satisfies the "never hard-code two models" anti-goal, so it should exist from task 2, not get retrofitted later.
+
+**7. Tests:** A tiny loopback fake xAI server (fits the zero-deps, loopback-only house style already in the codebase) scripted to emit multi-turn tool-call sequences for deterministic loop/approval/cap tests. Separate fixture-replay tests capture real (key-stripped) wire payloads to catch format drift. One opt-in live test behind an env var, skipped by default.
+
+**8. Biggest risks:** containment bugs (highest severity — needs the largest test matrix); `run_command` as a confused-deputy if the approval card ever shows a summary instead of the literal string; context blowup on resume if truncation isn't built before real usage, not bolted on after; and one model's tool output being fed somewhere it could read as an instruction to the other model — worth an explicit test that tool results are tagged as data, never routed into another lane's prompt.
+
+**Recommended build order:**
+
+1. **Tool core + confinement** — `tools.js`: list_dir/read_file/search/write_file/edit_file/run_command as pure functions over `{root, input}`. Tests: path-escape matrix (symlink, `..`, absolute, UNC, Windows case-fold), run_command timeout/tree-kill/output-cap.
+2. **Lane registry + canonical kind mapping** — `{id,label,runTask,capabilities}` registry; normalize both lanes' native tool names to `kind`. Tests: registry lookup; a Claude `Read` and a Grok `read_file` both match the same Always-rule.
+3. **Grok loop skeleton against fake xAI server** — message history, function-call cycle, approval-queue wiring, 40-call cap, Stop via abort. Tests: scripted multi-turn fixtures assert event order, auto-allow-inside-folder vs approval-routing for writes/run, Stop mid-call, cap-at-40.
+4. **Cost accounting** — usage fields → `turn:end.costUsd`; cap check before each call and after each turn. Tests: cost math from fixture usage fields; cap pauses before next call, not mid-call; Activity sums both lanes correctly.
+5. **Resume from thread events** — rebuild + truncate/compact history under a token budget. Tests: long synthetic thread with huge tool results compacts correctly and preserves the latest turn verbatim; resume-and-continue against fake server stays coherent.
+6. **End-to-end wiring** — model picker from registry, approvals/Activity show Grok identically to Claude. Tests: full integration thread against fake server; explicit key-redaction test across thread/log output.
+
+=== undefined  ===
+Step 4 should be an in-process Grok lane behind the same `runTask` contract. No child process, no second tool vocabulary, no shell for the read tools.
+
+**1. In-process.** Grok has no CLI; the hub already is the runtime. A child process would mean inventing IPC, smuggling the key across a boundary, and a second Stop path, for crash isolation we can get with try/catch that emits `exit` and never throws into the manager. `stop()` is an AbortController on the fetch plus a cancelled flag checked before every tool, and it must also kill the command tree if one is running. Claude stays a child because `claude -p` is the agent. The manager should not care which it is. If the loop later needs isolation, move it then.
+
+**2. Reuse the names Activity and Always already match.** Emit `Read`, `Write`, `Edit`, `Bash`, `Glob`, `Grep` with one shared input shape (`file_path` / `command` / `pattern` + `path`). Give the model those same function definitions so there is nothing to map. A Grok-only `read_file` set means every card, rule, and Activity row grows a translation table, which is how "exactly two models" sneaks in. Classify by name: Glob/Grep/Read are the auto-allowed reads; Write/Edit need approval; Bash needs approval and matches Always only on the exact command string.
+
+**3. Confinement is a pure function, re-checked every call.** `resolveInside(root, input)` realpaths the project root once, walks to the deepest existing ancestor (new files have no realpath yet), lexically appends the rest, and refuses `..`, a prefix sibling (`C:\proj` vs `C:\proj-evil`), anything whose realpath leaves the root, UNC/device paths unless the root itself is that UNC, and Windows junk (trailing dot/space, 8.3 compared only after realpath expands them). Compare case-folded on Windows. Symlinks and junctions are refused when the final realpath is outside; do not follow them into a write. Implement Glob/Grep/Read in JS. An auto-allowed search that shells out is an escape hatch. `run_command` is not confined: cwd is the root, approval of the exact string is the guard, and Always must not be a prefix match. Windows shell is `cmd.exe /d /s /c` with the approved string as one argument (`/d` skips AutoRun). No PowerShell profile. Timeout 60s, output cap 32KB with a truncation marker, env stripped of the API key and hub token. Kill the tree with `taskkill /T /F` on Windows and a negative process-group id elsewhere. Re-resolve paths after every command, because an approved command can plant a junction.
+
+**4. Resume is a pure rebuild, not a server session.** Extend `runTask` with optional `history` (this thread's own events). Claude ignores it. System prompt, then this task's user/assistant/tool turns only. Never put another model's text in the system or user role; tool results stay tool results. Cap each result at 8KB on the way to the API (full text can still sit in the thread). If the rebuilt transcript exceeds a char budget, replace oldest tool results first, then drop oldest turns; keep the system prompt and the current goal. Persist the truncated form we actually sent so a later resume matches.
+
+**5. Cost.** Read `usage` off each response. One price module converts tokens to `costUsd`; if the rate is unknown, send `costUsd: null` and `billed: false`, do not invent a number. Lane checks the cap before each API call and emits `turn:end` after each; the manager still owns the global pause. A denied or failed tool still gets a `tool:result` with `isError` so the API's `tool_call_id` chain stays valid and the denial is visible.
+
+**6. A lane registry, not a pair of buttons.** Entries have `id`, `label`, `capabilities`, `available()`. The picker lists whoever is available; the thread stores `laneId`; the manager dispatches `runTask`. Grok is available when the keychain key exists. Adding a model is a registry entry plus an implementation, not an `if (claude) else grok` in the UI.
+
+**7. Tests.** Inject `fetch`. Fake SSE fixtures for text, chunked tool-call assembly, usage, and errors. No live network in default `node:test`. One opt-in live test behind an env var. Confinement tests belong on temp dirs and should include the hostile cases above; skip junction/8.3 only when the platform cannot create them.
+
+**8. Risks, in order.** An exact-match bug on Bash Always (whitespace, wrapping). A path-prefix or symlink bug on Write. A command child surviving Stop. The key leaking via env, error text, or a logged Authorization header. Resume pasting another agent's prose into the prompt. Streaming tool-call assembly drifting from the fixture format.
+
+**Build order**
+
+1. **Path guard + canonical tool schemas.** Deliver `resolveInside` and the six tool definitions. Tests: sibling-prefix, `..`, symlink-out, missing-file parent walk, case-fold, UNC, no on-disk touch on refusal.
+
+2. **In-process tool executor.** Deliver Read/Glob/Grep/Write/Edit in JS, Bash via the confined spawn, 60s/32KB, tree kill, secret-stripped env, approval callback for Write/Edit/Bash only. Tests: read does not ask, write does, timeout kills a child, output truncated, post-command junction re-checked.
+
+3. **`runTask` loop against a fake xAI server.** Deliver the event stream, AbortController stop, 40-call cap, parallel tool results including denials, usage to `turn:end`, cap check before the next call. Tests: three scripted rounds, stop mid-fetch runs no further tool, API error becomes `exit` not a throw, 41st call never starts.
+
+4. **History rebuild.** Deliver `history` → messages, 8KB tool-result cap, drop-oldest, foreign events excluded. Tests: fixture thread matches expected messages; oversized result truncated; other lane's text absent from every role.
+
+5. **Registry wire-up.** Deliver registry, picker from `available()`, thread `laneId`, manager dispatch, Activity/approvals unchanged because names match, global spend cap pauses the loop. Tests: unavailable lane hidden; dispatch by id; cap pause between calls; a test that the picker reads the registry rather than a fixed two-model list.
+
+=== undefined  ===
+Round 2 of up to 2: you have all seen each other's previous answers and are again answering in parallel. Work as teammates: keep and credit what's strong in your teammate's answer, say what you think is wrong or missing and why, and update your own position. Say explicitly where you changed your mind.
+End your answer with a "### Positions" section saying where you now stand, one bullet per point:
+- AGREE: <a point you and your teammate now share>
+- DISAGREE: <a point you still dispute> | <one-line reason>
+If nothing is still in dispute, write "- DISAGREE: none". Be honest: only say none if you mean it.
+
+=== undefined  ===
+Grok's answer is stronger than mine on three points, and I'm changing my position on the biggest one.
+
+**Tool naming — I'm conceding.** I argued for a canonical `kind` field to avoid Claude's names becoming the de facto standard. But Grok's framing exposes the flaw: the hub *defines* the function-calling schema it sends to xAI — those names aren't "Grok's native vocabulary," they're invented by us either way. Since we're inventing them regardless, reusing Claude's fixed names (`Read`/`Write`/`Edit`/`Bash`/`Glob`/`Grep`) costs nothing and deletes a translation layer I was about to build for no benefit. My `kind` field was solving a problem that only exists for *CLI-driven* lanes that bring their own fixed tool names different from Claude's — not for API/function-calling lanes where we author the schema. So: reuse Claude's names for any hub-authored schema now; keep the `kind`-mapping idea in a drawer for if a future lane is CLI-driven with an incompatible vocabulary. Grok's name-based classification list (Read/Glob/Grep auto-allow, Write/Edit/Bash approve) does the job my field was for, more cheaply.
+
+**Confinement — adopting Grok's refinements wholesale.** "Walk to deepest existing ancestor" for not-yet-created files, explicit `cmd.exe /d /s /c` with the command as one argument (not a string the shell re-parses), stripping the API key and hub token from the child's env, and re-resolving paths *after* a command runs because an approved command can plant a junction for the next call — these are concrete fixes I didn't have. Credited and adopted.
+
+**Resume — adopting the "persist what we actually sent" rule.** My truncation scheme didn't address repeated resumes drifting from each other. Grok's fix — persist the truncated transcript we actually sent to the API, so resume #2 matches resume #1 — is necessary and I missed it.
+
+**Cost — adopting "unknown rate → null, not a guess."** Better than my pricing-table-covers-everything assumption, which breaks silently when xAI ships a new model tier.
+
+**Build order — folding cost into the loop step, registry last.** Grok's sequencing is better: get the engine fully correct against the fake server before touching UI/registry plumbing, and cost accounting is cheap enough to build alongside the loop rather than as its own task. I'm dropping my separate "registry" task-2 and "cost" task-4 in favor of Grok's shape.
+
+**Where I still disagree: output cap behavior on `run_command`.** Grok's spec says 32KB cap "with a truncation marker" — reads as: stop *capturing* output past 32KB but let the process keep running to the 60s timeout. I think that's wrong. A process that blows past 32KB of output is very likely a runaway (infinite loop, accidental `find /`), and letting it keep running for up to a minute after we've stopped watching it wastes CPU/disk and can keep doing damage we're no longer observing. The cap should kill the process, not just truncate the transcript. Output cap should bound *resource use*, timeout should be the fallback for well-behaved-but-slow commands, not the only kill trigger.
+
+**Recommended build order (converged, 5 tasks):**
+
+1. **Path guard + canonical tool schemas.** `resolveInside` (ancestor-walk for new files, realpath+case-fold, UNC/junction rejection) and the six tool definitions using Claude's names. Tests: sibling-prefix, `..`, symlink-out, case-fold, UNC, no on-disk touch on refusal.
+
+2. **In-process tool executor.** Read/Glob/Grep/Write/Edit in JS, `run_command` via confined spawn (`cmd.exe /d /s /c` on Windows, env stripped of secrets), 60s timeout, 32KB output cap **that kills the process**, tree-kill (`taskkill /T /F` / negative pgid), re-resolve paths post-command, approval callback gating Write/Edit/Bash only. Tests: read skips approval, write/bash don't, cap-triggered kill actually terminates the tree, junction planted mid-run is caught on the next call.
+
+3. **`runTask` loop against a fake xAI server**, cost folded in. Event stream, AbortController stop (kills any in-flight command too), 40-call cap, usage→`turn:end.costUsd` (null when rate unknown), cap check before each request. Tests: scripted multi-round fixture, stop mid-fetch runs nothing further, 41st call never starts, denied tool still yields a valid `tool:result` keeping the tool_call_id chain intact.
+
+4. **History rebuild for resume.** `history` param, per-result cap, drop-oldest-first truncation, persist the truncated form actually sent, exclude any other lane's text from every role. Tests: fixture thread → expected messages, oversized result truncated, foreign-lane text absent, second resume matches first.
+
+5. **Registry + wiring.** `{id, label, capabilities, available()}`, picker reads the registry, thread stores `laneId`, Activity/approvals need zero changes since tool names already match. Tests: unavailable lane hidden, dispatch by id, cap pause is global across lanes, explicit key-redaction grep across thread/log output.
+
+### Positions
+- AGREE: Reuse Claude's tool names directly for hub-authored function-calling schemas (I dropped the `kind`-mapping layer as unnecessary for this case).
+- AGREE: In-process lane with AbortController-based Stop that also kills any in-flight child command.
+- AGREE: Confinement details — ancestor-walk for new files, env-strip secrets from `run_command`, re-resolve paths after each command, cap-check before each API call with manager owning the global pause.
+- AGREE: Resume persists the truncated transcript actually sent, and never lets one model's text enter another's prompt role.
+- DISAGREE: Behavior when `run_command` output exceeds the cap | I say kill the process immediately (bound resource use); Grok's wording implies truncate-and-let-it-keep-running until the 60s timeout, which I think wastes resources and risks unobserved damage.
+
+=== undefined  ===
+Claude is right about the lane shape, and I changed my mind on three things.
+
+The kind field is the right vocabulary. I was wrong to want Grok to emit `Read`/`Bash`. That crowns Claude as the reference model, which is the anti-goal in disguise. Native names stay on the wire (`read_file` for Grok, `Read` for Claude). Activity, cards, and Always key on `kind` (`list|read|search|write|edit|run`) plus a normalized input (`path` or the exact command string). The mapping lives in the lane entry, so a third lane does not grow an `if`.
+
+I also adopt Claude's later-isolation path: in-process now, `worker_threads` if a crash ever takes down the hub, never a child process. And the output cap should kill the process, not merely trim the transcript. The approval card must show the literal command, never a summary. Reuse the Claude-lane tree killer. Put the registry in before the loop, not after. A loopback fake xAI server beats a mocked `fetch` for SSE and abort. On resume, never truncate the latest turn.
+
+Two things in Claude's plan are wrong.
+
+**New files have no realpath.** `fs.realpath` on the final target throws ENOENT for `write_file`/`edit_file` of a path that does not exist yet. Fail-closed means the agent cannot create files; fall-through means the check is skipped. The check has to realpath the root and the deepest existing ancestor on every call (do not cache the root), lexically join the remainder, then accept only if `path.relative` is non-absolute and does not start with `..`. Use `realpath.native` so 8.3 and case fold before the compare. Reject `\\`, `\\?\`, and device paths up front, unless the root itself is that UNC. Re-run the check after every command: an approved command can plant a junction. Symlink or junction whose realpath leaves the root is a refuse, not a follow. `list`/`read`/`search` run in-process. An auto-allowed search that shells out is an escape hatch with no approval card.
+
+**Do not use `shell: true`.** On Windows that honors `COMSPEC`, so the same approved string is cmd on one machine and PowerShell on another, and a hijacked `COMSPEC` runs before the command. Pin `cmd.exe` with `/d /s /c` (Node will add those flags if `shell` is the string `cmd.exe`). Pin `/bin/sh -c` elsewhere, not `$SHELL`. Tell the model which shell it is, in the tool description. Always stores that exact string. Strip the API key and the hub token from the child env. Timeout and cap: reuse the Claude lane's numbers if they exist, else 60s and 32KB, then kill.
+
+One gap Claude did not cover: a denial or a failed tool still needs a `tool:result` with `isError`. The xAI thread breaks if any `tool_call_id` has no reply. Execute one turn's tool calls sequentially so Stop and approvals stay ordered. Assemble streamed `tool_calls` deltas by index; a partial JSON argument must not throw into the manager.
+
+Cost: per-lane price table in the registry, checked before the next request, same `turn:end` shape. Unknown price is `costUsd: null`, `billed: false`, and the manager treats that as cap-blocked, not as $0.
+
+### Build order
+
+1. **Path guard and tool executor.** `resolveInside` as above; in-process list/read/search with a size cap; write/edit; pinned-shell command with secret-stripped env, timeout, cap-kills, reused tree killer. Tests: new-file create, sibling prefix, `..`, symlink/junction out, UNC, case, 8.3 where the OS can make them; refusal touches nothing; search never spawns; timeout and cap kill the tree; key absent from env.
+
+2. **Kind map and lane registry.** Native name to kind; Always matches kind plus folder, or kind `run` plus the exact command; card renders the literal string; picker iterates `{id, label, runTask, capabilities, available, price}`. Tests: `Read` and `read_file` hit one rule; a prefix does not match Always; picker has no two-model branch.
+
+3. **`runTask` against a loopback fake xAI.** Event stream, delta assembly, sequential tools, denial still returns `tool:result`, 40-call cap, abort stops the fetch and the command tree, a throw becomes `exit`. Tests: three scripted rounds; stop mid-fetch runs no further tool; 41st call never starts; a bad chunk does not escape the lane.
+
+4. **Cost.** Usage to `turn:end` via the registry price; missing price does not count as zero and blocks the next call; check before each request. Tests: fixture math; unpriced run pauses; Activity sums billed lanes only.
+
+5. **Resume.** Manager passes this thread's events; Claude ignores them. Rebuild assistant tool-calls and tool messages; `turn:end` is not replayed; truncate oldest tool results first, never the latest turn; no other lane's text in any role. Tests: huge synthetic thread; foreign events absent from every message; resume-and-continue on the fake server stays coherent.
+
+6. **Hub wire-up.** Picker from `available()` (Grok when the keychain key exists), thread stores `laneId`, global cap pauses between calls, redaction on thread and log. Tests: full thread against the fake server; key never appears; Stop from Activity kills a running command.
+
+### Positions
+
+- AGREE: Grok runs in-process behind `runTask`; Stop aborts the fetch and kills the command tree; a throw becomes `exit`; later isolation is `worker_threads`, not a child process.
+- AGREE: Native names stay on the wire; Activity and Always key on canonical `kind`; the card shows the literal path or command; run Always is exact-string only.
+- AGREE: A lane registry is the only picker and holds the price table; no Claude-or-Grok branch.
+- AGREE: Cap is checked before the next API call; resume truncates oldest tool results first and never the latest turn; another model's text never enters a prompt role.
+- AGREE: Loopback fake xAI server, opt-in live test, reuse the existing tree killer, output cap kills the process.
+- DISAGREE: Path check must realpath the deepest existing ancestor and lexically join the rest, re-checked every call including after commands | realpath of the final target throws for new files, so it either blocks creates or skips the check.
+- DISAGREE: Pin `cmd.exe` (`/d /s /c`) and `/bin/sh`, ignore `COMSPEC`/`$SHELL` | `shell: true` makes one approved string mean different programs, and a hijacked `COMSPEC` runs first.
+
+=== undefined convergence ===
+Convergence after round 2: contested.
+
+=== undefined  ===
+Joint synthesis: you are both writing, independently and in parallel, a synthesis of the whole discussion for the user. duet will merge your two syntheses mechanically and credit each of you, so write your own view of where things landed, not a reply to your teammate.
+Use exactly these three Markdown headings, each followed by a bullet list:
+## Agreed
+## Open questions
+## Plan
+One short, self-contained claim or step per bullet, under 25 words (split compound points into separate bullets; no nested bullets, no preamble, nothing after the Plan list).
+
+=== undefined  ===
+## Agreed
+
+- Grok lane runs in-process behind runTask; Stop aborts the fetch and kills any running command tree.
+- If crash isolation is ever needed, the upgrade is worker_threads, never a child process.
+- Each lane keeps its own native tool names on the wire; no shared vocabulary is forced on either model.
+- Activity and Always rules key on a canonical kind field (read/write/edit/run/search/list), not raw tool names.
+- Approval cards and Always rules for run_command show the literal command string; Always matches that exact string only.
+- Confinement realpaths the root plus the deepest existing ancestor, then lexically joins the remainder for not-yet-created files.
+- Confinement is re-checked on every call, including after run_command, since an approved command can plant a junction.
+- Windows shell is pinned explicitly (cmd.exe /d /s /c), never shell:true, to avoid a hijacked COMSPEC.
+- run_command's output cap kills the process immediately; it bounds resource use, not just the transcript.
+- The API key and hub token are stripped from run_command's child environment.
+- A lane registry {id, label, runTask, capabilities, available, price} replaces any hard-coded two-model list.
+- The spend cap is checked before each outgoing API call, with the manager owning the global pause.
+- An unpriced/unknown usage result is costUsd: null and blocks further spend, never a silent $0.
+- Resume rebuilds history from thread events and persists the exact truncated transcript actually sent.
+- Resume never truncates the latest turn and never lets one lane's text enter another lane's prompt role.
+- A denied or failed tool call still returns tool:result with isError so the call-id chain stays valid.
+- Tests use a loopback fake xAI server for streaming/abort, plus one opt-in live test behind an env var.
+
+## Open questions
+
+- Exact context budget for resumed history (char-count estimate vs real token count) is still unspecified.
+- Whether the 40-tool-call cap is per run, per thread, or resettable on resume is undecided.
+- How lane "capabilities" differ (Claude's session resume vs Grok's stateless rebuild) isn't formally defined.
+- Whether read/search tools need their own size cap for very large files was never addressed.
+- The threshold that would trigger moving from in-process to worker_threads isn't defined.
+- The TOCTOU gap between a path check and the syscall is accepted as a known limitation.
+
+## Plan
+
+- Path guard + tool executor: resolveInside, in-process list/read/search, write/edit, pinned-shell run_command with secret-stripped env and cap-kill.
+- Test task 1 with the escape matrix: sibling-prefix, .., symlink/junction out, UNC, case-fold, new-file ancestor walk.
+- Kind map + lane registry: map each lane's native tool names to kind; registry is the only thing the picker reads.
+- Test task 2: a Claude Read and a Grok read_file hit one Always rule; picker has no two-model branch.
+- runTask loop against a fake xAI server: streamed tool-call assembly, sequential execution, 40-call cap, abort-based Stop.
+- Test task 3: scripted multi-round fixtures, stop mid-fetch runs no further tool, 41st call never starts.
+- Cost accounting: usage fields into turn:end via the registry's price table, cap checked before each request.
+- Test task 4: fixture cost math, an unpriced run pauses rather than counting as free.
+- Resume from thread events: rebuild and truncate history, persist what was actually sent, exclude other lanes' text.
+- Test task 5: a huge synthetic thread compacts correctly and a second resume matches the first.
+- Hub wire-up: picker reads the registry, Activity/approvals render Grok identically to Claude, keys redacted everywhere.
+- Test task 6: full integration thread against the fake server, plus a grep for the key across all output.
+
+=== undefined  ===
+## Agreed
+- The Grok lane runs in-process behind the existing `runTask` contract, not in a child process.
+- Stop aborts the in-flight fetch and kills any running command tree.
+- A thrown error becomes an `exit` event and never crashes the hub.
+- Later crash isolation, if needed, is `worker_threads`, not a subprocess.
+- Every path is re-checked on every call, including after a command runs.
+- Realpath the deepest existing ancestor, then lexically join the remainder.
+- Refuse `..`, sibling prefixes, UNC escapes, and links whose realpath leaves the root.
+- On Windows, compare paths only after `realpath.native` folds case and 8.3 names.
+- `list`, `read`, and `search` run in-process and never spawn a shell.
+- `run_command` uses pinned `cmd.exe /d /s /c` on Windows, and `/bin/sh -c` elsewhere.
+- Strip the API key and hub token from the command environment.
+- Approval of the exact command string is the only real guard for `run_command`.
+- Always matches that exact string, never a prefix or a glob.
+- The approval card shows the literal command, never a summary.
+- Reaching the output cap kills the process instead of leaving it running unseen.
+- Reuse the Claude lane's existing process-tree killer.
+- The loop stops on model stop, user stop, or 40 tool calls.
+- Check the spending cap before each API call; the manager owns the global pause.
+- Map API usage through a per-lane price table into `turn:end.costUsd`.
+- An unknown price is null and `billed: false`, never an invented dollar amount.
+- Resume uses this thread's own events; another model's text never enters a prompt role.
+- Truncate oldest tool results first, and never truncate the latest turn.
+- A lane registry feeds the picker, so the UI has no two-model branch.
+- Tests use a loopback fake xAI server, plus one opt-in live test.
+
+## Open questions
+- Whether Grok emits Claude tool names, or native names mapped to a shared kind.
+- Whether resume persists the truncated transcript sent, or rebuilds it from events each time.
+- Whether an unpriced model blocks the next call, or continues visibly unbilled.
+- Whether the project-root realpath is cached for the run or recomputed every call.
+
+## Plan
+- Deliver path confinement and the six tools; prove escapes, cap-kill, and secret stripping.
+- Settle tool identity in the registry; prove both lanes hit one Always rule.
+- Deliver the in-process loop on a fake xAI server; prove stop, the 40-cap, and denials.
+- Deliver per-call cost from usage; prove the cap pauses before the next request.
+- Deliver resume from this thread's events; prove truncation and that foreign text is excluded.
+- Deliver picker, Activity, and approvals wiring; prove key redaction and dispatch by lane id.
+
+=== undefined merged-synthesis ===
+duet merged both teammates' independent syntheses. The merged result follows.
