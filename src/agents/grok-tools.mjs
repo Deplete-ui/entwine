@@ -4,7 +4,8 @@
 // command.mjs. Results are { text, isError }; nothing here throws.
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
+import { Worker } from 'node:worker_threads';
 import { resolveInside } from './confine.mjs';
 
 const WIN = process.platform === 'win32';
@@ -18,6 +19,8 @@ const LS_CAP = 500;
 const GREP_FILE_MAX = 1024 * 1024;
 const GREP_TOTAL_MAX = 64 * 1024 * 1024;
 const WALK_MAX = 50_000; // entries looked at by one Glob or Grep
+const GREP_MS = 15_000; // a Grep still running after this is stopped
+const GREP_LINE = 4000; // characters of a line a pattern is tested against
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const REACHES_OUT = /^([a-zA-Z]:)?[\\/]|(^|[\\/])\.\.([\\/]|$)/;
 
@@ -95,26 +98,59 @@ function head(file, n = 8192) {
   try { const b = Buffer.alloc(n); return b.subarray(0, fs.readSync(fd, b, 0, n, 0)); } finally { fs.closeSync(fd); }
 }
 
+const CHUNK = 64 * 1024;
+
+/**
+ * The file's lines, each cut to `keep` characters (`long` says it was cut), read in chunks so a
+ * huge line is never held whole (readline would buffer it, and past ~512 MB throw).
+ */
+async function* cappedLines(file, keep) {
+  const fh = await fs.promises.open(file, 'r');
+  const decoder = new StringDecoder('utf8');
+  const buf = Buffer.alloc(CHUNK);
+  let cur = ''; let long = false;
+  function* feed(text) {
+    for (let pos = 0; ;) {
+      const nl = text.indexOf('\n', pos);
+      const piece = text.slice(pos, nl === -1 ? text.length : nl);
+      if (!long) {
+        const room = keep - cur.length;
+        if (piece.length > room) { cur += piece.slice(0, room); long = true; } else cur += piece;
+      }
+      if (nl === -1) return;
+      yield { text: cur.replace(/\r$/, ''), long };
+      cur = ''; long = false; pos = nl + 1;
+    }
+  }
+  try {
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, CHUNK, null);
+      if (!bytesRead) break;
+      yield* feed(decoder.write(buf.subarray(0, bytesRead)));
+    }
+    yield* feed(decoder.end());
+    if (cur || long) yield { text: cur.replace(/\r$/, ''), long };
+  } finally {
+    await fh.close();
+  }
+}
+
 async function read(root, input) {
   const file = resolveInside(root, need(input, 'file_path'));
   if (fs.statSync(file).isDirectory()) return fail(`${input.file_path} is a folder: use LS to list it`);
   if (isBinary(head(file))) return fail(`${input.file_path} looks like a binary file: not shown`);
   const offset = posInt(input.offset, 1);
   const limit = Math.min(posInt(input.limit, READ_LINES), READ_LINES);
-  const stream = fs.createReadStream(file, { encoding: 'utf8' });
-  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
   const out = [];
   let n = 0; let size = 0; let note = '';
-  try {
-    for await (const line of rl) {
-      n++;
-      if (n < offset) continue;
-      if (out.length >= limit) { note = `[truncated: more lines follow; read on with offset ${n}]`; break; }
-      const row = `${String(n).padStart(6)}\t${line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS)}…` : line}`;
-      if (size + row.length + 1 > READ_CHARS) { note = `[truncated at 256 KB; read on with offset ${n}]`; break; }
-      out.push(row); size += row.length + 1;
-    }
-  } finally { rl.close(); stream.destroy(); }
+  for await (const line of cappedLines(file, LINE_CHARS)) {
+    n++;
+    if (n < offset) continue;
+    if (out.length >= limit) { note = `[truncated: more lines follow; read on with offset ${n}]`; break; }
+    const row = `${String(n).padStart(6)}\t${line.text}${line.long ? '…' : ''}`;
+    if (size + row.length + 1 > READ_CHARS) { note = `[truncated at 256 KB; read on with offset ${n}]`; break; }
+    out.push(row); size += row.length + 1;
+  }
   if (!out.length) return ok(n === 0 ? '(empty file)' : `(the file has ${n} lines; offset ${offset} is past the end)`);
   return ok([...out, ...(note ? [note] : [])].join('\n'));
 }
@@ -166,7 +202,12 @@ function glob(root, input) {
   return ok(total ? capped(hits, total, 'files', state.cut) : '(no files match)');
 }
 
-function grep(root, input) {
+/** Grep on this thread. Run it through grep() (a worker) from the hub: a pattern can take minutes. */
+export function grepSync(root, input) {
+  try { return grepOnce(root, input); } catch (err) { return fail(err.message); }
+}
+
+function grepOnce(root, input) {
   let re;
   try { re = new RegExp(need(input, 'pattern'), input['-i'] ? 'i' : ''); } catch (err) {
     if (err instanceof ToolInputError) throw err;
@@ -187,7 +228,7 @@ function grep(root, input) {
     if ((scanned += buf.length) > GREP_TOTAL_MAX) { state.cut = true; break; }
     const rel = relOf(root, f);
     buf.toString('utf8').split(/\r?\n/).forEach((line, i) => {
-      if (!re.test(line)) return;
+      if (!re.test(line.length > GREP_LINE ? line.slice(0, GREP_LINE) : line)) return;
       if (++total <= MATCH_CAP) hits.push(`${rel}:${i + 1}:${line.length > 300 ? `${line.slice(0, 300)}…` : line}`);
     });
   }
@@ -202,14 +243,38 @@ function ls(root, input) {
   return ok(capped(shown, entries.length, 'entries', false));
 }
 
+/** Grep in a worker thread, ended by its deadline or by `signal` (Stop) without blocking the hub. */
+function grep(root, input, { signal, grepTimeoutMs = GREP_MS } = {}) {
+  if (signal?.aborted) return Promise.resolve(fail('the search was stopped'));
+  return new Promise((resolve) => {
+    const worker = new Worker(new URL('./grep-worker.mjs', import.meta.url), { workerData: { root, input }, execArgv: [] } /* not the parent's flags (Electron's, --input-type) */);
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      worker.terminate();
+      resolve(r);
+    };
+    const secs = grepTimeoutMs / 1000;
+    const timer = setTimeout(() => finish(fail(`the search took longer than ${secs} s and was stopped: narrow the pattern or the path`)), grepTimeoutMs);
+    const onAbort = () => finish(fail('the search was stopped'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    worker.once('message', finish);
+    worker.once('error', (err) => finish(fail(`the search failed: ${err.message}`)));
+    worker.once('exit', (code) => finish(fail(`the search ended without a result (exit ${code})`)));
+  });
+}
+
 const TOOLS = { Read: read, Write: write, Edit: edit, Glob: glob, Grep: grep, LS: ls };
 
-/** Run one file tool in the project folder `root`. Never throws: problems are error results. */
-export async function runFileTool(root, name, input = {}) {
+/** Run one file tool in the project folder `root`. Never throws: problems are error results. `opts.signal` stops a Grep. */
+export async function runFileTool(root, name, input = {}, opts = {}) {
   const tool = TOOLS[name];
   if (!tool) return fail(name === 'Bash' ? 'Bash runs through runCommand' : `unknown tool ${name}`);
   try {
-    return await tool(root, input && typeof input === 'object' ? input : {});
+    return await tool(root, input && typeof input === 'object' ? input : {}, opts);
   } catch (err) {
     return fail(err.message);
   }

@@ -264,3 +264,50 @@ test('command: quotes, &, pipes and %VARS% mean what they mean at a cmd prompt',
   const r = await runCommand({ cwd: root(), command: 'echo "a & b" & echo c|findstr c & echo %OS%' });
   assert.deepEqual(r.text.trim().split(/\r?\n/).map((l) => l.trim()), ['"a & b"', 'c', 'Windows_NT']);
 });
+
+test('tools: Read of a file that is one 600 MB line is bounded and never throws (readline would buffer the whole line)', async () => {
+  const R = root();
+  const file = path.join(R, 'dump.json');
+  const fd = fs.openSync(file, 'w');
+  const chunk = Buffer.alloc(8 * 1024 * 1024, 'x');
+  try {
+    for (let i = 0; i < 75; i++) fs.writeSync(fd, chunk);
+    fs.writeSync(fd, '\nsecond line\n');
+  } finally { fs.closeSync(fd); }
+  try {
+    const r = await runFileTool(R, 'Read', { file_path: 'dump.json' });
+    assert.equal(r.isError, false);
+    assert.ok(r.text.length < 4200, String(r.text.length));
+    assert.match(r.text, /^\s+1\tx{2000}…\n\s+2\tsecond line/);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+const words = (k) => `// ${Array(k).fill('word').join(' ')}`;
+const SLOW = '(\\w+\\s?)*\\('; // nested quantifiers: a model writes these to find calls
+
+test('tools: a slow Grep never blocks the hub, and one past its deadline (or stopped) ends with an error result', async () => {
+  const R = root();
+  fs.writeFileSync(path.join(R, 'a.js'), `${words(8)}\n`.repeat(4)); // about a second or more, on one thread
+  let ticks = 0;
+  const timer = setInterval(() => { ticks++; }, 50);
+  try {
+    const r = await runFileTool(R, 'Grep', { pattern: SLOW });
+    assert.ok(ticks >= 10, `the event loop ticked ${ticks} times during the search`);
+    assert.equal(r.text, '(no matches)');
+  } finally { clearInterval(timer); }
+
+  fs.writeFileSync(path.join(R, 'b.js'), `${words(14)}\n`); // minutes
+  let t0 = Date.now();
+  let r = await runFileTool(R, 'Grep', { pattern: SLOW, path: 'b.js' }, { grepTimeoutMs: 1000 });
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(r.isError, true);
+  assert.match(r.text, /took longer than 1 s/);
+
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 300);
+  t0 = Date.now();
+  r = await runFileTool(R, 'Grep', { pattern: SLOW, path: 'b.js' }, { signal: ac.signal });
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(r.isError, true);
+  assert.match(r.text, /stopped/);
+});

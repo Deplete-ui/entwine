@@ -557,3 +557,13 @@ test('manager: a third lane runs and its spend is recorded under its own name', 
   assert.equal(budget.spent, 0.5);
   assert.match(budget.summary(), /gemini \$0\.5000/);
 });
+
+test('manager: a run the lane paused mid-way keeps its task on the paused status, so "Run anyway once" can resend it', async () => {
+  const grok = scriptedLane('grok', async function* () { yield grokInit; yield { type: 'paused', reason: 'the spending cap is reached' }; yield* END(); });
+  const { ws, p, m } = laneSetup([grok]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  await m.send(p, threadId, 'build the thing');
+  await m.whenIdle(p, threadId);
+  const st = ofType(m, p, threadId, 'agent:status').at(-1).meta;
+  assert.deepEqual({ status: st.status, task: st.task }, { status: 'paused', task: 'build the thing' });
+});

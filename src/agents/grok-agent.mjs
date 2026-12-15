@@ -140,15 +140,19 @@ function exchangesFrom(events, agent) {
  * then the oldest exchanges; the latest exchange is always kept whole.
  */
 export function historyFrom(events, agent, { maxChars = HISTORY_CHARS } = {}) {
-  let exchanges = exchangesFrom(events, agent);
-  if (total(exchanges) <= maxChars) return exchanges.flat();
+  const exchanges = exchangesFrom(events, agent);
+  let size = total(exchanges); // kept as a running total: trimming is linear in the thread
+  if (size <= maxChars) return exchanges.flat();
   const older = exchanges.slice(0, -1).flat().filter((m) => m.role === 'tool');
   for (const m of older) {
-    if (total(exchanges) <= maxChars) break;
+    if (size <= maxChars) break;
+    if (m.content.length <= DROPPED.length) continue;
+    size += DROPPED.length - m.content.length;
     m.content = DROPPED; // these message objects are this call's own
   }
-  while (exchanges.length > 1 && total(exchanges) > maxChars) exchanges = exchanges.slice(1);
-  return exchanges.flat();
+  let from = 0;
+  while (from < exchanges.length - 1 && size > maxChars) size -= total([exchanges[from++]]);
+  return exchanges.slice(from).flat();
 }
 
 /**
@@ -163,7 +167,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
   const gone = new Promise((r) => { ended = r; });
 
   async function runTool(name, input, id) {
-    if (READ_ONLY.has(name)) return runFileTool(cwd, name, input);
+    if (READ_ONLY.has(name)) return runFileTool(cwd, name, input, { signal: ac.signal });
     if (!ASKS.has(name)) return { text: `unknown tool ${name}: use ${TOOL_NAMES.join(', ')}`, isError: true };
     if (name === 'Bash' && (typeof input.command !== 'string' || !input.command.trim())) return { text: 'command is required (a string)', isError: true };
     if (name !== 'Bash') {

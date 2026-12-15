@@ -137,7 +137,7 @@ export class AgentManager extends EventEmitter {
       return { status: 'paused' };
     }
     t.append('user', task, { type: 'task' });
-    const run = { key, projectId, threadId, agent, cwd: project.folder, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, overCapOnce, taskAt: t.events.length - 1 };
+    const run = { key, projectId, threadId, agent, cwd: project.folder, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, overCapOnce, task, taskAt: t.events.length - 1 };
     this.#runs.set(key, run);
     run.done = this.#drive(run, t, { task, ...this.#session(t) });
     this.#emitStatus(projectId, threadId);
@@ -383,7 +383,8 @@ export class AgentManager extends EventEmitter {
     else if (out.error) { status = 'error'; reason = out.error; }
     else if (!end && out.exit && out.exit.code !== 0) { status = 'error'; reason = (out.exit.stderr || `the agent exited with code ${out.exit.code}`).slice(0, REASON_CAP); }
     else if (end?.isError) { status = 'error'; reason = String(end.result || 'the task ended with an error').slice(0, REASON_CAP); }
-    t.append(run.agent, '', { type: 'agent:status', status, ...(reason ? { reason } : {}) });
+    const resend = status === 'paused' ? { task: run.task } : {}; // "Run anyway once" sends it again
+    t.append(run.agent, '', { type: 'agent:status', status, ...(reason ? { reason } : {}), ...resend });
     this.#emitStatus(run.projectId, run.threadId);
   }
 

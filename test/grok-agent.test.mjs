@@ -308,3 +308,13 @@ test('grok: a resumed run against the fake server sends that history before the 
   assert.deepEqual(msgs.slice(1, -1), history);
   assert.deepEqual(msgs.at(-1), { role: 'user', content: 'do the thing' });
 });
+
+test('history: trimming a long thread stays fast (no work per step that grows with the thread)', () => {
+  const events = [header];
+  for (let i = 0; i < 3000; i++) events.push(...exchange(`task ${i}`, i, 'y'.repeat(200)));
+  const t0 = performance.now();
+  const msgs = historyFrom(events, 'grok', { maxChars: 20_000 });
+  const ms = performance.now() - t0;
+  assert.ok(ms < 1000, `took ${Math.round(ms)} ms`);
+  assert.equal(msgs.filter((m) => m.role === 'user').at(-1).content, 'task 2999');
+});
