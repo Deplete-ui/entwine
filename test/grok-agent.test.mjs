@@ -388,3 +388,19 @@ test('xai: a failed price lookup is not remembered, so the next one tries again'
   assert.equal((await p.pricing())?.id, MODEL);
   assert.equal(calls, 2);
 });
+
+test('grok: within a run, old tool results are dropped once the context passes its budget; the latest round is kept whole', async () => {
+  const cwd = root();
+  fs.writeFileSync(path.join(cwd, 'big.txt'), `${'z'.repeat(150)}\n`.repeat(400)); // ~62 KB as Read output
+  const read = (id) => ({ chunks: chunks({ calls: [{ id, name: 'Read', input: { file_path: 'big.txt' } }] }) });
+  const xai = await fakeXai([read('r1'), read('r2'), read('r3'), { chunks: chunks({ text: 'done' }) }]);
+  try {
+    const h = runGrokTask({ cwd, prompt: 'read it thrice', ask: allow, apiKey: KEY, model: MODEL, baseUrl: xai.url, contextChars: 100_000 });
+    for await (const e of h.events) void e;
+    const last = xai.requests.at(-1).body.messages;
+    const results = last.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.deepEqual(results.slice(0, 2), ['[result dropped to fit the context]', '[result dropped to fit the context]']);
+    assert.ok(results[2].length > 60_000, 'the latest round is whole');
+    assert.equal(last.filter((m) => m.role === 'tool').map((m) => m.tool_call_id).join(), 'r1,r2,r3', 'every call still has its answer');
+  } finally { await xai.close(); }
+});

@@ -158,10 +158,25 @@ export function historyFrom(events, agent, { maxChars = HISTORY_CHARS } = {}) {
 }
 
 /**
+ * `messages` with the oldest tool results replaced by a placeholder until they fit `maxChars`;
+ * the results after the last assistant message (the round the model is answering) stay whole.
+ */
+function fitContext(messages, maxChars) {
+  let size = messages.reduce((n, m) => n + sizeOf(m), 0);
+  if (size <= maxChars) return messages;
+  const lastAsst = messages.findLastIndex((m) => m.role === 'assistant');
+  return messages.map((m, i) => {
+    if (size <= maxChars || i >= lastAsst || m.role !== 'tool' || m.content.length <= DROPPED.length) return m;
+    size += DROPPED.length - m.content.length;
+    return { ...m, content: DROPPED };
+  });
+}
+
+/**
  * Run one task. `events` yields hub events and always ends with turn:end then exit; `stop()`
  * aborts the API call and kills a running command, and resolves once the run has ended.
  */
-export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS, pricing }) {
+export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS, pricing, contextChars = HISTORY_CHARS }) {
   const xai = new XaiProvider({ apiKey, fetchFn, ...(model ? { model } : {}), ...(baseUrl ? { baseUrl } : {}) });
   const priceOf = pricing ?? ((o) => xai.pricing(o)); // a lane passes its provider's, so tasks share one cache
   const ac = new AbortController();
@@ -193,11 +208,12 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
       yield { type: 'paused', reason: `xAI did not report a price for ${xai.model}, and a spending cap is set, so the cost can't be checked: remove the cap to run it, or try again later` };
       return;
     }
-    const messages = [{ role: 'system', content: systemPrompt(cwd) }, ...history, { role: 'user', content: prompt }];
+    let messages = [{ role: 'system', content: systemPrompt(cwd) }, ...history, { role: 'user', content: prompt }];
     let used = 0;
     for (;;) {
       if (state.stopped) return;
       if (!budget.canSpend()) { yield { type: 'paused', reason: CAP_REASON }; return; }
+      messages = fitContext(messages, contextChars); // every round resends the whole context: keep it bounded
       const reply = await callModel({ baseUrl: xai.baseUrl, apiKey, model: xai.model, messages, signal: ac.signal, fetchFn });
       tally.rounds++;
       const cost = reply.usage && price ? XaiProvider.cost(reply.usage, price) : null;
