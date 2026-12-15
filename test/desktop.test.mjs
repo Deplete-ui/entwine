@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { Transcript } from '../src/transcript.mjs';
 import { Orchestrator } from '../src/orchestrator.mjs';
 import { MockProvider } from '../src/providers/mock.mjs';
@@ -639,4 +640,70 @@ test('engine: new-work takes a list of agents and refuses an unknown, duplicate 
   assert.deepEqual(JSON.parse(r.body).events[0].meta.members, ['claude', 'grok']);
   assert.equal((await post('/api/thread/new-work', { project: 'site', agents: 'claude' })).status, 400, 'agents must be a list');
   assert.equal(JSON.parse((await post('/api/thread/new-work', { project: 'site', agent: 'grok' })).body).events[0].meta.agent, 'grok', 'the old single agent still works');
+});
+
+// ---- step 5: routes for tandem diffs, merges, hand-off rules and per-agent stop ----
+const gitIn = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+function repoDir() {
+  const d = projectDir();
+  gitIn(d, 'init', '-q', '-b', 'main');
+  gitIn(d, 'config', 'user.name', 'Test'); gitIn(d, 'config', 'user.email', 'test@example.invalid');
+  fs.writeFileSync(path.join(d, 'README.md'), 'hi\n');
+  gitIn(d, 'add', '-A'); gitIn(d, 'commit', '-q', '-m', 'start');
+  return d;
+}
+const qs = (o) => new URLSearchParams(o).toString();
+
+test('server: diff and merge routes answer for an agent\'s worktree and refuse a dirty folder', async (t) => {
+  const { e, s, json, post } = await workServer(t);
+  e.providers.grok.apiKey = 'xai-set-in-this-test';
+  const folder = repoDir();
+  e.createProject({ name: 'Repo', folder });
+  const thread = JSON.parse((await post('/api/thread/new-work', { project: 'repo', agents: ['claude', 'grok'] })).body).thread;
+  const get = (o) => req(s.port, { path: `/api/thread/diff?${qs(o)}`, headers: json });
+  assert.equal((await get({ project: 'repo', thread, agent: 'claude' })).status, 409, 'no work on its branch yet');
+  assert.equal((await get({ project: 'repo', thread, agent: 'gemini' })).status, 400);
+  const w = await e.agents.git.ensureWorktree({ folder, home: e.agents.home, projectId: 'repo', threadId: thread, agent: 'claude' });
+  fs.writeFileSync(path.join(w.cwd, 'notes.md'), 'from claude\n');
+  await e.agents.git.commitAll(w.cwd, 'Claude: notes');
+  const d = await get({ project: 'repo', thread, agent: 'claude' });
+  assert.equal(d.status, 200);
+  assert.match(JSON.parse(d.body).diff, /\+from claude/);
+  assert.equal(JSON.parse(d.body).branch, `hub/${thread}/claude`);
+  fs.writeFileSync(path.join(folder, 'dirty.txt'), 'x');
+  const refused = await post('/api/thread/merge', { project: 'repo', thread, agent: 'claude' });
+  assert.equal(refused.status, 409);
+  assert.match(JSON.parse(refused.body).error, /uncommitted changes/);
+  fs.rmSync(path.join(folder, 'dirty.txt'));
+  const merged = await post('/api/thread/merge', { project: 'repo', thread, agent: 'claude' });
+  assert.equal(merged.status, 200);
+  assert.equal(fs.readFileSync(path.join(folder, 'notes.md'), 'utf8').replace(/\r/g, ''), 'from claude\n');
+  const ev = e.agents.transcript('repo', thread).events.findLast((x) => x.meta?.type === 'work:merged');
+  assert.deepEqual({ agent: ev.meta.agent, branch: ev.meta.branch, sha: ev.meta.sha }, { agent: 'claude', branch: `hub/${thread}/claude`, sha: JSON.parse(merged.body).sha });
+  const plain = JSON.parse((await post('/api/thread/new-work', { project: 'site', agents: ['claude', 'grok'] })).body).thread;
+  const notGit = await get({ project: 'site', thread: plain, agent: 'claude' });
+  assert.equal(notGit.status, 409);
+  assert.match(JSON.parse(notGit.body).error, /not a git repository/);
+  assert.equal((await req(s.port, { path: `/api/thread/diff?${qs({ project: 'repo', thread, agent: 'claude' })}` })).status, 401);
+});
+
+test('server: hand-off rule, continue and per-agent stop routes', async (t) => {
+  const { e, post, fake } = await workServer(t);
+  e.providers.grok.apiKey = 'xai-set-in-this-test';
+  const thread = JSON.parse((await post('/api/thread/new-work', { project: 'site', agents: ['claude', 'grok'] })).body).thread;
+  const rule = await post('/api/thread/handoff-rule', { project: 'site', thread, after: 'claude', to: 'grok', request: 'review it' });
+  assert.equal(rule.status, 200);
+  assert.deepEqual(JSON.parse(rule.body), { after: 'claude', to: 'grok', request: 'review it' });
+  assert.equal((await post('/api/thread/handoff-rule', { project: 'site', thread, after: 'claude', to: 'claude' })).status, 400);
+  assert.equal((await post('/api/thread/handoff-rule', { project: 'site', thread, after: 'claude', to: null })).status, 200);
+  assert.equal((await post('/api/thread/handoff-continue', { project: 'site', thread })).status, 409);
+  assert.equal((await post('/api/work', { text: 'x', to: 'grok' })).status, 400, 'to must be a list');
+  const sent = await post('/api/work', { text: 'look at this', to: ['claude'] }); // Claude's lane is the fake runner here
+  assert.equal(sent.status, 200);
+  assert.deepEqual(JSON.parse(sent.body).to, ['claude']);
+  await waitFor(() => fake.runs[0]);
+  assert.deepEqual(JSON.parse((await post('/api/agent/stop', { project: 'site', thread, agent: 'grok' })).body), { stopped: false });
+  assert.deepEqual(JSON.parse((await post('/api/agent/stop', { project: 'site', thread, agent: 'claude' })).body), { stopped: true });
+  assert.equal((await post('/api/agent/stop', { project: 'site', thread, agent: 'gemini' })).status, 400);
+  for (const p of ['/api/thread/merge', '/api/thread/handoff-rule', '/api/thread/handoff-continue']) assert.equal((await post(p, {}, { 'content-type': 'application/json' })).status, 401, p);
 });

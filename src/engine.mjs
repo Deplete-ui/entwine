@@ -145,22 +145,44 @@ export class Engine extends EventEmitter {
   }
 
   /** Give the open work thread's agent a task. */
-  work(text, { overCapOnce = false } = {}) {
+  work(text, { overCapOnce = false, to } = {}) {
     if (this.kind !== 'work') throw new HttpError(409, 'this is a chat thread: start a work thread to give an agent a task');
-    return this.agents.send(this.project, this.state().thread, text, { overCapOnce: Boolean(overCapOnce) });
+    if (to !== undefined && !Array.isArray(to)) throw new HttpError(400, 'to must be a list of agents');
+    return this.agents.send(this.project, this.state().thread, text, { overCapOnce: Boolean(overCapOnce), ...(to !== undefined ? { to: to.map(String) } : {}) });
+  }
+
+  /** A work thread's member's diff since it forked (tandem threads in a git folder). */
+  threadDiff({ project, thread, agent } = {}) {
+    return this.agents.diff(String(project ?? ''), String(thread ?? ''), String(agent ?? ''));
+  }
+
+  /** Merge a member's branch into the project folder's checked-out branch. */
+  threadMerge({ project, thread, agent } = {}) {
+    return this.agents.merge(String(project ?? ''), String(thread ?? ''), String(agent ?? ''));
+  }
+
+  /** Set (or with `to: null` clear) a thread's automatic hand-off. */
+  handoffRule({ project, thread, after, to = null, request = '' } = {}) {
+    return this.agents.setHandoffRule(String(project ?? ''), String(thread ?? ''), { after: String(after ?? ''), to: to === null ? null : String(to), request: String(request ?? '') });
+  }
+
+  /** The user's go-ahead for a thread's paused hand-off. */
+  handoffContinue({ project, thread } = {}) {
+    return this.agents.continueHandoff(String(project ?? ''), String(thread ?? ''));
   }
 
   /**
    * Stop a work thread's agent: the one named (from Activity), else the open one. A no-op when it
    * isn't running; 404 when the named thread is no work thread.
    */
-  async stopAgent({ project, thread } = {}) {
-    if (project && thread) {
-      this.agents.transcript(String(project), String(thread)); // 404 or 400 when it isn't a work thread
-      return { stopped: await this.agents.stop(String(project), String(thread)) };
-    }
-    if (this.kind !== 'work') return { stopped: false };
-    return { stopped: await this.agents.stop(this.project, this.state().thread) };
+  async stopAgent({ project, thread, agent } = {}) {
+    let where;
+    if (project && thread) where = [String(project), String(thread)];
+    else if (this.kind === 'work') where = [this.project, this.state().thread];
+    else return { stopped: false };
+    const members = this.agents.members(...where); // 404 or 400 when it isn't a work thread
+    if (agent !== undefined && agent !== null && !members.includes(String(agent))) throw new HttpError(400, `${agent} is not a member of this thread`);
+    return { stopped: await this.agents.stop(...where, agent == null ? undefined : String(agent)) };
   }
 
   /** Answer a pending approval from any thread: allow, deny, or always (read tools and exact commands only). */

@@ -253,6 +253,41 @@ export class AgentManager extends EventEmitter {
     return membersOf(this.transcript(projectId, threadId).events[0]);
   }
 
+  /** The thread's members (404/400 when it is no work thread). */
+  members(projectId, threadId) { return this.#members(projectId, threadId); }
+
+  /** The project folder and `agent`'s branch in this thread; 400 for a non-member, 409 outside a git repo. */
+  async #branchOf(projectId, threadId, agent) {
+    if (!this.#members(projectId, threadId).includes(agent)) throw new WorkspaceError(400, `${agent} is not a member of this thread`);
+    const { folder } = this.workspace.project(projectId);
+    if (!(await this.git.gitRoot(folder))) throw new WorkspaceError(409, 'this project folder is not a git repository with a commit: agents work in it directly, so there is no branch to review or merge');
+    return { folder, branch: `hub/${threadId}/${agent}` };
+  }
+
+  /** What `agent` changed on its branch since it forked, for the user to review. */
+  async diff(projectId, threadId, agent) {
+    const { folder, branch } = await this.#branchOf(projectId, threadId, agent);
+    try {
+      return { ...(await this.git.diffOf({ folder, branch })), branch };
+    } catch (err) {
+      throw new WorkspaceError(409, `${memberLabel(agent)} has no work on its branch yet (${String(err.message).slice(0, 200)})`);
+    }
+  }
+
+  /** Merge `agent`'s branch into the folder's checked-out branch; refused while it works or the folder is dirty; conflicts are left to the user. */
+  async merge(projectId, threadId, agent) {
+    const { folder, branch } = await this.#branchOf(projectId, threadId, agent);
+    if (this.#runs.has(runKey(projectId, threadId, agent))) throw new WorkspaceError(409, `${memberLabel(agent)} is still working: merge when it is done`);
+    const r = await this.git.mergeInto({ folder, branch });
+    if (!r.ok) {
+      const err = new WorkspaceError(409, r.reason);
+      if (r.conflicts) err.detail = { conflicts: r.conflicts };
+      throw err;
+    }
+    this.transcript(projectId, threadId).append('user', '', { type: 'work:merged', agent, branch, sha: r.sha });
+    return { ok: true, sha: r.sha, branch };
+  }
+
   /** Stop every run (the app is closing). Resolves once every process tree is gone. */
   async stopAll() {
     this.#closing = true; // before the snapshot, so a task sent while these stop can't slip past it

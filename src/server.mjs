@@ -100,6 +100,10 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
       if (req.method === 'GET' && url.pathname === '/api/markdown') return send(200, { markdown: engine.markdown() });
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(200, engine.projects());
       if (req.method === 'GET' && url.pathname === '/api/threads') return send(200, engine.threads(url.searchParams.get('project') ?? ''));
+      if (req.method === 'GET' && url.pathname === '/api/thread/diff') {
+        const q = url.searchParams;
+        return send(200, await engine.threadDiff({ project: q.get('project'), thread: q.get('thread'), agent: q.get('agent') }));
+      }
 
       if (req.method !== 'POST') return send(404, 'not found');
       const origin = req.headers.origin;
@@ -117,8 +121,11 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/projects': () => engine.createProject({ name: body.name, folder: body.folder }),
         '/api/thread/open': () => engine.openThread(String(body.project ?? ''), body.thread ?? null),
         '/api/thread/new-work': () => engine.newWorkThread(String(body.project ?? ''), body.agents === undefined ? { agent: String(body.agent ?? 'claude') } : { agents: Array.isArray(body.agents) ? body.agents : null }),
-        '/api/work': () => engine.work(body.text, { overCapOnce: body.overCapOnce === true }),
-        '/api/agent/stop': () => engine.stopAgent({ project: body.project, thread: body.thread }),
+        '/api/work': () => engine.work(body.text, { overCapOnce: body.overCapOnce === true, ...(body.to !== undefined ? { to: body.to } : {}) }),
+        '/api/agent/stop': () => engine.stopAgent({ project: body.project, thread: body.thread, agent: body.agent }),
+        '/api/thread/merge': () => engine.threadMerge({ project: body.project, thread: body.thread, agent: body.agent }),
+        '/api/thread/handoff-rule': () => engine.handoffRule({ project: body.project, thread: body.thread, after: body.after, to: body.to ?? null, request: body.request }),
+        '/api/thread/handoff-continue': () => engine.handoffContinue({ project: body.project, thread: body.thread }),
         '/api/approval': () => engine.answerApproval(body.id, body.decision),
         '/api/approval/rules/clear': () => engine.clearApprovalRules({ project: body.project, thread: body.thread }),
         '/api/settings': () => engine.setSettings(body),
@@ -129,7 +136,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
       if (!route) return send(404, 'not found');
       return send(200, await route());
     } catch (e) {
-      return send(e.status ?? 500, { error: e.message });
+      return send(e.status ?? 500, { error: e.message, ...(e.detail ?? {}) }); // detail: e.g. a merge's conflicted files
     }
   });
 
