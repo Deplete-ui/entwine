@@ -419,3 +419,33 @@ test('grok: once trimmed, the context of a run drops well below its budget, so t
     assert.ok(trimRounds <= 3, `the prefix changed in ${trimRounds} rounds: ${dropped.join(',')}`);
   } finally { await xai.close(); }
 });
+
+test('xai: a price lookup that hangs gives up after its timeout', async () => {
+  const { XaiProvider } = await import('../src/providers/xai.mjs');
+  const fetchFn = (_url, { signal } = {}) => new Promise((_r, reject) => signal?.addEventListener('abort', () => reject(signal.reason))); // hangs unless aborted
+  const p = new XaiProvider({ apiKey: KEY, model: MODEL, fetchFn });
+  const t0 = Date.now();
+  assert.equal(await p.pricing({ timeoutMs: 50 }), null);
+  assert.ok(Date.now() - t0 < 1000);
+});
+
+test('xai: price lookups that overlap share one fetch', async () => {
+  const { XaiProvider } = await import('../src/providers/xai.mjs');
+  let calls = 0;
+  const fetchFn = async () => { calls++; await new Promise((r) => setTimeout(r, 30)); return { ok: true, json: async () => ({ data: [{ id: MODEL }] }) }; };
+  const p = new XaiProvider({ apiKey: KEY, model: MODEL, fetchFn });
+  const [a, b] = await Promise.all([p.pricing(), p.pricing()]);
+  assert.deepEqual([a?.id, b?.id, calls], [MODEL, MODEL, 1]);
+});
+
+test('grok: one tool result the model gets is capped, with a note on how to read on', async () => {
+  const cwd = root();
+  fs.writeFileSync(path.join(cwd, 'wide.txt'), `${'w'.repeat(1500)}\n`.repeat(150)); // ~226 KB as Read output
+  const { requests } = await run([
+    { chunks: chunks({ calls: [{ id: 'w1', name: 'Read', input: { file_path: 'wide.txt' } }] }) },
+    { chunks: chunks({ text: 'ok' }) },
+  ], { cwd });
+  const got = requests[1].body.messages.find((m) => m.role === 'tool').content;
+  assert.ok(got.length <= 100_000 + 200, String(got.length));
+  assert.match(got, /\[cut at 100000 characters of \d+: read on with offset\/limit or narrow the search\]$/);
+});

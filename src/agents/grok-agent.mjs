@@ -103,6 +103,10 @@ const NO_RESULT = '[no result: the run ended]';
 const DROPPED = '[result dropped to fit the context]';
 const HISTORY_CHARS = 200_000;
 const TRIM_TO = 0.6;
+const MODEL_RESULT_CHARS = 100_000; // about 25k tokens: the most of one tool result the model gets back
+/** A tool result as the model gets it: cut past MODEL_RESULT_CHARS, with a note on how to see the rest. */
+const forModel = (text) => (text.length <= MODEL_RESULT_CHARS ? text
+  : `${text.slice(0, MODEL_RESULT_CHARS)}\n[cut at ${MODEL_RESULT_CHARS} characters of ${text.length}: read on with offset/limit or narrow the search]`);
 const sizeOf = (m) => (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
 const total = (exchanges) => exchanges.flat().reduce((n, m) => n + sizeOf(m), 0);
 
@@ -235,7 +239,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
           : bad ? { text: `the arguments were not valid JSON (${bad}): call the tool again with a JSON object`, isError: true }
             : await runTool(call.name, input, call.id);
         yield { type: 'tool:result', toolUseId: call.id, isError: Boolean(result.isError), text: capText(redact(result.text, apiKey)) };
-        messages.push({ role: 'tool', tool_call_id: call.id, content: result.text });
+        messages.push({ role: 'tool', tool_call_id: call.id, content: forModel(result.text) });
         if (used > maxToolCalls) return;
       }
     }

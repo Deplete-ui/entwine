@@ -1,6 +1,8 @@
 import { parseSSE } from '../sse.mjs';
 import { projectMessages } from '../transcript.mjs';
 
+const PRICE_TIMEOUT_MS = 10_000; // a /models lookup still unanswered after this gives up (cost unknown)
+
 /**
  * Grok via the xAI API (OpenAI-compatible chat completions, SSE streaming).
  * Cost is computed from xAI's own published per-token prices (GET /v1/models), fetched once per
@@ -22,6 +24,7 @@ export class XaiProvider {
     this.fetchFn = fetchFn;
     this.billed = true; // API usage is always real money
     this.prices = new Map(); // model -> price row | null
+    this.lookups = new Map(); // model -> the lookup in flight, so overlapping calls share one fetch
   }
 
   check() {
@@ -32,13 +35,25 @@ export class XaiProvider {
    * xAI price row for the current model, or null if unavailable. An answer from xAI is cached per
    * model; a failed lookup (offline, an error status, `signal` aborted) is not, so the next one retries.
    */
-  async pricing({ signal } = {}) {
-    if (this.prices.has(this.model)) return this.prices.get(this.model);
+  async pricing({ signal, timeoutMs = PRICE_TIMEOUT_MS } = {}) {
+    const model = this.model;
+    if (this.prices.has(model)) return this.prices.get(model);
+    if (!this.lookups.has(model)) {
+      const lookup = this.#lookup(model, timeoutMs).finally(() => this.lookups.delete(model));
+      this.lookups.set(model, lookup);
+    }
+    const shared = this.lookups.get(model);
+    if (!signal) return shared;
+    // a caller's Stop ends its own wait, not the shared lookup
+    return Promise.race([shared, new Promise((r) => { if (signal.aborted) r(null); else signal.addEventListener('abort', () => r(null), { once: true }); })]);
+  }
+
+  async #lookup(model, timeoutMs) {
     try {
-      const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: { authorization: `Bearer ${this.apiKey}` }, signal });
+      const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: { authorization: `Bearer ${this.apiKey}` }, signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) return null;
-      const row = (await res.json()).data?.find((m) => m.id === this.model || m.aliases?.includes(this.model)) ?? null;
-      this.prices.set(this.model, row);
+      const row = (await res.json()).data?.find((m) => m.id === model || m.aliases?.includes(model)) ?? null;
+      this.prices.set(model, row);
       return row;
     } catch {
       return null; // pricing is best-effort; the budget reports it can't price grok
