@@ -452,3 +452,108 @@ test('agents: a command rule never covers the same command with the sandbox turn
   await env.m.stopAll();
   await unsandboxed;
 });
+
+// ---- step 4: lanes (Claude, Grok, any other) ----
+/** A lane whose run is an async script with the run's options in hand (it may ask, spend, pause). */
+function scriptedLane(id, script) {
+  const runs = [];
+  const runTask = (opts) => {
+    let stop;
+    const stopped = new Promise((r) => { stop = r; });
+    runs.push(opts);
+    return { events: script(opts, stopped), stop: async () => stop() };
+  };
+  return { id, label: id, available: () => null, runTask, runs };
+}
+function laneSetup(lanes, { maxUsd = Infinity } = {}) {
+  const ws = new Workspace({ home: tmp() });
+  const p = ws.createProject({ name: 'App', folder: folder() }).id;
+  const budget = new Budget({ maxUsd });
+  const m = new AgentManager({ workspace: ws, budget, lanes: new Map(lanes.map((l) => [l.id, l])), approveUrl: 'http://127.0.0.1:1/agent/approve' });
+  return { ws, p, budget, m };
+}
+const grokInit = { type: 'init', sessionId: null, model: 'g', tools: [], mcpServers: [], billed: true };
+const END = (costUsd = 0) => [{ type: 'turn:end', costUsd, billed: true, numTurns: 1, isError: false, result: '', recorded: true }, { type: 'exit', code: 0, stderr: '' }];
+
+test('manager: a thread\'s agent picks its lane; each run gets ask, budget and history', async () => {
+  const claude = scriptedLane('claude', async function* () { yield INIT(); yield { type: 'exit', code: 0, stderr: '' }; });
+  const grok = scriptedLane('grok', async function* (o) { yield grokInit; yield { type: 'text', text: `did ${o.prompt}` }; yield* END(); });
+  const { ws, p, m } = laneSetup([claude, grok]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  await m.send(p, threadId, 'first');
+  await m.whenIdle(p, threadId);
+  assert.equal(claude.runs.length, 0);
+  assert.equal(grok.runs.length, 1);
+  const o = grok.runs[0];
+  assert.equal(typeof o.ask, 'function');
+  assert.deepEqual({ can: o.budget.canSpend(), capped: o.budget.capped }, { can: true, capped: false });
+  assert.deepEqual(o.history, []);
+  assert.equal(o.prompt, 'first');
+  await m.send(p, threadId, 'second');
+  await m.whenIdle(p, threadId);
+  assert.deepEqual(grok.runs[1].history, [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'did first' }]);
+  assert.equal(ofType(m, p, threadId, 'agent:text').at(-1).author, 'grok');
+});
+
+test('manager: cost events are recorded as they come, and a paused run ends as paused with its reason', async () => {
+  let pause = false;
+  const grok = scriptedLane('grok', async function* () {
+    yield grokInit;
+    yield { type: 'cost', costUsd: 0.01, billed: true };
+    if (pause) { yield { type: 'paused', reason: 'the spending cap is reached: raise the cap' }; yield* END(0.01); return; }
+    yield { type: 'cost', costUsd: 0.02, billed: true };
+    yield* END(0.03);
+  });
+  const { ws, p, m, budget } = laneSetup([grok]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  await m.send(p, threadId, 'spend');
+  await m.whenIdle(p, threadId);
+  assert.equal(budget.billed.grok.toFixed(4), '0.0300'); // turn:end recorded:true is not counted again
+  assert.equal(ofType(m, p, threadId, 'agent:end').at(-1).meta.costUsd, 0.03);
+  pause = true;
+  await m.send(p, threadId, 'again');
+  await m.whenIdle(p, threadId);
+  assert.equal(m.status(p, threadId), 'paused');
+  assert.match(ofType(m, p, threadId, 'agent:status').at(-1).meta.reason, /spending cap/);
+  assert.equal(budget.billed.grok.toFixed(4), '0.0400');
+});
+
+test('manager: Grok\'s Write, Edit and Bash go through approve(), so an "always" command rule auto-allows the repeat', async () => {
+  const grok = scriptedLane('grok', async function* (o) {
+    yield grokInit;
+    for (const id of ['b1', 'b2']) yield { type: 'text', text: (await o.ask('Bash', { command: 'npm test' }, id)).behavior };
+    yield* END();
+  });
+  const { ws, p, m } = laneSetup([grok]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  await m.send(p, threadId, 'test it');
+  for (let i = 0; i < 100 && !m.pendingApprovals().length; i++) await settle();
+  const [pending] = m.pendingApprovals();
+  assert.deepEqual({ agent: pending.agent, tool: pending.tool, alwaysLabel: pending.alwaysLabel }, { agent: 'grok', tool: 'Bash', alwaysLabel: 'Always allow this exact command' });
+  assert.equal(m.answer(pending.id, 'always'), true);
+  await m.whenIdle(p, threadId);
+  assert.deepEqual(ofType(m, p, threadId, 'agent:text').map((e) => e.text), ['allow', 'allow']);
+  assert.equal(ofType(m, p, threadId, 'approval:auto').length, 1);
+});
+
+test('manager: over the cap, a run started anyway once can spend; otherwise canSpend is false', async () => {
+  const grok = scriptedLane('grok', async function* () { yield grokInit; yield* END(); });
+  const { ws, p, m, budget } = laneSetup([grok], { maxUsd: 1 });
+  budget.record('grok', { costUsd: 2, billed: true });
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  assert.deepEqual(await m.send(p, threadId, 'x'), { status: 'paused' });
+  await m.send(p, threadId, 'x', { overCapOnce: true });
+  await m.whenIdle(p, threadId);
+  assert.deepEqual({ can: grok.runs[0].budget.canSpend(), capped: grok.runs[0].budget.capped }, { can: true, capped: false });
+});
+
+test('manager: a third lane runs and its spend is recorded under its own name', async () => {
+  const third = scriptedLane('gemini', async function* () { yield { ...grokInit, model: 'x' }; yield { type: 'cost', costUsd: 0.5, billed: true }; yield* END(0.5); });
+  const { ws, p, m, budget } = laneSetup([third]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'gemini' });
+  await m.send(p, threadId, 'hi');
+  await m.whenIdle(p, threadId);
+  assert.equal(budget.billed.gemini, 0.5);
+  assert.equal(budget.spent, 0.5);
+  assert.match(budget.summary(), /gemini \$0\.5000/);
+});

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Approvals } from './approvals.mjs';
 import { runAgentTask } from './claude-agent.mjs';
+import { historyFrom } from './grok-agent.mjs';
 import { Transcript } from '../transcript.mjs';
 import { WorkspaceError } from '../workspace.mjs';
 
@@ -78,9 +79,20 @@ export class AgentManager extends EventEmitter {
   #transcripts = new Map(); // threadKey -> Transcript (this manager is the only writer)
   #billed = new Map(); // agent -> whether its latest run was billed (an API key) or on a plan
 
-  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, approveUrl }) {
+  /** `lanes`: the agent registry (lanes.mjs). Without one, `runTask` runs every thread's agent. */
+  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, lanes = null, approveUrl }) {
     super();
-    Object.assign(this, { workspace, budget, approvals, runTask, approveUrl });
+    Object.assign(this, { workspace, budget, approvals, runTask, lanes, approveUrl });
+  }
+
+  /** The lane that runs `agent`; 409 when it isn't registered or can't run now. */
+  #lane(agent) {
+    if (!this.lanes) return { runTask: this.runTask };
+    const lane = this.lanes.get(agent);
+    if (!lane) throw new WorkspaceError(409, `this thread's agent (${agent}) is not available in this app`);
+    const why = lane.available?.();
+    if (why) throw new WorkspaceError(409, why);
+    return lane;
   }
 
   /** Where runs' bridges send approval requests (the hub server's /agent/approve). */
@@ -117,6 +129,7 @@ export class AgentManager extends EventEmitter {
       throw new WorkspaceError(409, 'another thread is already working in this project folder: one task per folder at a time');
     }
     const agent = t.events[0].meta.agent;
+    this.#lane(agent);
     if (!overCapOnce && this.#overCap(t, agent)) {
       const cap = this.budget.maxUsd.toFixed(2);
       t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${cap} spending cap is reached: raise the cap, or run this task anyway once`, task });
@@ -124,7 +137,7 @@ export class AgentManager extends EventEmitter {
       return { status: 'paused' };
     }
     t.append('user', task, { type: 'task' });
-    const run = { key, projectId, threadId, agent, cwd: project.folder, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null };
+    const run = { key, projectId, threadId, agent, cwd: project.folder, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, overCapOnce, taskAt: t.events.length - 1 };
     this.#runs.set(key, run);
     run.done = this.#drive(run, t, { task, ...this.#session(t) });
     this.#emitStatus(projectId, threadId);
@@ -325,7 +338,14 @@ export class AgentManager extends EventEmitter {
 
   /** One process: stream its events into the thread. */
   async #once(run, t, { task, sessionId, resume }) {
-    run.handle = this.runTask({ cwd: run.cwd, sessionId, resume, model: null, prompt: task, approve: { url: this.approveUrl, token: run.token } });
+    const capped = Number.isFinite(this.budget.maxUsd) && !run.overCapOnce; // "run this task anyway once" spends past the cap
+    run.handle = this.#lane(run.agent).runTask({
+      cwd: run.cwd, sessionId, resume, model: null, prompt: task,
+      approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
+      ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
+      budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped },
+      history: historyFrom(t.events.slice(0, run.taskAt), run.agent), // everything before this task
+    });
     if (run.stopReason) run.handle.stop();
     const out = { started: false, resumeFailed: false, reason: '', end: null, exit: null };
     const calls = new Map();
@@ -341,9 +361,11 @@ export class AgentManager extends EventEmitter {
         const file = call?.input?.file_path ?? call?.input?.notebook_path;
         if (!e.isError && FILE_TOOLS.has(call?.name) && file) t.append(run.agent, '', { type: 'file:change', path: file, tool: call.name });
       } else if (e.type === 'hook') t.append(run.agent, '', { type: 'hook', name: e.name, event: e.event, outcome: e.outcome });
+      else if (e.type === 'cost') this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed }); // as it is spent, so the cap sees it mid-run
+      else if (e.type === 'paused') out.paused = String(e.reason ?? 'paused').slice(0, REASON_CAP);
       else if (e.type === 'turn:end') {
         out.end = e;
-        this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed });
+        if (!e.recorded) this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed });
       } else if (e.type === 'resume:failed') { out.resumeFailed = true; out.reason = e.stderr; }
       else if (e.type === 'exit') out.exit = e;
     }
@@ -357,6 +379,7 @@ export class AgentManager extends EventEmitter {
     t.append(run.agent, '', { type: 'agent:end', costUsd: end?.costUsd ?? 0, billed: end?.billed ?? run.billed ?? null, numTurns: end?.numTurns ?? 0, isError: Boolean(end?.isError), started: Boolean(out.started) });
     let status = 'idle'; let reason;
     if (run.stopReason) { status = 'stopped'; reason = run.stopReason === 'app' ? APP_CLOSED : 'you stopped it'; }
+    else if (out.paused) { status = 'paused'; reason = out.paused; }
     else if (out.error) { status = 'error'; reason = out.error; }
     else if (!end && out.exit && out.exit.code !== 0) { status = 'error'; reason = (out.exit.stderr || `the agent exited with code ${out.exit.code}`).slice(0, REASON_CAP); }
     else if (end?.isError) { status = 'error'; reason = String(end.result || 'the task ended with an error').slice(0, REASON_CAP); }

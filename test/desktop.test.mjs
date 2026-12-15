@@ -597,3 +597,31 @@ test('ui: the Activity view module is served and the sidebar has an Activity but
   assert.match(mod.headers['content-type'], /javascript/);
   assert.match((await req(s.port, { path: '/app.js', headers: auth })).body, /from '\/activity\.js'/);
 });
+
+// ---- step 4: choosing the agent for a work thread ----
+test('engine: a work thread for an unknown agent is 400; for Grok without a key it is 409 and says why', async (t) => {
+  const { e, post } = await workServer(t);
+  assert.throws(() => e.newWorkThread('site', { agent: 'nobody' }), (err) => err.status === 400);
+  assert.throws(() => e.newWorkThread('site', { agent: 'grok' }), (err) => err.status === 409 && /xAI API key/.test(err.message));
+  const r = await post('/api/thread/new-work', { project: 'site', agent: 'grok' });
+  assert.equal(r.status, 409);
+  assert.match(r.body, /xAI API key/);
+  e.providers.grok.apiKey = 'xai-set-in-this-test';
+  const ok = await post('/api/thread/new-work', { project: 'site', agent: 'grok' });
+  assert.equal(ok.status, 200);
+  assert.equal(JSON.parse(ok.body).events[0].meta.agent, 'grok');
+  const dflt = await post('/api/thread/new-work', { project: 'site' });
+  assert.equal(JSON.parse(dflt.body).events[0].meta.agent, 'claude');
+});
+
+test('engine: state lists the agents from the registry, with no two-model branch', () => {
+  const lane = (id, why = null) => [id, { id, label: id.toUpperCase(), available: () => why, runTask: () => { throw new Error('not run'); } }];
+  const e = engine({ lanes: new Map([lane('claude'), lane('grok', 'Grok needs a key'), lane('gemini')]) });
+  assert.deepEqual(e.state().agents, [
+    { id: 'claude', label: 'CLAUDE', available: true, why: null },
+    { id: 'grok', label: 'GROK', available: false, why: 'Grok needs a key' },
+    { id: 'gemini', label: 'GEMINI', available: true, why: null },
+  ]);
+  e.createProject({ name: 'Site', folder: projectDir() });
+  assert.equal(e.newWorkThread('site', { agent: 'gemini' }).events[0].meta.agent, 'gemini');
+});

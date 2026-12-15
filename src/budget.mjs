@@ -17,15 +17,16 @@ export class Budget {
   }
 
   record(lane, meta) {
+    this.billed[lane] ??= 0; this.notional[lane] ??= 0; this.outTokens[lane] ??= []; // any lane, not only the chat pair
     if (meta.outputTokens != null) this.outTokens[lane] = [...this.outTokens[lane], meta.outputTokens].slice(-5);
     if (meta.costUsd == null) return;
     (meta.billed ? this.billed : this.notional)[lane] += meta.costUsd;
   }
 
-  get spent() { return this.billed.claude + this.billed.grok; }
+  get spent() { return Object.values(this.billed).reduce((a, b) => a + b, 0); }
 
   expectedOut(lane) {
-    const xs = this.outTokens[lane];
+    const xs = this.outTokens[lane] ?? [];
     return xs.length ? Math.max(...xs) : 2000; // worst recent turn; reasoning models run long
   }
 
@@ -49,7 +50,7 @@ export class Budget {
 
   summary() {
     const f = (n) => `$${n.toFixed(4)}`;
-    const parts = [`billed ${f(this.spent)}${this.maxUsd !== Infinity ? ` of ${f(this.maxUsd)} cap` : ''} (grok ${f(this.billed.grok)}, claude ${f(this.billed.claude)})`];
+    const parts = [`billed ${f(this.spent)}${this.maxUsd !== Infinity ? ` of ${f(this.maxUsd)} cap` : ''} (${['grok', 'claude', ...Object.keys(this.billed).filter((k) => k !== 'grok' && k !== 'claude')].map((k) => `${k} ${f(this.billed[k])}`).join(', ')})`];
     if (this.notional.claude) parts.push(`claude plan usage ≈ ${f(this.notional.claude)} notional (not billed)`);
     return parts.join(' · ');
   }

@@ -116,7 +116,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/open': () => engine.open(body.name ?? null),
         '/api/projects': () => engine.createProject({ name: body.name, folder: body.folder }),
         '/api/thread/open': () => engine.openThread(String(body.project ?? ''), body.thread ?? null),
-        '/api/thread/new-work': () => engine.newWorkThread(String(body.project ?? '')),
+        '/api/thread/new-work': () => engine.newWorkThread(String(body.project ?? ''), { agent: String(body.agent ?? 'claude') }),
         '/api/work': () => engine.work(body.text, { overCapOnce: body.overCapOnce === true }),
         '/api/agent/stop': () => engine.stopAgent({ project: body.project, thread: body.thread }),
         '/api/approval': () => engine.answerApproval(body.id, body.decision),

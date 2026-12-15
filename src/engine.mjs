@@ -14,6 +14,7 @@ import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
 import { AgentManager } from './agents/manager.mjs';
 import { runAgentTask } from './agents/claude-agent.mjs';
+import { agentLanes } from './agents/lanes.mjs';
 
 const THEMES = ['system', 'light', 'dark'];
 
@@ -29,7 +30,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Settings that aren't secrets live in ~/.duet/config.json; keys only in the OS keychain.
  */
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = path.join(os.homedir(), '.duet'), keychain = new Keychain(), mock = Boolean(process.env.DUET_MOCK), runTask = runAgentTask } = {}) {
+  constructor({ providers = null, home = path.join(os.homedir(), '.duet'), keychain = new Keychain(), mock = Boolean(process.env.DUET_MOCK), runTask = runAgentTask, lanes = null } = {}) {
     super();
     this.home = home;
     this.sessionsDir = path.join(home, 'sessions');
@@ -46,7 +47,9 @@ export class Engine extends EventEmitter {
     this.workspace = new Workspace({ home });
     this.project = 'chats';
     // Agents work in project folders; the server tells them where to ask for approvals once it listens.
-    this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, runTask, approveUrl: null });
+    // The agents a work thread can run; Grok's key is read live, so setting it in Settings enables Grok at once.
+    this.lanes = lanes ?? agentLanes({ keyFor: (name) => (name === 'xai' ? this.providers.grok?.apiKey ?? null : null), providers: this.providers, runClaude: runTask });
+    this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, lanes: this.lanes, approveUrl: null });
     // The open thread's events reach the view as 'append' (see openThread); other threads report status only.
     this.agents.on('status', (d) => this.#send('agent-status', d));
     this.agents.on('approval', (d) => this.#send('approval', d));
@@ -124,10 +127,14 @@ export class Engine extends EventEmitter {
 
   // --- work threads (an agent working in the project folder) ----------------------------------
 
-  /** Start a work thread in a project and open it. */
-  newWorkThread(projectId) {
+  /** Start a work thread in a project, run by `agent` (a lane id), and open it. */
+  newWorkThread(projectId, { agent = 'claude' } = {}) {
     if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
-    const { threadId } = this.workspace.newWorkThread(String(projectId ?? ''));
+    const lane = this.lanes.get(String(agent));
+    if (!lane) throw new HttpError(400, `no agent called "${agent}": pick one of ${[...this.lanes.keys()].join(', ')}`);
+    const why = lane.available();
+    if (why) throw new HttpError(409, why);
+    const { threadId } = this.workspace.newWorkThread(String(projectId ?? ''), { agent: lane.id });
     return this.openThread(projectId, threadId);
   }
 
@@ -194,6 +201,7 @@ export class Engine extends EventEmitter {
       events: this.transcript.events,
       busy: this.busy,
       budget: this.#budgetState(),
+      agents: [...this.lanes.values()].map((l) => { const why = l.available(); return { id: l.id, label: l.label, available: !why, why: why ?? null }; }),
       lanes: Object.fromEntries(AGENTS.map((a) => [a, { model: this.providers[a].model ?? null, problem: this.providers[a].check() }])),
       settings: { vault: this.config.vault ?? resolveVault(undefined) ?? null, maxUsd: this.config.maxUsd ?? null, theme: this.config.theme ?? 'system' },
       keychain: { backend: this.keychain.backend, problem: this.keychain.unavailable() },
