@@ -15,6 +15,17 @@ const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const RUN_ENDED = 'the run ended';
 const APP_CLOSED = 'the app closed';
 const REASON_CAP = 500;
+const STEP_MAX = 140;
+const ACTIVITY_LIMIT = 50;
+const LIVE_FIRST = { waiting: 0, running: 1 }; // then everything else, newest first
+
+/** One line saying what a tool call touches (the Activity view's "current step"). */
+const stepText = (name, input = {}) => {
+  const v = input.command ?? input.file_path ?? input.notebook_path ?? input.pattern ?? input.path
+    ?? Object.values(input).find((x) => typeof x === 'string') ?? '';
+  const t = String(v).replace(/\s+/g, ' ').trim();
+  return `${name} ${t.length > STEP_MAX ? `${t.slice(0, STEP_MAX)}…` : t}`.trim();
+};
 
 const keyOf = (projectId, threadId) => `${projectId}/${threadId}`; // neither id can contain '/'
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -116,6 +127,32 @@ export class AgentManager extends EventEmitter {
     return last?.meta.status ?? 'idle';
   }
 
+  /**
+   * Every work thread's agent across projects, for the Activity view: live runs first (waiting, then
+   * running), then the rest newest first, at most `limit`. A thread that can't be read is left out.
+   */
+  activity({ limit = ACTIVITY_LIMIT } = {}) {
+    const rows = [];
+    for (const project of this.workspace.listProjects()) {
+      for (const th of this.workspace.listThreads(project.id)) {
+        if (th.kind !== 'work') continue;
+        const row = this.#row(project, th);
+        if (row) rows.push(row);
+      }
+    }
+    rows.sort((a, b) => (LIVE_FIRST[a.status] ?? 2) - (LIVE_FIRST[b.status] ?? 2) || b.mtime - a.mtime);
+    return rows.slice(0, limit);
+  }
+
+  /** Every approval waiting on the user, oldest first, with the thread and folder it belongs to. */
+  pendingApprovals() {
+    return this.approvals.pending().flatMap((i) => {
+      const run = this.#runs.get(i.agentKey);
+      if (!run) return [];
+      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, cwd: run.cwd, ts: i.ts, always: false }];
+    });
+  }
+
   /** The run a bridge token belongs to, or null. Compares against every live token in constant time. */
   authorize(token) {
     if (typeof token !== 'string' || !token) return null;
@@ -149,6 +186,31 @@ export class AgentManager extends EventEmitter {
     this.emit('approval', { state: 'answered', id, ...where, behavior: d.behavior });
     this.#emitStatus(run.projectId, run.threadId);
     return d;
+  }
+
+  #row(project, th) {
+    let t;
+    try { t = this.transcript(project.id, th.id); } catch { return null; }
+    const ev = t.events;
+    const from = ev.findLastIndex((e) => e.meta?.type === 'task');
+    const since = from >= 0 ? ev.slice(from) : ev;
+    const status = this.status(project.id, th.id);
+    const live = this.#runs.has(keyOf(project.id, th.id));
+    const pending = this.approvals.pending(keyOf(project.id, th.id));
+    let step = '';
+    if (status === 'waiting') step = `approve ${pending[0].tool}`;
+    else if (status === 'running') {
+      const call = since.findLast((e) => e.meta?.type === 'tool:call');
+      step = call ? stepText(call.meta.name, call.meta.input) : 'thinking';
+    }
+    const reason = live ? undefined : ev.findLast((e) => e.meta?.type === 'agent:status')?.meta.reason;
+    return {
+      project: project.id, projectName: project.name, thread: th.id, title: th.title, agent: ev[0].meta.agent,
+      status, ...(reason ? { reason } : {}), step,
+      files: [...new Set(since.filter((e) => e.meta?.type === 'file:change').map((e) => e.meta.path))],
+      costUsd: ev.reduce((sum, e) => sum + (e.meta?.type === 'agent:end' ? Number(e.meta.costUsd) || 0 : 0), 0),
+      pending: pending.length, mtime: th.mtime,
+    };
   }
 
   /** The session this thread continues: the latest session:new, else the header's; resumed once a run in it got started. */

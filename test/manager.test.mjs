@@ -288,3 +288,66 @@ test('agents: the cap holds for a new thread too — billed spend from another t
   await other.m.whenIdle(other.p, c);
   assert.equal(other.fr.runs.length, 1);
 });
+
+// ---- hub step 3: the Activity view's read models ------------------------------------------------
+
+test('agents: activity lists work threads across projects, waiting first, with step, files and cost', async () => {
+  const { m, ps, ws, fr } = setup({ script: HOLD, projects: 2 });
+  const idle = ws.newWorkThread(ps[0]).threadId;
+  const t = m.transcript(ps[0], idle);
+  t.append('user', 'tidy the docs', { type: 'task' });
+  t.append('claude', '', { type: 'file:change', path: 'a.md', tool: 'Write' });
+  t.append('claude', '', { type: 'file:change', path: 'a.md', tool: 'Edit' });
+  t.append('claude', '', { type: 'file:change', path: 'b.md', tool: 'Write' });
+  t.append('claude', '', { type: 'agent:end', costUsd: 0.25, billed: true, numTurns: 1, isError: false, started: true });
+  t.append('claude', '', { type: 'agent:end', costUsd: 0.5, billed: true, numTurns: 1, isError: false, started: true });
+  const waiting = ws.newWorkThread(ps[0]).threadId;
+  await m.send(ps[0], waiting, 'write it');
+  await settle();
+  const held = m.approve(m.authorize(fr.runs[0].opts.approve.token), { tool_name: 'Write', input: { file_path: 'x', content: 'y' }, tool_use_id: 't' });
+  const running = ws.newWorkThread(ps[1]).threadId;
+  await m.send(ps[1], running, 'test it');
+  fr.runs[1].push({ type: 'tool:call', toolUseId: 'b', name: 'Bash', input: { command: 'npm   test' } });
+  await settle();
+  const rows = m.activity();
+  assert.deepEqual(rows.map((r) => r.thread), [waiting, running, idle]);
+  assert.deepEqual(rows.map((r) => r.status), ['waiting', 'running', 'idle']);
+  assert.equal(rows[0].step, 'approve Write');
+  assert.equal(rows[0].pending, 1);
+  assert.equal(rows[1].step, 'Bash npm test');
+  assert.equal(rows[1].projectName, 'App 1');
+  assert.deepEqual(rows[2].files, ['a.md', 'b.md']);
+  assert.equal(rows[2].costUsd, 0.75);
+  assert.equal(rows[2].title, 'tidy the docs');
+  assert.equal(rows[2].agent, 'claude');
+  await m.stopAll();
+  await held;
+});
+
+test('agents: activity caps the list and still shows live runs', async () => {
+  const { m, ps, ws } = setup({ script: HOLD, projects: 2 });
+  for (let i = 0; i < 55; i++) ws.newWorkThread(ps[0]);
+  const live = ws.newWorkThread(ps[1]).threadId;
+  const older = fs.statSync(ws.threadFile(ps[1], live)).mtime;
+  await m.send(ps[1], live, 'go');
+  fs.utimesSync(ws.threadFile(ps[1], live), older, new Date(Date.now() - 86_400_000)); // the oldest file, but live
+  await settle();
+  const rows = m.activity();
+  assert.equal(rows.length, 50);
+  assert.equal(rows[0].thread, live);
+  await m.stopAll();
+});
+
+test('agents: pendingApprovals carries each request with its thread and folder', async () => {
+  const { m, p, ws, fr, thread } = setup({ script: HOLD });
+  const { threadId } = thread();
+  await m.send(p, threadId, 'go');
+  await settle();
+  const held = m.approve(m.authorize(fr.runs[0].opts.approve.token), { tool_name: 'Write', input: { file_path: 'x' }, tool_use_id: 't' });
+  const [item] = m.pendingApprovals();
+  assert.deepEqual({ project: item.project, thread: item.thread, agent: item.agent, tool: item.tool, input: item.input, cwd: item.cwd },
+    { project: p, thread: threadId, agent: 'claude', tool: 'Write', input: { file_path: 'x' }, cwd: ws.project(p).folder });
+  assert.equal(typeof item.id, 'string');
+  await m.stopAll();
+  await held;
+});
