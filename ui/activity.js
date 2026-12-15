@@ -14,6 +14,8 @@ export function avatarState(status) {
 
 const label = (agent) => { const a = String(agent ?? ''); return a ? a[0].toUpperCase() + a.slice(1) : 'Agent'; };
 const money = (v) => `$${(Number(v) || 0).toFixed(2)}`;
+/** A row's cost; part of it is unknown when xAI reported no price or no usage for a call. */
+const rowCost = (r) => (!r.costUnknown ? money(r.costUsd) : Number(r.costUsd) ? `${money(r.costUsd)} + unknown` : 'cost unknown');
 const where = (project, thread) => `${esc(project)}/${esc(thread)}`;
 
 function rowHtml(r) {
@@ -24,7 +26,7 @@ function rowHtml(r) {
     + `<button type="button" class="aopen" data-open="${where(r.project, r.thread)}" title="Open this thread">`
     + `<span class="aname"><b>${esc(label(r.agent))}</b> <span>${esc(r.projectName)} / ${esc(r.title)}</span></span>`
     + `<span class="astep"><i class="dot ${esc(r.status)}"></i>${esc(STATUS_TEXT[r.status] ?? r.status)}${detail ? ` · ${detail}` : ''}</span></button>`
-    + `<span class="ameta">${n ? `<span>${n} file${n === 1 ? '' : 's'} changed</span>` : ''}<b>${money(r.costUsd)}</b>${r.billed === false ? '<span>on your plan</span>' : ''}</span>`
+    + `<span class="ameta">${n ? `<span>${n} file${n === 1 ? '' : 's'} changed</span>` : ''}<b>${esc(rowCost(r))}</b>${r.billed === false ? '<span>on your plan</span>' : ''}</span>`
     + `${LIVE.has(r.status) ? `<button type="button" class="stop" data-stop="${where(r.project, r.thread)}">Stop</button>` : ''}</li>`;
 }
 

@@ -28,16 +28,21 @@ export class XaiProvider {
     return this.apiKey ? null : 'XAI_API_KEY is not set (create one at console.x.ai; a SuperGrok/X Premium plan does not include API credits).';
   }
 
-  /** xAI price row for the current model, or null if unavailable. Cached per model. */
-  async pricing() {
+  /**
+   * xAI price row for the current model, or null if unavailable. An answer from xAI is cached per
+   * model; a failed lookup (offline, an error status, `signal` aborted) is not, so the next one retries.
+   */
+  async pricing({ signal } = {}) {
     if (this.prices.has(this.model)) return this.prices.get(this.model);
-    let row = null;
     try {
-      const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: { authorization: `Bearer ${this.apiKey}` } });
-      if (res.ok) row = (await res.json()).data?.find((m) => m.id === this.model || m.aliases?.includes(this.model)) ?? null;
-    } catch { /* pricing is best-effort; the budget reports it can't price grok */ }
-    this.prices.set(this.model, row);
-    return row;
+      const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: { authorization: `Bearer ${this.apiKey}` }, signal });
+      if (!res.ok) return null;
+      const row = (await res.json()).data?.find((m) => m.id === this.model || m.aliases?.includes(this.model)) ?? null;
+      this.prices.set(this.model, row);
+      return row;
+    } catch {
+      return null; // pricing is best-effort; the budget reports it can't price grok
+    }
   }
 
   /** USD for one call. xAI prices are integers in units of 1e-10 USD per token. */

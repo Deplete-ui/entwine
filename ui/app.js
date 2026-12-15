@@ -46,7 +46,8 @@ import { activityHtml } from '/activity.js';
     flushP(); flushL();
     return h;
   }
-  const money = (n) => `$${(n ?? 0) < 0.01 && n ? n.toFixed(4) : (n ?? 0).toFixed(2)}`;
+  const UNKNOWN = ' + unknown'; // part of a cost xAI did not report
+  const money = (n) =>`$${(n ?? 0) < 0.01 && n ? n.toFixed(4) : (n ?? 0).toFixed(2)}`;
 
   // ---- server --------------------------------------------------------------------------------
   async function api(path, body) {
@@ -168,13 +169,14 @@ import { activityHtml } from '/activity.js';
     }).join('');
     const b = S.budget;
     if (!b) return;
-    const sessionCost = { billed: 0, notional: 0 };
+    const sessionCost = { billed: 0, notional: 0, unknown: false };
     for (const e of S.events) {
       const m = e.meta ?? {};
+      if (m.costUnknown) sessionCost.unknown = true; // xAI gave no price or no usage for a call
       if (m.costUsd == null) continue;
       sessionCost[m.billed ? 'billed' : 'notional'] += m.costUsd;
     }
-    $('spend').innerHTML = `<b>${money(sessionCost.billed)}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}<br>Claude ${money(sessionCost.notional)} on your plan (not billed)`;
+    $('spend').innerHTML = `<b>${money(sessionCost.billed)}${sessionCost.unknown ? UNKNOWN : ''}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}<br>Claude ${money(sessionCost.notional)} on your plan (not billed)`;
   }
 
   function dirLabel(e) {
@@ -273,7 +275,7 @@ import { activityHtml } from '/activity.js';
         h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}">Run anyway once</button></div></div>`;
       } else if (m.type === 'agent:status' && m.status === 'error') h += `<div class="small fail">${esc(m.reason ?? 'the run failed')}</div>`;
       else if (m.type === 'agent:status' && m.status === 'stopped') h += `<div class="small">Stopped: ${esc(m.reason ?? '')}</div>`;
-      else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${money(m.costUsd)}${m.billed ? '' : ' on your plan'}</div>`;
+      else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${money(m.costUsd)}${m.costUnknown ? UNKNOWN : ''}${m.billed ? '' : ' on your plan'}</div>`;
     }
     flushHooks();
     if (rules) h += `<div class="small dim">${rules} "always" rule${rules === 1 ? '' : 's'} in this thread <button type="button" class="ghost mini" id="clearRules">Forget them</button></div>`;

@@ -67,9 +67,10 @@ async function callModel({ baseUrl, apiKey, model, messages, signal, fetchFn }) 
   const calls = [];
   try {
     for await (const data of parseSSE(res.body)) {
-      if (data === '[DONE]') { finished = true; break; }
+      if (data === '[DONE]') break;
       let j;
       try { j = JSON.parse(data); } catch { continue; }
+      if (j.error) throw new ApiError(`xAI reported an error mid-reply: ${String(j.error.message ?? JSON.stringify(j.error)).slice(0, 400)}`);
       if (j.usage) usage = j.usage;
       const choice = j.choices?.[0];
       if (choice?.finish_reason) finished = true;
@@ -82,10 +83,11 @@ async function callModel({ baseUrl, apiKey, model, messages, signal, fetchFn }) 
       }
     }
   } catch (err) {
-    if (signal.aborted) throw err;
-    throw new ApiError(`the connection to xAI dropped mid-reply (${err.message})`);
+    if (signal.aborted || err instanceof ApiError) throw err;
+    // a cut after the reply finished loses only its usage: keep the reply, its cost is unknown
+    if (!finished) throw new ApiError(`the connection to xAI dropped mid-reply (${err.message})`);
   }
-  if (!finished) throw new ApiError('the connection to xAI dropped before the reply ended');
+  if (!finished) throw new ApiError('the stream from xAI ended before the reply did');
   return { text, usage, calls: calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) };
 }
 
@@ -159,9 +161,11 @@ export function historyFrom(events, agent, { maxChars = HISTORY_CHARS } = {}) {
  * Run one task. `events` yields hub events and always ends with turn:end then exit; `stop()`
  * aborts the API call and kills a running command, and resolves once the run has ended.
  */
-export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS }) {
+export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS, pricing }) {
   const xai = new XaiProvider({ apiKey, fetchFn, ...(model ? { model } : {}), ...(baseUrl ? { baseUrl } : {}) });
+  const priceOf = pricing ?? ((o) => xai.pricing(o)); // a lane passes its provider's, so tasks share one cache
   const ac = new AbortController();
+  const aborted = new Promise((r) => ac.signal.addEventListener('abort', () => r(null), { once: true }));
   const state = { stopped: false, started: false };
   let ended;
   const gone = new Promise((r) => { ended = r; });
@@ -183,7 +187,8 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
 
   async function* rounds(tally) {
     yield { type: 'init', sessionId: null, model: xai.model, tools: TOOL_NAMES, mcpServers: [], billed: true };
-    const price = await xai.pricing();
+    const price = await Promise.race([Promise.resolve(priceOf({ signal: ac.signal })).catch(() => null), aborted]);
+    if (state.stopped) return;
     if (!price && budget.capped) {
       yield { type: 'paused', reason: `xAI did not report a price for ${xai.model}, and a spending cap is set, so the cost can't be checked: remove the cap to run it, or try again later` };
       return;
@@ -197,6 +202,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
       tally.rounds++;
       const cost = reply.usage && price ? XaiProvider.cost(reply.usage, price) : null;
       tally.costUsd += cost ?? 0;
+      if (cost == null) tally.unknown = true;
       yield { type: 'cost', costUsd: cost ?? null, billed: true };
       if (reply.text) { tally.text = reply.text; yield { type: 'text', text: reply.text }; }
       messages.push(assistantMessage(reply));
@@ -219,7 +225,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
 
   async function* events() {
     state.started = true;
-    const tally = { costUsd: 0, rounds: 0, text: '' };
+    const tally = { costUsd: 0, unknown: false, rounds: 0, text: '' };
     let failure = null;
     try {
       try {
@@ -227,7 +233,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
       } catch (err) {
         if (!state.stopped) failure = redact(err.message, apiKey);
       }
-      yield { type: 'turn:end', costUsd: tally.costUsd, billed: true, numTurns: tally.rounds, isError: Boolean(failure), result: failure ?? tally.text, recorded: true };
+      yield { type: 'turn:end', costUsd: tally.costUsd, costUnknown: tally.unknown, billed: true, numTurns: tally.rounds, isError: Boolean(failure), result: failure ?? tally.text, recorded: true };
       yield { type: 'exit', code: state.stopped ? null : failure ? 1 : 0, stderr: failure ?? '' };
     } finally {
       ended();

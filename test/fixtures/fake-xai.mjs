@@ -30,10 +30,11 @@ export function chunks({ text = '', calls = [], usage = USAGE, split = 1 } = {})
 
 /**
  * Script items: { chunks } (a normal reply), { chunks, drop: true } (connection cut after them),
- * { status, body } (an HTTP error), { hold: true } (never answers).
+ * { status, body } (an HTTP error), { hold: true } (never answers). `holdModels`: /models never answers.
  */
-export async function fakeXai(script, { price = PRICE } = {}) {
+export async function fakeXai(script, { price = PRICE, holdModels = false } = {}) {
   const requests = [];
+  const models = { count: 0 };
   const held = [];
   let next = 0;
   const server = http.createServer((req, res) => {
@@ -41,6 +42,8 @@ export async function fakeXai(script, { price = PRICE } = {}) {
     req.on('data', (d) => { body += d; });
     req.on('end', () => {
       if (req.method === 'GET' && req.url.endsWith('/models')) {
+        models.count++;
+        if (holdModels) { held.push(res); return; }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: price ? [price] : [] }));
         return;
@@ -61,6 +64,7 @@ export async function fakeXai(script, { price = PRICE } = {}) {
   return {
     url,
     requests,
+    models,
     close: () => new Promise((r) => { for (const res of held) res.destroy(); server.closeAllConnections(); server.close(() => r()); }),
   };
 }

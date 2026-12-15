@@ -567,3 +567,32 @@ test('manager: a run the lane paused mid-way keeps its task on the paused status
   const st = ofType(m, p, threadId, 'agent:status').at(-1).meta;
   assert.deepEqual({ status: st.status, task: st.task }, { status: 'paused', task: 'build the thing' });
 });
+
+test('manager: a run whose cost is partly unknown says so on agent:end and on its Activity row', async () => {
+  const grok = scriptedLane('grok', async function* () {
+    yield grokInit;
+    yield { type: 'turn:end', costUsd: 0.01, costUnknown: true, billed: true, numTurns: 1, isError: false, result: '', recorded: true };
+    yield { type: 'exit', code: 0, stderr: '' };
+  });
+  const { ws, p, m } = laneSetup([grok]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  await m.send(p, threadId, 'go');
+  await m.whenIdle(p, threadId);
+  assert.equal(ofType(m, p, threadId, 'agent:end').at(-1).meta.costUnknown, true);
+  const row = m.activity().find((r) => r.thread === threadId);
+  assert.deepEqual({ costUsd: row.costUsd, costUnknown: row.costUnknown }, { costUsd: 0.01, costUnknown: true });
+});
+
+test('lanes: Grok tasks price through the chat provider, so they share its price cache', async () => {
+  const { agentLanes } = await import('../src/agents/lanes.mjs');
+  const asked = [];
+  let got;
+  const lanes = agentLanes({
+    keyFor: () => 'k',
+    providers: { grok: { model: 'g', baseUrl: 'u', pricing: async (o) => { asked.push(o); return { id: 'g' }; } } },
+    runGrok: (opts) => { got = opts; return {}; },
+  });
+  lanes.get('grok').runTask({ prompt: 'x' });
+  assert.deepEqual(await got.pricing({ signal: 's' }), { id: 'g' });
+  assert.deepEqual(asked, [{ signal: 's' }]);
+});

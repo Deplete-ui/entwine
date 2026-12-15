@@ -55,6 +55,12 @@ test('activity: rows, stop buttons and approval cards render escaped', async () 
   assert.match(empty, /Nothing waiting on you/);
 });
 
+test('activity: a row whose cost is partly unknown says so', async () => {
+  const { activityHtml } = await import('../ui/activity.js');
+  assert.match(activityHtml({ rows: [row({ costUsd: 0, costUnknown: true })] }), /<b>cost unknown<\/b>/);
+  assert.match(activityHtml({ rows: [row({ costUsd: 0.5, costUnknown: true })] }), /<b>\$0\.50 \+ unknown<\/b>/);
+});
+
 test('activity: avatar states follow agent status', async () => {
   const { avatarState } = await import('../ui/activity.js');
   assert.deepEqual(['running', 'waiting', 'paused', 'idle', 'stopped', 'error', 'weird'].map(avatarState), ['working', 'waiting', 'waiting', 'idle', 'asleep', 'asleep', 'idle']);

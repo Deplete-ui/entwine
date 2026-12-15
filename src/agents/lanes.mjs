@@ -13,7 +13,10 @@ export function agentLanes({ keyFor, providers = {}, runClaude = runAgentTask, r
     id: 'grok',
     label: 'Grok',
     available: () => (keyFor('xai') ? null : 'Grok needs an xAI API key: add one in Settings'),
-    runTask: (opts) => runGrok({ ...opts, apiKey: keyFor('xai'), model: providers.grok?.model, baseUrl: providers.grok?.baseUrl }),
+    runTask: (opts) => runGrok({
+      ...opts, apiKey: keyFor('xai'), model: providers.grok?.model, baseUrl: providers.grok?.baseUrl,
+      ...(providers.grok?.pricing ? { pricing: (o) => providers.grok.pricing(o) } : {}), // one price cache for chat and work
+    }),
   };
   return new Map([claude, grok].map((l) => [l.id, l]));
 }

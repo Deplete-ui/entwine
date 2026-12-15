@@ -289,6 +289,7 @@ export class AgentManager extends EventEmitter {
       status, ...(reason ? { reason } : {}), step,
       files: [...new Set(since.filter((e) => e.meta?.type === 'file:change').map((e) => e.meta.path))],
       costUsd: ev.reduce((sum, e) => sum + (e.meta?.type === 'agent:end' ? Number(e.meta.costUsd) || 0 : 0), 0),
+      costUnknown: ev.some((e) => e.meta?.type === 'agent:end' && e.meta.costUnknown === true), // xAI gave no price or no usage for a call
       billed: ev.findLast((e) => e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed ?? null, // false: a plan, not money
       pending: pending.length, mtime: th.mtime,
     };
@@ -376,7 +377,7 @@ export class AgentManager extends EventEmitter {
     this.approvals.denyAll(run.key, run.stopReason === 'app' ? APP_CLOSED : RUN_ENDED);
     this.#runs.delete(run.key); // the run's bridge token dies with it
     const end = out.end;
-    t.append(run.agent, '', { type: 'agent:end', costUsd: end?.costUsd ?? 0, billed: end?.billed ?? run.billed ?? null, numTurns: end?.numTurns ?? 0, isError: Boolean(end?.isError), started: Boolean(out.started) });
+    t.append(run.agent, '', { type: 'agent:end', costUsd: end?.costUsd ?? 0, ...(end?.costUnknown ? { costUnknown: true } : {}), billed: end?.billed ?? run.billed ?? null, numTurns: end?.numTurns ?? 0, isError: Boolean(end?.isError), started: Boolean(out.started) });
     let status = 'idle'; let reason;
     if (run.stopReason) { status = 'stopped'; reason = run.stopReason === 'app' ? APP_CLOSED : 'you stopped it'; }
     else if (out.paused) { status = 'paused'; reason = out.paused; }

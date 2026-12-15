@@ -318,3 +318,73 @@ test('history: trimming a long thread stays fast (no work per step that grows wi
   assert.ok(ms < 1000, `took ${Math.round(ms)} ms`);
   assert.equal(msgs.filter((m) => m.role === 'user').at(-1).content, 'task 2999');
 });
+
+const endOf = (events) => events.find((e) => e.type === 'turn:end');
+
+test('grok: with no price from xAI and no cap, the run says its cost is unknown instead of $0', async () => {
+  const { events } = await run([{ chunks: chunks({ text: 'hi' }) }], { price: null });
+  assert.equal(endOf(events).costUnknown, true);
+  assert.equal(events.find((e) => e.type === 'cost').costUsd, null);
+  const priced = await run([{ chunks: chunks({ text: 'hi' }) }]);
+  assert.equal(endOf(priced.events).costUnknown, false);
+});
+
+test('grok: an error xAI sends inside the stream ends the run with that error, not an empty reply', async () => {
+  const { events } = await run([{ chunks: [JSON.stringify({ error: { message: 'rate limit reached', code: '429' } })] }]);
+  assert.equal(endOf(events).isError, true);
+  assert.match(endOf(events).result, /xAI reported an error mid-reply: rate limit reached/);
+  assert.equal(events.at(-1).code, 1);
+});
+
+test('grok: a stream that says [DONE] without finishing the reply is a dropped reply', async () => {
+  const { events } = await run([{ chunks: [{ choices: [{ index: 0, delta: { content: 'half a th' } }] }] }]);
+  assert.equal(endOf(events).isError, true);
+  assert.match(endOf(events).result, /ended before the reply did/);
+});
+
+test('grok: a connection cut after the reply finished but before its usage keeps the reply and marks the cost unknown', async () => {
+  const { events } = await run([{ chunks: chunks({ text: 'all done', usage: null }), drop: true }]);
+  const end = endOf(events);
+  assert.deepEqual({ isError: end.isError, result: end.result, costUnknown: end.costUnknown }, { isError: false, result: 'all done', costUnknown: true });
+});
+
+test('grok: Stop while the price lookup hangs ends the run at once', async () => {
+  const xai = await fakeXai([{ chunks: chunks({ text: 'hi' }) }], { holdModels: true });
+  try {
+    const handle = runGrokTask({ cwd: root(), prompt: 'x', ask: allow, apiKey: KEY, model: MODEL, baseUrl: xai.url });
+    const events = [];
+    const done = (async () => { for await (const e of handle.events) events.push(e); })();
+    await new Promise((r) => setTimeout(r, 100));
+    const t0 = Date.now();
+    await handle.stop();
+    await done;
+    assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms`);
+    assert.equal(events.at(-1).code, null);
+  } finally { await xai.close(); }
+});
+
+test('grok: a lane-supplied price lookup is used, so tasks share one /models fetch', async () => {
+  const xai = await fakeXai([{ chunks: chunks({ text: 'a' }) }, { chunks: chunks({ text: 'b' }) }]);
+  try {
+    const { XaiProvider } = await import('../src/providers/xai.mjs');
+    const shared = new XaiProvider({ apiKey: KEY, model: MODEL, baseUrl: xai.url });
+    for (let i = 0; i < 2; i++) {
+      const h = runGrokTask({ cwd: root(), prompt: 'x', ask: allow, apiKey: KEY, model: MODEL, baseUrl: xai.url, pricing: (o) => shared.pricing(o) });
+      const evs = [];
+      for await (const e of h.events) evs.push(e);
+      assert.equal(endOf(evs).costUnknown, false);
+    }
+    assert.equal(xai.models.count, 1);
+  } finally { await xai.close(); }
+});
+
+test('xai: a failed price lookup is not remembered, so the next one tries again', async () => {
+  const { XaiProvider } = await import('../src/providers/xai.mjs');
+  let calls = 0;
+  const fetchFn = async () => { calls++; if (calls === 1) throw new Error('offline'); return { ok: true, json: async () => ({ data: [{ id: MODEL, prompt_text_token_price: 1 }] }) }; };
+  const p = new XaiProvider({ apiKey: KEY, model: MODEL, fetchFn });
+  assert.equal(await p.pricing(), null);
+  assert.equal((await p.pricing())?.id, MODEL);
+  assert.equal((await p.pricing())?.id, MODEL);
+  assert.equal(calls, 2);
+});
