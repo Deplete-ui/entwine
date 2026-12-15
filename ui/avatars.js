@@ -1,5 +1,5 @@
 // Member avatars: one family of small animated bots, one creature per model.
-// Claude is an orange crab, Grok a blue "void jellyfish"; any other member gets a blob in the same style.
+// Claude is an orange block critter (after the Claude Code mascot; kind "crab"), Grok a blue "void jellyfish"; any other member gets a blob in the same style.
 // Pill eyes change shape with the state; idle eyes follow the pointer. Body motion lives in style.css
 // (classes .av.<kind>.<state>) and stops under prefers-reduced-motion. Built with createElementNS only:
 // no innerHTML and no inline style attributes, so it runs under the app's strict CSP.
@@ -14,7 +14,7 @@ export const STATES = ['idle', 'thinking', 'working', 'waiting', 'asleep'];
 const SHAPES = { idle: [6, 12], thinking: [6, 8], working: [9, 4], waiting: [7, 13], asleep: [9, 1.6] };
 const GAZE_MAX = [3.2, 2.6];
 const POINTER_FALLOFF = 240; // px: a pointer this far away gets the full glance
-const EYES = { crab: { x: [41, 59], y: 52 }, jelly: { x: [40, 60], y: 42 }, blob: { x: [40, 60], y: 48 } };
+const EYES = { crab: { x: [40, 60], y: 47 }, jelly: { x: [40, 60], y: 42 }, blob: { x: [40, 60], y: 48 } };
 
 /** The look of a member: its creature, body color and eye color. */
 export function memberLook(member) {
@@ -65,21 +65,19 @@ const el = (tag, attrs = {}, kids = []) => {
   return n;
 };
 const leg = (d) => el('path', { class: 'leg', d });
-const claw = (side) => {
-  const r = side === 'r';
-  return el('g', { class: `arm ${side}` }, [
-    leg(r ? 'M72 64 Q82 67 84 71' : 'M28 64 Q18 67 16 71'),
-    el('g', { class: 'pinch' }, [el('path', { class: 'shell', d: r ? 'M94 69 q-2 -14 -14 -10 q6 4 4 12 z' : 'M6 69 q2 -14 14 -10 q-6 4 -4 12 z' })]),
-    el('path', { class: 'shell', d: r ? 'M94 69 q-6 10 -14 2 q8 0 14 -2z' : 'M6 69 q6 10 14 2 q-8 0 -14 -2z' }),
-  ]);
-};
+// Stubby block arms, after the Claude Code mascot: no pincers. The .pinch group keeps the
+// arm animations (wave, tap, type) working on the nub.
+const nub = (side) => el('g', { class: `arm ${side}` }, [
+  el('g', { class: 'pinch' }, [el('rect', { class: 'shell', x: side === 'r' ? 74 : 12, y: 46, width: 14, height: 11, rx: 2.5 })]),
+]);
 
 function body(kind) {
   if (kind === 'crab') {
+    // A blocky critter: wide square-ish body, nub arms, two pairs of short legs.
     return [
-      el('g', {}, ['M36 68 l-10 12', 'M43 70 l-6 14', 'M50 71 l0 14', 'M57 70 l6 14', 'M64 68 l10 12'].map(leg)),
-      claw('l'), claw('r'),
-      el('path', { class: 'shell glow', d: 'M24 60 Q24 36 50 35 Q76 36 76 60 Q76 72 50 72 Q24 72 24 60z' }),
+      el('g', {}, ['M31 68 v12', 'M40 68 v12', 'M60 68 v12', 'M69 68 v12'].map(leg)),
+      nub('l'), nub('r'),
+      el('rect', { class: 'shell glow', x: 24, y: 32, width: 52, height: 38, rx: 7 }),
     ];
   }
   if (kind === 'jelly') {

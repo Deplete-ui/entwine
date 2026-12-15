@@ -122,6 +122,7 @@ dialog fieldset button{margin-top:8px;background:var(--panel)}
 .av.jelly .e{filter:drop-shadow(0 0 4px var(--c))}
 .av .shell{fill:var(--c)}
 .av .leg{stroke:var(--c);stroke-width:4;stroke-linecap:round;fill:none;transform-origin:top center}
+.av.crab .leg{stroke-width:5.5;stroke-linecap:butt}
 .av .arm{transform-origin:85% 85%}.av .arm.r{transform-origin:15% 85%}
 .av .pinch{transform-origin:20% 80%}.av .arm.r .pinch{transform-origin:80% 80%}
 .av .bodyg{transform-origin:center bottom}
