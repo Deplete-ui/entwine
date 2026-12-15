@@ -282,7 +282,7 @@ import { activityHtml } from '/activity.js';
         h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}">Run anyway once</button></div></div>`;
       } else if (m.type === 'agent:status' && m.status === 'error') h += `<div class="small fail">${esc(m.reason ?? 'the run failed')}</div>`;
       else if (m.type === 'agent:status' && m.status === 'stopped') h += `<div class="small">Stopped: ${esc(m.reason ?? '')}</div>`;
-      else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${money(m.costUsd)}${m.costUnknown ? UNKNOWN : ''}${m.billed ? '' : ' on your plan'}</div>`;
+      else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${m.costUnknown && !m.costUsd ? 'cost unknown' : `${money(m.costUsd)}${m.costUnknown ? UNKNOWN : ''}`}${m.billed ? '' : ' on your plan'}</div>`;
     }
     flushHooks();
     if (rules) h += `<div class="small dim">${rules} "always" rule${rules === 1 ? '' : 's'} in this thread <button type="button" class="ghost mini" id="clearRules">Forget them</button></div>`;

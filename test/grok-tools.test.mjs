@@ -167,7 +167,7 @@ test('tools: an unknown tool or a missing field is an error result, never a thro
 });
 
 // ---- Task 2: running a command (Bash) ----
-const { runCommand, commandEnv, killTree } = await import('../src/agents/command.mjs');
+const { runCommand, commandEnv, killTree, caretEscape } = await import('../src/agents/command.mjs');
 const NODE = `"${process.execPath}"`;
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function gone(pid, ms = 3000) {
@@ -281,6 +281,20 @@ test('command: environment values with %X% or a quote, and stray %, mean what th
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
+});
+
+test('command: on Windows a command must be one line: a CR or LF is refused before anything runs (cmd drops CRs and stops at LF, so what runs would differ from what was approved)', { skip: !WIN }, async () => {
+  const R = root();
+  for (const command of ['echo 1%\r^&echo PWNED', 'echo 1%\r^|echo PWNED', 'echo a\necho b', 'echo a\r\n']) {
+    const r = await runCommand({ cwd: R, command });
+    assert.equal(r.isError, true, JSON.stringify(command));
+    assert.match(r.text, /one line/);
+    assert.doesNotMatch(r.text, /PWNED/);
+  }
+});
+
+test('command: a %%name%% after a carriage return never expands in the outer cmd either', () => {
+  assert.equal(caretEscape('echo 1%\r^&x'), 'echo 1%\r^^^&x');
 });
 
 test('command: off Windows, a group kill is forced with SIGKILL once the grace period ends', async () => {

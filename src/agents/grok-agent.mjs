@@ -102,6 +102,7 @@ const assistantMessage = (reply) => ({
 const NO_RESULT = '[no result: the run ended]';
 const DROPPED = '[result dropped to fit the context]';
 const HISTORY_CHARS = 200_000;
+const TRIM_TO = 0.6;
 const sizeOf = (m) => (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
 const total = (exchanges) => exchanges.flat().reduce((n, m) => n + sizeOf(m), 0);
 
@@ -158,15 +159,16 @@ export function historyFrom(events, agent, { maxChars = HISTORY_CHARS } = {}) {
 }
 
 /**
- * `messages` with the oldest tool results replaced by a placeholder until they fit `maxChars`;
+ * `messages` with the oldest tool results replaced by a placeholder, once over `maxChars`, down to 60% of it;
  * the results after the last assistant message (the round the model is answering) stay whole.
  */
 function fitContext(messages, maxChars) {
   let size = messages.reduce((n, m) => n + sizeOf(m), 0);
   if (size <= maxChars) return messages;
+  const target = maxChars * TRIM_TO; // well below the budget, so the prefix (and xAI's prompt cache) holds for a few rounds
   const lastAsst = messages.findLastIndex((m) => m.role === 'assistant');
   return messages.map((m, i) => {
-    if (size <= maxChars || i >= lastAsst || m.role !== 'tool' || m.content.length <= DROPPED.length) return m;
+    if (size <= target || i >= lastAsst || m.role !== 'tool' || m.content.length <= DROPPED.length) return m;
     size += DROPPED.length - m.content.length;
     return { ...m, content: DROPPED };
   });

@@ -45,7 +45,7 @@ const size = (n) => (n >= MB && n % MB === 0 ? `${n / MB} MB` : kb(n));
  * each %name% the outer sees starts with ^, is undefined and stays as typed; the outer's caret pass
  * then removes it, and only the inner cmd expands variables, once, as a prompt would.
  */
-export const caretEscape = (command) => command.replace(/[\^&|<>()"]/g, '^$&').replace(/%(?!\^|$)/g, '%^');
+export const caretEscape = (command) => command.replace(/[\^&|<>()"]/g, '^$&').replace(/%(?![\^\r]|$)/g, '%^'); // cmd deletes CRs before its caret pass
 
 /**
  * The shell to run `command` with, never taken from COMSPEC or SHELL. On Windows a pinned cmd.exe
@@ -57,7 +57,8 @@ function shell(command) {
   if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', command], opts: { detached: true } };
   const file = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
   const line = `chcp 65001>nul & "${file}" /d /s /c ^"${caretEscape(command)}^"`;
-  return { file, args: ['/d', '/s', '/c', `"${line}"`], opts: { windowsVerbatimArguments: true } };
+  // /v:off: the outer cmd never expands !VAR!, even where the registry turns delayed expansion on
+  return { file, args: ['/d', '/v:off', '/s', '/c', `"${line}"`], opts: { windowsVerbatimArguments: true } };
 }
 
 /**
@@ -66,6 +67,8 @@ function shell(command) {
  */
 export function runCommand({ cwd, command, signal, timeoutMs = 120_000, hardCapBytes = 2 * MB }) {
   if (signal?.aborted) return Promise.resolve({ text: '[stopped before it started]', isError: true, exitCode: null, killed: 'stop' });
+  // cmd drops CRs and stops at a line break, so what ran would differ from the approved text
+  if (process.platform === 'win32' && /[\r\n]/.test(command)) return Promise.resolve({ text: 'a command here must be one line: join commands with &', isError: true, exitCode: null, killed: null });
   return new Promise((resolve) => {
     const { file, args, opts } = shell(command);
     let child;

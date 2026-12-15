@@ -404,3 +404,18 @@ test('grok: within a run, old tool results are dropped once the context passes i
     assert.equal(last.filter((m) => m.role === 'tool').map((m) => m.tool_call_id).join(), 'r1,r2,r3', 'every call still has its answer');
   } finally { await xai.close(); }
 });
+
+test('grok: once trimmed, the context of a run drops well below its budget, so the prompt prefix (and the xAI cache) holds for several rounds', async () => {
+  const cwd = root();
+  fs.writeFileSync(path.join(cwd, 'mid.txt'), `${'q'.repeat(90)}\n`.repeat(100)); // ~10 KB as Read output
+  const reads = Array.from({ length: 12 }, (_, i) => ({ chunks: chunks({ calls: [{ id: `m${i}`, name: 'Read', input: { file_path: 'mid.txt' } }] }) }));
+  const xai = await fakeXai([...reads, { chunks: chunks({ text: 'done' }) }]);
+  try {
+    const h = runGrokTask({ cwd, prompt: 'read a lot', ask: allow, apiKey: KEY, model: MODEL, baseUrl: xai.url, contextChars: 50_000 });
+    for await (const e of h.events) void e;
+    const dropped = xai.requests.map((r) => r.body.messages.filter((m) => m.role === 'tool' && m.content.startsWith('[result dropped')).length);
+    const trimRounds = dropped.filter((n, i) => i > 0 && n > dropped[i - 1]).length;
+    assert.ok(dropped.at(-1) > 0, 'it trimmed');
+    assert.ok(trimRounds <= 3, `the prefix changed in ${trimRounds} rounds: ${dropped.join(',')}`);
+  } finally { await xai.close(); }
+});
