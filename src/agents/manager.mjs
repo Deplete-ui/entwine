@@ -249,6 +249,7 @@ export class AgentManager extends EventEmitter {
       status, ...(reason ? { reason } : {}), step,
       files: [...new Set(since.filter((e) => e.meta?.type === 'file:change').map((e) => e.meta.path))],
       costUsd: ev.reduce((sum, e) => sum + (e.meta?.type === 'agent:end' ? Number(e.meta.costUsd) || 0 : 0), 0),
+      billed: ev.findLast((e) => e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed ?? null, // false: a plan, not money
       pending: pending.length, mtime: th.mtime,
     };
   }

@@ -318,6 +318,8 @@ test('agents: activity lists work threads across projects, waiting first, with s
   assert.equal(rows[1].projectName, 'App 1');
   assert.deepEqual(rows[2].files, ['a.md', 'b.md']);
   assert.equal(rows[2].costUsd, 0.75);
+  assert.equal(rows[2].billed, true, 'billed comes from the latest run that knew');
+  assert.equal(rows[0].billed, null, 'unknown before any run ended');
   assert.equal(rows[2].title, 'tidy the docs');
   assert.equal(rows[2].agent, 'claude');
   await m.stopAll();

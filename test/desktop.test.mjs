@@ -570,3 +570,16 @@ test('server: an approval can be answered with always, and always on a Write is 
   assert.equal((await post('/api/approval/rules/clear', { project: 'site', thread })).status, 200);
   await e.shutdown();
 });
+
+test('ui: the Activity view module is served and the sidebar has an Activity button', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const auth = { authorization: `Bearer ${s.token}` };
+  const page = (await req(s.port, { headers: auth })).body;
+  assert.match(page, /<button id="activityBtn"/);
+  assert.match(page, /<section id="activity"/);
+  const mod = await req(s.port, { path: '/activity.js', headers: auth });
+  assert.equal(mod.status, 200);
+  assert.match(mod.headers['content-type'], /javascript/);
+  assert.match((await req(s.port, { path: '/app.js', headers: auth })).body, /from '\/activity\.js'/);
+});

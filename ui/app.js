@@ -4,12 +4,13 @@
 import { createAvatar } from '/avatars.js';
 import { approvalBody, toolSummary } from '/cards.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
+import { activityHtml } from '/activity.js';
 
 {
   const $ = (id) => document.getElementById(id);
   const AGENTS = ['claude', 'grok'];
   const NAME = { claude: 'Claude', grok: 'Grok' };
-  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, badges: {}, folders: {} };
+  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, badges: {}, folders: {}, activity: false };
   const LIVE = new Set(['running', 'waiting']);
   const agentLive = () => S.kind === 'work' && LIVE.has(S.agent?.status);
 
@@ -90,17 +91,17 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
   on('projects', () => loadSessions());
   on('agent-status', ({ project, thread, status }) => {
     if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; renderLog(); renderBusy(); }
-    queueSessions();
+    queueSessions(); queueActivity();
   });
   on('approval', (d) => {
     const k = `${d.project}/${d.thread}`;
     S.badges = { ...S.badges, [k]: Math.max(0, (S.badges[k] ?? 0) + (d.state === 'pending' ? 1 : -1)) };
     if (d.project === S.project && d.thread === S.thread && S.agent) {
-      S.agent.pending = d.state === 'pending' ? [...S.agent.pending, { id: d.id, tool: d.tool, input: d.input }] : S.agent.pending.filter((p) => p.id !== d.id);
+      S.agent.pending = d.state === 'pending' ? [...S.agent.pending, { id: d.id, tool: d.tool, input: d.input, always: d.always }] : S.agent.pending.filter((p) => p.id !== d.id);
       renderLog(); renderBusy();
     }
-    queueSessions();
-    if (d.state === 'pending' && !(d.project === S.project && d.thread === S.thread)) toast(`${NAME[d.agent] ?? d.agent} is waiting for your approval in another thread`);
+    queueSessions(); queueActivity(); renderActBadge();
+    if (d.state === 'pending' && !S.activity && !(d.project === S.project && d.thread === S.thread)) toast(`${NAME[d.agent] ?? d.agent} is waiting for your approval in another thread`);
   });
   on('note', ({ text }) => { S.notes.push({ text }); renderNotes(); });
   on('failure', ({ message }) => { S.notes.push({ text: message, bad: true }); renderNotes(); toast(message, true); });
@@ -116,7 +117,7 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
     Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, badges: st.pendingByThread ?? {} });
     applyTheme(S.settings.theme);
     $('themeBtn').textContent = themeLabel(S.settings.theme);
-    renderAll();
+    renderAll(); renderActBadge();
   }
 
   // ---- rendering -----------------------------------------------------------------------------
@@ -234,7 +235,7 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
     const foot = answer
       ? `<div class="verdict ${answer.behavior}">${answer.behavior === 'allow' ? 'Allowed' : 'Denied'}${answer.message ? ` · ${esc(answer.message)}` : ''}</div>`
       : pending
-        ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button><button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
+        ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button>${S.agent.pending.find((p) => p.id === m.approvalId)?.always ? `<button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="always">Always in this thread</button>` : ''}<button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
         : '<div class="verdict">Not answered: the run ended</div>';
     return `<div class="approval${pending ? ' open' : ''}"><h3>Claude wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
   }
@@ -245,7 +246,7 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
       if (e.meta?.type === 'approval:answer') answers.set(e.meta.approvalId, e.meta);
     }
     const lastStatus = S.events.findLast((e) => e.meta?.type === 'agent:status');
-    let h = ''; let hooks = [];
+    let h = ''; let hooks = []; let rules = 0;
     const flushHooks = () => { if (hooks.length) { h += `<div class="small dim">hooks: ${hooks.map((x) => esc(`${x.name} ${x.outcome}`)).join(', ')}</div>`; hooks = []; } };
     for (const e of S.events) {
       const m = e.meta ?? {};
@@ -259,6 +260,9 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
       } else if (m.type === 'file:change') h += `<div class="filechip">changed <code>${esc(m.path)}</code></div>`;
       else if (m.type === 'approval:request') h += approvalCard(e, answers.get(m.approvalId));
       else if (m.type === 'hook') hooks.push(m);
+      else if (m.type === 'approval:auto') h += `<div class="small dim">Allowed by your "always" rule: <b>${esc(m.tool)}</b> ${esc(toolSummary(m.tool, m.input))}</div>`;
+      else if (m.type === 'approval:rule') { rules++; h += `<div class="small dim">You allowed <b>${esc(m.tool)}</b>${m.command ? ` <code>${esc(clip(m.command, 200))}</code>` : ''} for the rest of this thread</div>`; }
+      else if (m.type === 'approval:rules-cleared') { rules = 0; h += '<div class="small dim">"Always" rules cleared: everything asks again</div>'; }
       else if (m.type === 'session:new') h += `<div class="small">Started a fresh Claude session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
       else if (m.type === 'agent:status' && m.status === 'paused' && e === lastStatus) {
         h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}">Run anyway once</button></div></div>`;
@@ -267,6 +271,7 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
       else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${money(m.costUsd)}${m.billed ? '' : ' on your plan'}</div>`;
     }
     flushHooks();
+    if (rules) h += `<div class="small dim">${rules} "always" rule${rules === 1 ? '' : 's'} in this thread <button type="button" class="ghost mini" id="clearRules">Forget them</button></div>`;
     if (agentLive()) h += `<div class="small working">${S.agent.status === 'waiting' ? 'Waiting for your answer…' : 'Working…'}</div>`;
     return h;
   }
@@ -277,6 +282,7 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
       for (const x of b.parentElement.querySelectorAll('button')) x.disabled = true;
       if (!(await act('/api/approval', { id: b.dataset.approval, decision: b.dataset.decision }))) for (const x of b.parentElement.querySelectorAll('button')) x.disabled = false;
     } else if (b.id === 'raiseCap') $('settingsBtn').click();
+    else if (b.id === 'clearRules') act('/api/approval/rules/clear', { project: S.project, thread: S.thread }, 'The agent will ask again');
     else if (b.id === 'runOnce') { const r = await act('/api/work', { text: b.dataset.task, overCapOnce: true }); if (r?.status === 'running') $('input').value = ''; }
   });
 
@@ -367,16 +373,56 @@ import { applyTheme, nextTheme, themeLabel } from '/theme.js';
   }
   let sessionsTimer = null;
   const queueSessions = () => { clearTimeout(sessionsTimer); sessionsTimer = setTimeout(loadSessions, 250); };
-  const openThread = (project, thread) => { document.body.classList.remove('nav'); return act('/api/thread/open', { project, thread }); };
+  const openThread = (project, thread) => { document.body.classList.remove('nav'); showActivity(false); return act('/api/thread/open', { project, thread }); };
   $('sessions').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.new) { openThread(b.dataset.new, null); $('input').focus(); return; }
-    if (b.dataset.work) { document.body.classList.remove('nav'); act('/api/thread/new-work', { project: b.dataset.work }).then(() => $('input').focus()); return; }
-    if (b.dataset.thread && !(b.dataset.project === S.project && b.dataset.thread === S.thread)) openThread(b.dataset.project, b.dataset.thread);
+    if (b.dataset.work) { document.body.classList.remove('nav'); showActivity(false); act('/api/thread/new-work', { project: b.dataset.work }).then(() => $('input').focus()); return; }
+    if (b.dataset.thread && (S.activity || !(b.dataset.project === S.project && b.dataset.thread === S.thread))) openThread(b.dataset.project, b.dataset.thread);
   });
   $('new').addEventListener('click', () => { openThread(S.project, null); $('input').focus(); });
   $('menu').addEventListener('click', () => document.body.classList.toggle('nav'));
+
+  // ---- Activity: every agent and every approval across projects ------------------------------
+  let actAv = []; let actTimer = null;
+  function showActivity(on) {
+    S.activity = on;
+    document.body.classList.toggle('activity', on);
+    $('activityBtn').setAttribute('aria-pressed', String(on));
+    if (on) { document.body.classList.remove('nav'); loadActivity(); }
+  }
+  async function loadActivity() {
+    let a;
+    try { a = await api('/api/activity'); } catch (e) { toast(e.message, true); return; }
+    if (!S.activity) return;
+    for (const x of actAv) x.destroy();
+    $('activity').innerHTML = activityHtml(a, { folders: S.folders });
+    actAv = [...$('activity').querySelectorAll('.avslot')].map((slot) => {
+      const av = createAvatar(slot.dataset.m, { size: 36, state: slot.dataset.state });
+      slot.appendChild(av.el);
+      return av;
+    });
+  }
+  function queueActivity() { if (!S.activity) return; clearTimeout(actTimer); actTimer = setTimeout(loadActivity, 150); }
+  function renderActBadge() {
+    const n = Object.values(S.badges).reduce((s, v) => s + v, 0);
+    $('actBadge').hidden = !n;
+    $('actBadge').textContent = String(n);
+  }
+  const split = (s) => { const i = s.indexOf('/'); return { project: s.slice(0, i), thread: s.slice(i + 1) }; };
+  $('activityBtn').addEventListener('click', () => showActivity(true));
+  $('activity').addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (b.dataset.open) { const { project, thread } = split(b.dataset.open); openThread(project, thread); return; }
+    if (b.dataset.stop) { b.disabled = true; await act('/api/agent/stop', split(b.dataset.stop)); queueActivity(); return; }
+    if (b.dataset.approval) {
+      const btns = b.parentElement.querySelectorAll('button[data-approval]');
+      for (const x of btns) x.disabled = true;
+      if (!(await act('/api/approval', { id: b.dataset.approval, decision: b.dataset.decision }))) queueActivity(); // stale: redraw
+    }
+  });
 
   // ---- new project ---------------------------------------------------------------------------
   $('newProject').addEventListener('click', () => {

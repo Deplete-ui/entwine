@@ -223,3 +223,34 @@ dialog fieldset button{margin-top:8px;background:var(--panel)}
 #sessions .dot.error{background:var(--c)}
 #sessions .badge{float:right;min-width:18px;padding:0 6px;border-radius:99px;background:var(--d);color:#0e1116;font-size:11px;text-align:center}
 #members [hidden]{display:none}
+
+/* ---- Activity: every agent and every approval across projects ---- */
+#activity{display:none;flex:1;overflow:auto;padding:22px 24px 32px}
+body.activity #activity{display:block}
+body.activity #top,body.activity #scroll,body.activity #composer{display:none}
+#side .actbtn{display:flex;align-items:center;justify-content:space-between;font-weight:600}
+#side .actbtn[aria-pressed=true]{background:var(--sideOn)}
+#side .actbtn .badge{min-width:18px;padding:0 6px;border-radius:99px;background:var(--d);color:#111;font-size:11px;text-align:center}
+#side .actbtn .badge[hidden]{display:none}
+.activity{max-width:980px;margin:0 auto}
+.activity h2{margin:0 0 18px;font-size:26px;font-weight:650;letter-spacing:-.03em}
+.activity h3{margin:26px 0 10px;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--soft)}
+.activity h3 .count{letter-spacing:0}
+.arows{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:14px;overflow:hidden}
+.arow{display:flex;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid var(--rule);background:var(--bg)}
+.arow:first-child{border-top:0}
+.arow.waiting{background:color-mix(in srgb,var(--d) 9%,var(--bg))}
+.arow .avslot{display:inline-flex;flex:none}
+.aopen{flex:1;display:flex;flex-direction:column;align-items:flex-start;gap:2px;background:none;text-align:start;padding:4px 6px;min-height:0;border-radius:8px}
+.aopen:hover{background:var(--panel)}
+.aname{font-size:15px}.aname span{color:var(--soft)}
+.astep{font-size:13px;color:var(--soft);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.astep .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;background:var(--soft);vertical-align:middle}
+.astep .dot.running{background:var(--d)}.astep .dot.waiting{background:var(--d);box-shadow:0 0 0 3px color-mix(in srgb,var(--d) 35%,transparent)}
+.astep .dot.error{background:var(--c)}.astep .dot.idle{background:var(--ok)}
+.ameta{display:flex;flex-direction:column;align-items:flex-end;font-size:12px;color:var(--soft);white-space:nowrap}
+.ameta b{font-size:14px;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.arow .stop{min-height:32px;padding:4px 14px}
+.activity .approval h3{margin:0 0 8px;font-size:15px;font-weight:600;text-transform:none;letter-spacing:0;color:var(--ink)}
+.activity .approval h3 small{display:block;font-weight:400;font-size:12px;color:var(--soft);margin-top:2px}
+.ghost.mini{min-height:26px;padding:2px 10px;font-size:12px;margin-left:8px}
