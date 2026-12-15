@@ -92,15 +92,18 @@ export class Workspace {
    * A new work thread: an agent working in the project's folder. Its first line is a header naming
    * the agent and the session id every task in the thread resumes, so the thread survives restarts.
    */
-  newWorkThread(projectId, { agent = 'claude' } = {}) {
+  newWorkThread(projectId, { agent = 'claude', agents = [agent] } = {}) {
     if (projectId === CHATS.id) throw new WorkspaceError(400, 'work threads need a project folder: pick or add a project');
     const p = this.#project(projectId);
     if (!isDir(p.folder)) throw new WorkspaceError(409, `the folder ${p.folder} is missing: reconnect it before starting work`);
-    const sessionId = crypto.randomUUID();
+    const sessions = Object.fromEntries(agents.map((a) => [a, crypto.randomUUID()])); // each member resumes its own session
+    const [lead] = agents; const sessionId = sessions[lead];
     const { threadId, file } = this.newThreadFile(projectId);
-    const header = { id: crypto.randomUUID(), ts: new Date().toISOString(), author: 'thread', text: '', meta: { kind: 'work', agent, sessionId } };
+    // a solo thread keeps the header it had before tandem work; a tandem one adds its members and their sessions
+    const meta = agents.length > 1 ? { kind: 'work', agent: lead, members: agents, sessions, sessionId } : { kind: 'work', agent: lead, sessionId };
+    const header = { id: crypto.randomUUID(), ts: new Date().toISOString(), author: 'thread', text: '', meta };
     fs.appendFileSync(file, JSON.stringify(header) + '\n');
-    return { threadId, file, sessionId, agent };
+    return { threadId, file, sessionId, agent: lead, agents, sessions };
   }
 
   #threadsDir(projectId) {
@@ -141,19 +144,28 @@ export class Workspace {
 /** Title (the first question), model-turn count and mtime of a thread file; torn lines are skipped. */
 const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
 
+/** A work thread's members from its header: the list, else the solo agent of a thread made before tandem work. */
+export function membersOf(header) {
+  const m = header?.meta?.members;
+  return Array.isArray(m) && m.length ? m.map(String) : [String(header?.meta?.agent ?? 'claude')];
+}
+
+const label = (id) => id.charAt(0).toUpperCase() + id.slice(1);
+const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
+
 export function summarizeThread(file) {
-  let first = null; let turns = 0; let kind = 'chat'; let agent = null;
+  let first = null; let turns = 0; let kind = 'chat'; let members = [];
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue;
     try {
       const e = JSON.parse(line);
-      if (e.author === 'thread' && e.meta?.kind === 'work') { kind = 'work'; agent = String(e.meta.agent ?? 'claude'); }
+      if (e.author === 'thread' && e.meta?.kind === 'work') { kind = 'work'; members = membersOf(e); }
       if (e.author === 'user' && !first) first = e.text;
       // a work thread's tool calls and results are rows, not turns: only the agent's messages count
       if (AGENTS.includes(e.author) && (kind === 'chat' || e.meta?.type === 'agent:text')) turns++;
     } catch { /* a torn line from a crash mid-write */ }
   }
-  const empty = kind === 'work' ? `New work for ${agent[0].toUpperCase()}${agent.slice(1)}` : 'Empty conversation';
+  const empty = kind === 'work' ? `New work for ${listed(members.map(label))}` : 'Empty conversation';
   return { kind, title: first ? titleOf(first, 70) : empty, turns, mtime: fs.statSync(file).mtimeMs };
 }
 

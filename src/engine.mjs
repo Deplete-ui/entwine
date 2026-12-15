@@ -127,14 +127,20 @@ export class Engine extends EventEmitter {
 
   // --- work threads (an agent working in the project folder) ----------------------------------
 
-  /** Start a work thread in a project, run by `agent` (a lane id), and open it. */
-  newWorkThread(projectId, { agent = 'claude' } = {}) {
+  /** Start a work thread in a project, run by `agents` (lane ids; one is a solo thread, more work in tandem), and open it. */
+  newWorkThread(projectId, { agent = 'claude', agents = [agent] } = {}) {
     if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
-    const lane = this.lanes.get(String(agent));
-    if (!lane) throw new HttpError(400, `no agent called "${agent}": pick one of ${[...this.lanes.keys()].join(', ')}`);
-    const why = lane.available();
-    if (why) throw new HttpError(409, why);
-    const { threadId } = this.workspace.newWorkThread(String(projectId ?? ''), { agent: lane.id });
+    if (!Array.isArray(agents) || !agents.length) throw new HttpError(400, 'pick at least one agent');
+    const ids = agents.map(String);
+    if (new Set(ids).size !== ids.length) throw new HttpError(400, 'each agent can join a thread once');
+    for (const id of ids) {
+      if (!this.lanes.has(id)) throw new HttpError(400, `no agent called "${id}": pick from ${[...this.lanes.keys()].join(', ')}`);
+    }
+    for (const id of ids) {
+      const why = this.lanes.get(id).available();
+      if (why) throw new HttpError(409, why);
+    }
+    const { threadId } = this.workspace.newWorkThread(String(projectId ?? ''), { agents: ids });
     return this.openThread(projectId, threadId);
   }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Workspace, WorkspaceError, summarizeThread } from '../src/workspace.mjs';
+import { Workspace, WorkspaceError, summarizeThread, membersOf } from '../src/workspace.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-ws-'));
 const folder = () => { const d = path.join(tmp(), 'my proj é'); fs.mkdirSync(d); return d; };
@@ -153,4 +153,26 @@ test('workspace: a work thread with no task yet is titled by its agent, not "Emp
   const p = ws.createProject({ name: 'App', folder: folder() });
   ws.newWorkThread(p.id, { agent: 'grok' });
   assert.equal(ws.listThreads(p.id)[0].title, 'New work for Grok');
+});
+
+// ---- step 5: tandem work threads ----
+test('workspace: a tandem work thread lists its members, one session each, and an empty one is titled by all of them', () => {
+  const ws = new Workspace({ home: tmp() });
+  const p = ws.createProject({ name: 'App', folder: folder() });
+  const t = ws.newWorkThread(p.id, { agents: ['claude', 'grok', 'gemini'] });
+  const header = JSON.parse(fs.readFileSync(t.file, 'utf8').split('\n')[0]);
+  assert.deepEqual(header.meta.members, ['claude', 'grok', 'gemini']);
+  assert.deepEqual(Object.keys(header.meta.sessions), ['claude', 'grok', 'gemini']);
+  assert.equal(new Set(Object.values(header.meta.sessions)).size, 3);
+  assert.equal(header.meta.agent, 'claude', 'old readers still find an agent');
+  assert.equal(header.meta.sessionId, header.meta.sessions.claude);
+  assert.deepEqual(t.agents, ['claude', 'grok', 'gemini']);
+  assert.deepEqual(membersOf(header), ['claude', 'grok', 'gemini']);
+  assert.deepEqual(membersOf({ meta: { kind: 'work', agent: 'grok' } }), ['grok'], 'a solo thread from before');
+  assert.deepEqual(membersOf({ meta: { kind: 'work' } }), ['claude']);
+  assert.equal(ws.listThreads(p.id)[0].title, 'New work for Claude, Grok and Gemini');
+  ws.newWorkThread(p.id, { agents: ['grok', 'claude'] });
+  assert.ok(ws.listThreads(p.id).some((x) => x.title === 'New work for Grok and Claude'));
+  const solo = ws.newWorkThread(p.id, { agents: ['grok'] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(solo.file, 'utf8').split('\n')[0]).meta, { kind: 'work', agent: 'grok', sessionId: solo.sessionId }, 'a solo thread keeps its old header');
 });

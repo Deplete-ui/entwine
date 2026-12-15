@@ -625,3 +625,18 @@ test('engine: state lists the agents from the registry, with no two-model branch
   e.createProject({ name: 'Site', folder: projectDir() });
   assert.equal(e.newWorkThread('site', { agent: 'gemini' }).events[0].meta.agent, 'gemini');
 });
+
+// ---- step 5: tandem work threads ----
+test('engine: new-work takes a list of agents and refuses an unknown, duplicate or unavailable one', async (t) => {
+  const { e, post } = await workServer(t);
+  for (const agents of [[], ['claude', 'claude'], ['claude', 'nobody']]) {
+    assert.throws(() => e.newWorkThread('site', { agents }), (err) => err.status === 400, JSON.stringify(agents));
+  }
+  assert.throws(() => e.newWorkThread('site', { agents: ['claude', 'grok'] }), (err) => err.status === 409 && /xAI API key/.test(err.message));
+  e.providers.grok.apiKey = 'xai-set-in-this-test';
+  const r = await post('/api/thread/new-work', { project: 'site', agents: ['claude', 'grok'] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(r.body).events[0].meta.members, ['claude', 'grok']);
+  assert.equal((await post('/api/thread/new-work', { project: 'site', agents: 'claude' })).status, 400, 'agents must be a list');
+  assert.equal(JSON.parse((await post('/api/thread/new-work', { project: 'site', agent: 'grok' })).body).events[0].meta.agent, 'grok', 'the old single agent still works');
+});
