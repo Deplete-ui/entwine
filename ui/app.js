@@ -3,6 +3,7 @@
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
 import { approvalBody, toolSummary } from '/cards.js';
+import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 
 {
   const $ = (id) => document.getElementById(id);
@@ -113,6 +114,8 @@ import { approvalBody, toolSummary } from '/cards.js';
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
     Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, badges: st.pendingByThread ?? {} });
+    applyTheme(S.settings.theme);
+    $('themeBtn').textContent = themeLabel(S.settings.theme);
     renderAll();
   }
 
@@ -443,6 +446,15 @@ import { approvalBody, toolSummary } from '/cards.js';
   });
 
   // ---- settings ------------------------------------------------------------------------------
+  $('themeBtn').textContent = themeLabel(document.documentElement.dataset.theme ?? 'system'); // the server stamped it
+  $('themeBtn').addEventListener('click', async () => {
+    const theme = nextTheme(S.settings.theme);
+    applyTheme(theme);
+    $('themeBtn').textContent = themeLabel(theme);
+    const r = await act('/api/settings', { theme });
+    if (r) S.settings = { ...S.settings, theme };
+    else { applyTheme(S.settings.theme); $('themeBtn').textContent = themeLabel(S.settings.theme); }
+  });
   $('settingsBtn').addEventListener('click', () => {
     const k = S.keychain ?? {};
     $('keyHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set XAI_API_KEY in your environment instead.` : `Stored in ${k.backend}, never in a file. ${S.lanes.grok?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;

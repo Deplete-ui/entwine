@@ -15,6 +15,8 @@ import { Workspace } from './workspace.mjs';
 import { AgentManager } from './agents/manager.mjs';
 import { runAgentTask } from './agents/claude-agent.mjs';
 
+const THEMES = ['system', 'light', 'dark'];
+
 /** Events a view needs, forwarded from the orchestrator. */
 export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
 const SESSION_FILE = /^[\w.-]+\.jsonl$/;
@@ -164,7 +166,7 @@ export class Engine extends EventEmitter {
       busy: this.busy,
       budget: { summary: this.budget.summary(), billed: this.budget.billed, notional: this.budget.notional, maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null },
       lanes: Object.fromEntries(AGENTS.map((a) => [a, { model: this.providers[a].model ?? null, problem: this.providers[a].check() }])),
-      settings: { vault: this.config.vault ?? resolveVault(undefined) ?? null, maxUsd: this.config.maxUsd ?? null },
+      settings: { vault: this.config.vault ?? resolveVault(undefined) ?? null, maxUsd: this.config.maxUsd ?? null, theme: this.config.theme ?? 'system' },
       keychain: { backend: this.keychain.backend, problem: this.keychain.unavailable() },
     };
   }
@@ -202,7 +204,11 @@ export class Engine extends EventEmitter {
 
   // --- settings, keys, export -----------------------------------------------------------------
 
-  setSettings({ vault, maxUsd, claudeModel, grokModel } = {}) {
+  setSettings({ vault, maxUsd, claudeModel, grokModel, theme } = {}) {
+    if (theme !== undefined) {
+      if (!THEMES.includes(theme)) throw new HttpError(400, 'the theme must be system, light or dark');
+      this.config.theme = theme === 'system' ? undefined : theme;
+    }
     if (vault !== undefined) this.config.vault = vault ? String(vault) : undefined;
     if (maxUsd !== undefined) {
       const v = maxUsd === null || maxUsd === '' ? null : Number(maxUsd);

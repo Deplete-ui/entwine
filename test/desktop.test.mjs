@@ -122,14 +122,26 @@ test('engine: settings persist to config.json (no secrets) and apply to the budg
   assert.equal(again.config.vault, '/vault');
 });
 
+test('engine: the theme setting is system, light or dark, saved to config.json', () => {
+  const home = tmp();
+  const e = engine({ home });
+  assert.equal(e.state().settings.theme, 'system');
+  e.setSettings({ theme: 'dark' });
+  assert.equal(e.state().settings.theme, 'dark');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).theme, 'dark');
+  e.setSettings({ theme: 'system' });
+  assert.equal(e.config.theme, undefined, 'system is the default, so nothing is stored');
+  assert.throws(() => e.setSettings({ theme: 'neon' }), (err) => err.status === 400);
+});
+
 // ---- server -----------------------------------------------------------------------------------
 
 function req(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const r = http.request({ host: '127.0.0.1', port, method, path: p, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
-      let data = '';
-      res.on('data', (c) => { data += c; });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      const chunks = [];
+      res.on('data', (c) => { chunks.push(c); });
+      res.on('end', () => { const bytes = Buffer.concat(chunks); resolve({ status: res.statusCode, headers: res.headers, body: bytes.toString('utf8'), bytes }); });
     });
     r.on('error', reject);
     if (body !== undefined) r.write(typeof body === 'string' ? body : JSON.stringify(body));
@@ -323,6 +335,44 @@ test('ui: Enter in the New project dialog creates the project (Create is the for
   const dlg = page.slice(page.indexOf('<dialog id="projectDlg">'), page.indexOf('</dialog>', page.indexOf('<dialog id="projectDlg">')));
   const firstSubmit = dlg.match(/<button(?![^>]*type="button")[^>]*>/)?.[0] ?? '';
   assert.match(firstSubmit, /id="createProject"/);
+});
+
+test('ui: the page opens in the saved theme (no flash), and follows the system when none is saved', async (t) => {
+  const e = engine();
+  const s = await startServer({ engine: e });
+  t.after(() => s.close());
+  const auth = { authorization: `Bearer ${s.token}` };
+  assert.match((await req(s.port, { headers: auth })).body, /<html lang="en">/);
+  e.setSettings({ theme: 'light' });
+  assert.match((await req(s.port, { headers: auth })).body, /<html lang="en" data-theme="light">/);
+  assert.match(fs.readFileSync(new URL('../ui/style.css', import.meta.url), 'utf8'), /\[data-theme=light\]\{color-scheme:light\}/);
+});
+
+test('ui: the Geist fonts are served byte for byte and used by the stylesheet', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  for (const name of ['Geist', 'GeistMono']) {
+    const r = await req(s.port, { path: `/fonts/${name}.woff2`, headers: { authorization: `Bearer ${s.token}` } });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-type'], 'font/woff2');
+    assert.ok(r.bytes.equals(fs.readFileSync(new URL(`../ui/fonts/${name}.woff2`, import.meta.url))), `${name} arrives intact`);
+  }
+  const css = fs.readFileSync(new URL('../ui/style.css', import.meta.url), 'utf8');
+  assert.match(css, /@font-face\{font-family:Geist;src:url\(\/fonts\/Geist\.woff2\)/);
+  assert.match(css, /--sans:Geist,/);
+  assert.match(css, /body\{[^}]*font:[^;]*var\(--sans\)/);
+});
+
+test('ui: the theme button cycles System, Light, Dark and is wired into the page', async (t) => {
+  const { nextTheme, themeLabel } = await import('../ui/theme.js');
+  assert.deepEqual(['system', 'light', 'dark', 'junk'].map(nextTheme), ['light', 'dark', 'system', 'light']);
+  assert.equal(themeLabel('system'), 'Theme: System');
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const auth = { authorization: `Bearer ${s.token}` };
+  assert.match((await req(s.port, { headers: auth })).body, /<button id="themeBtn"/);
+  assert.match((await req(s.port, { path: '/app.js', headers: auth })).body, /from '\/theme\.js'/);
+  assert.equal((await req(s.port, { path: '/theme.js', headers: auth })).status, 200);
 });
 
 // ---- work threads: the agent lane behind the server (hub step 2) ------------------------------
