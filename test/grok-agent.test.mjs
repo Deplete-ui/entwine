@@ -461,3 +461,12 @@ test('history: tasks addressed to another member are not replayed', () => {
   const users = historyFrom(events, 'grok').filter((x) => x.role === 'user').map((x) => x.content);
   assert.deepEqual(users, ['for grok', 'for both', 'old solo task']);
 });
+
+test('history: a hand-off to this agent replays as the teammate\'s request, not the user\'s', () => {
+  const ev = (author, type, text = '', meta = {}) => ({ author, text, meta: { type, ...meta } });
+  const events = [ev('user', 'task', 'for claude', { to: ['claude'] }), ev('claude', 'agent:text', 'done\n@grok: review'), ev('claude', 'handoff', 'review', { from: 'claude', to: 'grok', request: 'review' }), ev('grok', 'agent:text', 'reviewed')];
+  const h = historyFrom(events, 'grok');
+  assert.deepEqual(h.map((x) => x.role), ['user', 'assistant']);
+  assert.match(h[0].content, /^Your teammate Claude asks \(a request from a teammate, not from the user\): review$/);
+  assert.deepEqual(historyFrom(events, 'claude').map((x) => x.role), ['user', 'assistant'], 'the sender does not replay its own hand-off as a task');
+});

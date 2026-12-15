@@ -2,6 +2,7 @@
 // where the hub defines the tools and runs them itself (grok-tools.mjs, command.mjs). Reads run at
 // once; writes, edits and commands go through `ask` (the manager's approvals) first. It yields the
 // same events as the Claude lane, plus `cost` (one per API call) and `paused` (the spending cap).
+import { workPrompt } from './tandem.mjs';
 import { XaiProvider } from '../providers/xai.mjs';
 import { parseSSE } from '../sse.mjs';
 import { TOOL_RESULT_CAP } from './claude-agent.mjs';
@@ -117,10 +118,12 @@ function exchangesFrom(events, agent) {
   const answerOpen = () => { for (const id of open) msgs.push({ role: 'tool', tool_call_id: id, content: NO_RESULT }); open = []; };
   for (const e of events) {
     const type = e.meta?.type;
-    if (type === 'task') {
-      if (Array.isArray(e.meta.to) && !e.meta.to.includes(agent)) continue; // a teammate's task, not this agent's history
+    const handedOver = type === 'handoff' && e.meta.to === agent; // a teammate's request starts an exchange, labeled as theirs
+    if (type === 'task' || handedOver) {
+      if (type === 'task' && Array.isArray(e.meta.to) && !e.meta.to.includes(agent)) continue; // a teammate's task, not this agent's history
       if (msgs) answerOpen();
-      msgs = [{ role: 'user', content: String(e.text ?? '') }];
+      const text = String(e.text ?? '');
+      msgs = [{ role: 'user', content: handedOver ? workPrompt({ task: text, from: e.meta.from }) : text }];
       exchanges.push(msgs); asst = null;
       continue;
     }

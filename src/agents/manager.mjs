@@ -11,7 +11,7 @@ import { runAgentTask } from './claude-agent.mjs';
 import { historyFrom } from './grok-agent.mjs';
 import { Transcript } from '../transcript.mjs';
 import { WorkspaceError, membersOf } from '../workspace.mjs';
-import { mentionsIn, peerBlock, workPrompt, memberLabel } from './tandem.mjs';
+import { mentionsIn, peerBlock, workPrompt, memberLabel, handoffIn, handoffGuard } from './tandem.mjs';
 import * as worktrees from './worktrees.mjs';
 
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -23,6 +23,8 @@ const ACTIVITY_LIMIT = 50;
 const LIVE_FIRST = { waiting: 0, running: 1, queued: 2 }; // then everything else, newest first
 const BUSY_FIRST = ['waiting', 'running', 'queued']; // a tandem thread's status: its busiest member's
 const COMMIT_TITLE = 72;
+const DIFF_FOR_PEER = 20_000; // the most of a sender's diff a hand-off carries as peer data
+const REQUEST_CAP = 2000;
 
 /** One line saying what a tool call touches (the Activity view's "current step"). */
 const stepText = (name, input = {}) => {
@@ -220,7 +222,7 @@ export class AgentManager extends EventEmitter {
   }
 
   #begin(t, fields) {
-    const run = { ...fields, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null };
+    const run = { ...fields, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
     this.#runs.set(run.key, run);
     run.done = this.#drive(run, t, { task: run.task, ...this.#session(t, run.agent) });
     this.#emitStatus(run.projectId, run.threadId);
@@ -453,8 +455,87 @@ export class AgentManager extends EventEmitter {
       out = { ...out, error: err.message };
     } finally {
       if (run.branch) await this.#commit(run, t);
-      this.#finish(run, t, out);
+      let next = null;
+      try { next = await this.#nextHandoff(run, t, out); } catch { /* a diff that failed: no hand-off rather than a stuck run */ }
+      this.#finish(run, t, out, next);
     }
+  }
+
+  /** How a run ended: idle, stopped, paused or error, with the reason. */
+  #outcome(run, out) {
+    const end = out.end;
+    if (run.stopReason) return { status: 'stopped', reason: run.stopReason === 'app' ? APP_CLOSED : 'you stopped it' };
+    if (out.paused) return { status: 'paused', reason: out.paused };
+    if (out.error) return { status: 'error', reason: out.error };
+    if (!end && out.exit && out.exit.code !== 0) return { status: 'error', reason: (out.exit.stderr || `the agent exited with code ${out.exit.code}`).slice(0, REASON_CAP) };
+    if (end?.isError) return { status: 'error', reason: String(end.result || 'the task ended with an error').slice(0, REASON_CAP) };
+    return { status: 'idle' };
+  }
+
+  /**
+   * The hand-off a run that finished well asks for: the last line of its own last message, else the
+   * thread's rule for its agent. Never from peer text or tool output. Carries the sender's diff in a worktree.
+   */
+  async #nextHandoff(run, t, out) {
+    const members = membersOf(t.events[0]);
+    if (members.length < 2 || this.#outcome(run, out).status !== 'idle') return null;
+    const said = t.events.slice(run.startAt).findLast((e) => e.author === run.agent && e.meta?.type === 'agent:text');
+    let next = said ? handoffIn(said.text, run.agent, members) : null;
+    if (!next) {
+      const rule = t.events.findLast((e) => e.meta?.type === 'handoff:rule' && e.meta.after === run.agent);
+      if (!rule?.meta.to) return null;
+      next = { to: rule.meta.to, request: rule.meta.request, auto: true };
+    }
+    let diff = '';
+    if (run.branch) diff = (await this.git.diffOf({ folder: this.workspace.project(run.projectId).folder, branch: run.branch, maxChars: DIFF_FOR_PEER })).diff.trim();
+    return { from: run.agent, ...next, diff };
+  }
+
+  /** Queue a hand-off, unless the limits (or the teammate's lane, or the cap) say the user must decide first. */
+  #handOff(run, t, next, { checked = false } = {}) {
+    if (this.#closing) return;
+    const meta = { from: next.from, to: next.to, request: next.request, ...(next.auto ? { auto: true } : {}) };
+    let why = checked ? null : handoffGuard(t.events);
+    if (!why) { try { this.#lane(next.to); } catch (err) { why = err.message; } }
+    if (!why && !checked && this.#overCap(t, next.to)) why = `the $${this.budget.maxUsd.toFixed(2)} spending cap is reached`;
+    if (why) { t.append(next.from, '', { type: 'handoff:paused', ...meta, reason: why }); return; }
+    t.append(next.from, next.request, { type: 'handoff', ...meta });
+    this.#queue.push({ key: runKey(run.projectId, run.threadId, next.to), projectId: run.projectId, threadId: run.threadId, agent: next.to, task: next.request, from: next.from, diff: next.diff, taskAt: t.events.length - 1, overCapOnce: checked });
+  }
+
+  /** The user's go-ahead for the thread's paused hand-off; it counts as the user speaking (the limits start over). */
+  async continueHandoff(projectId, threadId) {
+    if (this.#closing) throw new WorkspaceError(503, 'the app is closing: continue after it restarts');
+    const t = this.transcript(projectId, threadId);
+    const at = t.events.findLastIndex((e) => e.meta?.type === 'handoff:paused');
+    const later = t.events.slice(at + 1).some((e) => ['task', 'handoff', 'handoff:continue'].includes(e.meta?.type));
+    if (at < 0 || later) throw new WorkspaceError(409, 'there is no paused hand-off to continue');
+    const { from, to, request, auto } = t.events[at].meta;
+    if (this.#runs.has(runKey(projectId, threadId, from))) throw new WorkspaceError(409, `${memberLabel(from)} is working again: wait for it`);
+    const folder = this.workspace.project(projectId).folder;
+    let diff = '';
+    if (await this.git.gitRoot(folder)) {
+      try { diff = (await this.git.diffOf({ folder, branch: `hub/${threadId}/${from}`, maxChars: DIFF_FOR_PEER })).diff.trim(); } catch { /* no branch yet */ }
+    }
+    t.append('user', '', { type: 'handoff:continue', from, to, request });
+    this.#handOff({ projectId, threadId }, t, { from, to, request, auto, diff }, { checked: true });
+    await Promise.all(this.#pump());
+    this.#emitStatus(projectId, threadId);
+    return { status: this.status(projectId, threadId) };
+  }
+
+  /**
+   * The thread's automatic hand-off for `after`: when it finishes (without handing off itself), `to`
+   * gets `request`. `to: null` clears it.
+   */
+  setHandoffRule(projectId, threadId, { after, to = null, request = '' } = {}) {
+    const t = this.transcript(projectId, threadId);
+    const members = membersOf(t.events[0]);
+    if (!members.includes(after)) throw new WorkspaceError(400, `pick who finishes from ${members.join(', ')}`);
+    if (to !== null && (!members.includes(to) || to === after)) throw new WorkspaceError(400, 'hand off to another member of this thread');
+    const ask = String(request ?? '').trim().slice(0, REQUEST_CAP) || `Review what ${memberLabel(after)} just did.`;
+    t.append('user', '', { type: 'handoff:rule', after, to, ...(to ? { request: ask } : {}) });
+    return { after, to, ...(to ? { request: ask } : {}) };
   }
 
   /** Commit what the run changed in its worktree, on its own branch. */
@@ -503,19 +584,15 @@ export class AgentManager extends EventEmitter {
     return out;
   }
 
-  #finish(run, t, out) {
+  #finish(run, t, out, next = null) {
     this.approvals.denyAll(run.key, run.stopReason === 'app' ? APP_CLOSED : RUN_ENDED);
     this.#runs.delete(run.key); // the run's bridge token dies with it
     const end = out.end;
     t.append(run.agent, '', { type: 'agent:end', costUsd: end?.costUsd ?? 0, ...(end?.costUnknown ? { costUnknown: true } : {}), billed: end?.billed ?? run.billed ?? null, numTurns: end?.numTurns ?? 0, isError: Boolean(end?.isError), started: Boolean(out.started) });
-    let status = 'idle'; let reason;
-    if (run.stopReason) { status = 'stopped'; reason = run.stopReason === 'app' ? APP_CLOSED : 'you stopped it'; }
-    else if (out.paused) { status = 'paused'; reason = out.paused; }
-    else if (out.error) { status = 'error'; reason = out.error; }
-    else if (!end && out.exit && out.exit.code !== 0) { status = 'error'; reason = (out.exit.stderr || `the agent exited with code ${out.exit.code}`).slice(0, REASON_CAP); }
-    else if (end?.isError) { status = 'error'; reason = String(end.result || 'the task ended with an error').slice(0, REASON_CAP); }
+    const { status, reason } = this.#outcome(run, out);
     const resend = status === 'paused' ? { task: run.task } : {}; // "Run anyway once" sends it again
     t.append(run.agent, '', { type: 'agent:status', status, ...(reason ? { reason } : {}), ...resend });
+    if (next && status === 'idle' && !run.stopReason) this.#handOff(run, t, next);
     this.#emitStatus(run.projectId, run.threadId);
     this.#pump(); // the agent, or outside git the folder, is free for what waits
   }
