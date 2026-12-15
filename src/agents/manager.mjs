@@ -215,7 +215,7 @@ export class AgentManager extends EventEmitter {
     const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId: body?.tool_use_id ?? null });
     const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
     t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input });
-    this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd });
+    this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd, always: ruleFor(tool, input) !== null });
     this.#emitStatus(run.projectId, run.threadId);
     const onAbort = () => this.approvals.cancel(id, RUN_ENDED);
     signal?.addEventListener('abort', onAbort, { once: true });

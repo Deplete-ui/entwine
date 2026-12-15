@@ -508,3 +508,65 @@ test('ui: the approval card module is served as a script with the CSP', async (t
   assert.match(r.headers['content-type'], /javascript/);
   assert.match(r.body, /export function approvalBody/);
 });
+
+// ---- hub step 3: Activity and the approvals queue ----------------------------------------------
+
+/** A held approval from the latest run (the bridge's side, without HTTP). */
+async function holdApproval(e, fake, tool, input) {
+  const run = await waitFor(() => fake.runs.at(-1));
+  const key = await waitFor(() => e.agents.authorize(run.opts.approve.token));
+  const decision = e.agents.approve(key, { tool_name: tool, input, tool_use_id: 't' });
+  await waitFor(() => e.agents.pendingApprovals().length);
+  return decision;
+}
+
+test('server: /api/activity lists rows and the approvals queue', async (t) => {
+  const { e, s, json, post, fake } = await workServer(t);
+  const thread = JSON.parse((await post('/api/thread/new-work', { project: 'site' })).body).thread;
+  await post('/api/work', { text: 'make a file' });
+  const held = holdApproval(e, fake, 'Write', { file_path: 'a.txt', content: 'hi' });
+  await waitFor(() => e.agents.pendingApprovals().length);
+  const a = JSON.parse((await req(s.port, { path: '/api/activity', headers: json })).body);
+  assert.equal(a.rows.length, 1);
+  assert.deepEqual({ project: a.rows[0].project, thread: a.rows[0].thread, status: a.rows[0].status, step: a.rows[0].step }, { project: 'site', thread, status: 'waiting', step: 'approve Write' });
+  assert.equal(a.approvals.length, 1);
+  assert.equal(a.approvals[0].tool, 'Write');
+  assert.equal(a.approvals[0].always, false);
+  assert.equal(typeof a.budget.summary, 'string');
+  assert.equal(e.state().pendingTotal, 1);
+  await e.shutdown();
+  await held;
+});
+
+test('server: Stop from Activity stops another thread than the open one', async (t) => {
+  const { e, post, fake } = await workServer(t);
+  const first = JSON.parse((await post('/api/thread/new-work', { project: 'site' })).body).thread;
+  await post('/api/work', { text: 'long task' });
+  await waitFor(() => fake.runs[0]);
+  e.createProject({ name: 'Two', folder: projectDir() });
+  await post('/api/thread/new-work', { project: 'two' }); // now a different thread is open
+  const r = await post('/api/agent/stop', { project: 'site', thread: first });
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(r.body), { stopped: true });
+  assert.equal(fake.runs[0].stopCalls, 1);
+  assert.deepEqual(JSON.parse((await post('/api/agent/stop', { project: 'site', thread: first })).body), { stopped: false }, 'already ended: no error');
+  assert.equal((await post('/api/agent/stop', { project: 'site', thread: 'nope' })).status, 404);
+});
+
+test('server: an approval can be answered with always, and always on a Write is a 400', async (t) => {
+  const { e, post, fake } = await workServer(t);
+  const thread = JSON.parse((await post('/api/thread/new-work', { project: 'site' })).body).thread;
+  await post('/api/work', { text: 'test it' });
+  const bash = holdApproval(e, fake, 'Bash', { command: 'npm test' });
+  const [b] = await waitFor(() => e.agents.pendingApprovals().length && e.agents.pendingApprovals());
+  assert.equal(e.state().agent.pending[0].always, true);
+  assert.equal((await post('/api/approval', { id: b.id, decision: 'always' })).status, 200);
+  assert.equal((await bash).behavior, 'allow');
+  const write = holdApproval(e, fake, 'Write', { file_path: 'a.txt', content: 'x' });
+  const [w] = await waitFor(() => e.agents.pendingApprovals().length && e.agents.pendingApprovals());
+  assert.equal((await post('/api/approval', { id: w.id, decision: 'always' })).status, 400);
+  assert.equal((await post('/api/approval', { id: w.id, decision: 'deny' })).status, 200);
+  assert.equal((await write).behavior, 'deny');
+  assert.equal((await post('/api/approval/rules/clear', { project: 'site', thread })).status, 200);
+  await e.shutdown();
+});

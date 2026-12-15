@@ -133,16 +133,40 @@ export class Engine extends EventEmitter {
     return this.agents.send(this.project, this.state().thread, text, { overCapOnce: Boolean(overCapOnce) });
   }
 
-  /** Stop the open work thread's agent (a no-op when it isn't running). */
-  async stopAgent() {
+  /**
+   * Stop a work thread's agent: the one named (from Activity), else the open one. A no-op when it
+   * isn't running; 404 when the named thread is no work thread.
+   */
+  async stopAgent({ project, thread } = {}) {
+    if (project && thread) {
+      this.agents.transcript(String(project), String(thread)); // 404 or 400 when it isn't a work thread
+      return { stopped: await this.agents.stop(String(project), String(thread)) };
+    }
     if (this.kind !== 'work') return { stopped: false };
     return { stopped: await this.agents.stop(this.project, this.state().thread) };
   }
 
+  /** Answer a pending approval from any thread: allow, deny, or always (read tools and exact commands only). */
   answerApproval(id, decision) {
-    if (decision !== 'allow' && decision !== 'deny') throw new HttpError(400, 'decision must be allow or deny');
-    if (!this.agents.approvals.answer(String(id ?? ''), decision)) throw new HttpError(404, 'that approval is no longer waiting (answered, or its run ended)');
+    if (!['allow', 'deny', 'always'].includes(decision)) throw new HttpError(400, 'decision must be allow, deny or always');
+    const key = String(id ?? '');
+    if (!this.agents.approvals.item(key)) throw new HttpError(404, 'that approval is no longer waiting (answered, or its run ended)');
+    if (!this.agents.answer(key, decision)) throw new HttpError(400, '"Always in this thread" is only offered for read tools and exact commands');
     return { answered: true };
+  }
+
+  /** Forget a work thread's "always" rules. */
+  clearApprovalRules({ project, thread } = {}) {
+    return { cleared: this.agents.clearRules(String(project ?? ''), String(thread ?? '')) };
+  }
+
+  /** The Activity view: every agent across projects, every approval waiting, and the spend. */
+  activity() {
+    return { rows: this.agents.activity(), approvals: this.agents.pendingApprovals(), budget: this.#budgetState() };
+  }
+
+  #budgetState() {
+    return { summary: this.budget.summary(), billed: this.budget.billed, notional: this.budget.notional, maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null };
   }
 
   setApproveUrl(url) { this.agents.setApproveUrl(url); }
@@ -152,19 +176,20 @@ export class Engine extends EventEmitter {
 
   state() {
     const thread = this.transcript.file && fs.existsSync(this.transcript.file) ? path.basename(this.transcript.file, '.jsonl') : null;
-    const pending = this.agents.approvals.pending();
+    const pending = this.agents.pendingApprovals();
     return {
       project: this.project,
       thread,
       kind: this.kind,
       agent: this.kind === 'work' && thread
-        ? { status: this.agents.status(this.project, thread), pending: pending.filter((p) => p.agentKey === `${this.project}/${thread}`) }
+        ? { status: this.agents.status(this.project, thread), pending: pending.filter((p) => p.project === this.project && p.thread === thread) }
         : null,
-      pendingByThread: pending.reduce((m, p) => ({ ...m, [p.agentKey]: (m[p.agentKey] ?? 0) + 1 }), {}), // badges, keyed project/thread
+      pendingByThread: pending.reduce((m, p) => ({ ...m, [`${p.project}/${p.thread}`]: (m[`${p.project}/${p.thread}`] ?? 0) + 1 }), {}), // badges, keyed project/thread
+      pendingTotal: pending.length,
       session: this.transcript.file ? path.basename(this.transcript.file) : null,
       events: this.transcript.events,
       busy: this.busy,
-      budget: { summary: this.budget.summary(), billed: this.budget.billed, notional: this.budget.notional, maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null },
+      budget: this.#budgetState(),
       lanes: Object.fromEntries(AGENTS.map((a) => [a, { model: this.providers[a].model ?? null, problem: this.providers[a].check() }])),
       settings: { vault: this.config.vault ?? resolveVault(undefined) ?? null, maxUsd: this.config.maxUsd ?? null, theme: this.config.theme ?? 'system' },
       keychain: { backend: this.keychain.backend, problem: this.keychain.unavailable() },

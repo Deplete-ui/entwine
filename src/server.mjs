@@ -95,6 +95,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/state') return send(200, engine.state());
+      if (req.method === 'GET' && url.pathname === '/api/activity') return send(200, engine.activity());
       if (req.method === 'GET' && url.pathname === '/api/sessions') return send(200, engine.sessions());
       if (req.method === 'GET' && url.pathname === '/api/markdown') return send(200, { markdown: engine.markdown() });
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(200, engine.projects());
@@ -117,8 +118,9 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/thread/open': () => engine.openThread(String(body.project ?? ''), body.thread ?? null),
         '/api/thread/new-work': () => engine.newWorkThread(String(body.project ?? '')),
         '/api/work': () => engine.work(body.text, { overCapOnce: body.overCapOnce === true }),
-        '/api/agent/stop': () => engine.stopAgent(),
+        '/api/agent/stop': () => engine.stopAgent({ project: body.project, thread: body.thread }),
         '/api/approval': () => engine.answerApproval(body.id, body.decision),
+        '/api/approval/rules/clear': () => engine.clearApprovalRules({ project: body.project, thread: body.thread }),
         '/api/settings': () => engine.setSettings(body),
         '/api/key': () => engine.setKey(body.value),
         '/api/export': () => engine.exportObsidian(),
