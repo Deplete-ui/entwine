@@ -1,7 +1,7 @@
 // What an approval card shows is what Allow approves: tested here as pure functions of the tool input.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalBody, toolSummary, workMenuHtml } from '../ui/cards.js';
+import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml } from '../ui/cards.js';
 
 test('cards: a Write card shows the whole content, however long, and says how long it is', () => {
   const content = `${'a'.repeat(5000)}TAIL-SECRET`;
@@ -82,6 +82,49 @@ test('ui: the work menu lists every agent and disables an unavailable one with i
   assert.match(btn('grok'), /title="Grok needs an &lt;xAI&gt; API key"/);
   assert.match(html, /data-project="site&quot;x"/);
   assert.doesNotMatch(html, /<xAI>/);
-  assert.equal((html.match(/class="avslot"/g) ?? []).length, 3);
+  assert.equal((html.match(/data-agent="[^"]+"[^>]*><span class="avslot"/g) ?? []).length, 3, 'one avatar per agent button');
   assert.equal(workMenuHtml([], 'p').includes('data-agent'), false);
+});
+
+// ---- step 5: tandem work ----
+test('ui: the work menu offers every available agent together', () => {
+  const agents = [
+    { id: 'claude', label: 'Claude', available: true, why: null },
+    { id: 'grok', label: 'Grok', available: true, why: null },
+    { id: 'gemini', label: 'Gemini', available: false, why: 'no key' },
+  ];
+  const html = workMenuHtml(agents, 'site');
+  assert.match(html, /<button[^>]*data-agents="claude,grok"[^>]*data-project="site"[^>]*>.*Together/);
+  assert.equal(workMenuHtml([agents[0], agents[2]], 'site').includes('data-agents'), false, 'one available agent: no tandem entry');
+});
+
+test('cards: commit, hand-off and paused hand-off rows render escaped with their buttons', () => {
+  const commit = { author: 'claude', meta: { type: 'work:commit', branch: 'hub/t/claude', sha: 'abcdef1234', files: ['a<b>.md', 'c.md'] } };
+  const c = commitHtml(commit);
+  assert.match(c, /Claude committed 2 files on <code>hub\/t\/claude<\/code>/);
+  assert.match(c, /a&lt;b&gt;\.md/);
+  assert.match(c, /data-diff="claude"/);
+  assert.match(c, /data-merge="claude"/);
+  assert.doesNotMatch(commitHtml(commit, { merged: true }), /data-merge/, 'no merge once merged');
+  assert.match(commitHtml({ author: 'grok', meta: { type: 'work:commit', branch: 'b', error: 'git <failed>' } }), /couldn.t commit.*git &lt;failed&gt;/);
+  const h = handoffHtml({ author: 'claude', meta: { type: 'handoff', from: 'claude', to: 'grok', request: '<script>x</script>' } });
+  assert.match(h, /Claude → Grok/);
+  assert.match(h, /&lt;script&gt;x&lt;\/script&gt;/);
+  assert.doesNotMatch(h, /<script>/);
+  assert.match(handoffHtml({ meta: { from: 'claude', to: 'grok', request: 'r', auto: true } }), /automatic/);
+  const paused = { meta: { type: 'handoff:paused', from: 'grok', to: 'claude', request: 'r', reason: '6 hand-offs in a row: <wait>' } };
+  assert.match(handoffPausedHtml(paused, { open: true }), /6 hand-offs in a row: &lt;wait&gt;/);
+  assert.match(handoffPausedHtml(paused, { open: true }), /data-continue/);
+  assert.doesNotMatch(handoffPausedHtml(paused, { open: false }), /data-continue/);
+});
+
+test('cards: the diff panel and the hand-off rule buttons are escaped and cover every ordered pair', () => {
+  const d = diffPanelHtml({ agent: 'claude', branch: 'hub/t/claude', stat: ' a | 1 +', diff: '+<img src=x>', truncated: true });
+  assert.match(d, /<pre[^>]*>\+&lt;img src=x&gt;<\/pre>/);
+  assert.match(d, /cut/);
+  assert.match(d, /data-closediff/);
+  const r = handoffRulesHtml(['claude', 'grok', 'gemini'], { claude: 'grok' });
+  assert.equal((r.match(/data-rule-after=/g) ?? []).length, 6);
+  assert.match(r, /<button[^>]*data-rule-after="claude"[^>]*data-rule-to="grok"[^>]*aria-pressed="true"/);
+  assert.match(r, /<button[^>]*data-rule-after="grok"[^>]*data-rule-to="claude"[^>]*aria-pressed="false"/);
 });

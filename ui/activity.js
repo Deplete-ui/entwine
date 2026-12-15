@@ -3,9 +3,9 @@
 // Avatars are drawn afterwards into the .avslot elements by app.js.
 import { approvalBody, esc } from './cards.js';
 
-const STATUS_TEXT = { running: 'Working', waiting: 'Waiting for you', paused: 'Paused at the spending cap', idle: 'Idle', stopped: 'Stopped', error: 'Error' };
-const LIVE = new Set(['running', 'waiting']);
-const AVATAR = { running: 'working', waiting: 'waiting', paused: 'waiting', idle: 'idle', stopped: 'asleep', error: 'asleep' };
+const STATUS_TEXT = { running: 'Working', waiting: 'Waiting for you', queued: 'Queued: waits for its turn', paused: 'Paused at the spending cap', idle: 'Idle', stopped: 'Stopped', error: 'Error' };
+const LIVE = new Set(['running', 'waiting', 'queued']);
+const AVATAR = { running: 'working', waiting: 'waiting', queued: 'thinking', paused: 'waiting', idle: 'idle', stopped: 'asleep', error: 'asleep' };
 
 /** The avatar state that shows an agent status. */
 export function avatarState(status) {
@@ -27,7 +27,7 @@ function rowHtml(r) {
     + `<span class="aname"><b>${esc(label(r.agent))}</b> <span>${esc(r.projectName)} / ${esc(r.title)}</span></span>`
     + `<span class="astep"><i class="dot ${esc(r.status)}"></i>${esc(STATUS_TEXT[r.status] ?? r.status)}${detail ? ` · ${detail}` : ''}</span></button>`
     + `<span class="ameta">${n ? `<span>${n} file${n === 1 ? '' : 's'} changed</span>` : ''}<b>${esc(rowCost(r))}</b>${r.billed === false ? '<span>on your plan</span>' : ''}</span>`
-    + `${LIVE.has(r.status) ? `<button type="button" class="stop" data-stop="${where(r.project, r.thread)}">Stop</button>` : ''}</li>`;
+    + `${LIVE.has(r.status) ? `<button type="button" class="stop" data-stop="${where(r.project, r.thread)}" data-agent="${esc(r.agent)}">Stop</button>` : ''}</li>`;
 }
 
 function approvalHtml(a, threadName, folders) {

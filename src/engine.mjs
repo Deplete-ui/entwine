@@ -221,7 +221,7 @@ export class Engine extends EventEmitter {
       thread,
       kind: this.kind,
       agent: this.kind === 'work' && thread
-        ? { status: this.agents.status(this.project, thread), pending: pending.filter((p) => p.project === this.project && p.thread === thread) }
+        ? { status: this.agents.status(this.project, thread), pending: pending.filter((p) => p.project === this.project && p.thread === thread), members: Object.fromEntries(this.agents.members(this.project, thread).map((a) => [a, this.agents.agentStatus(this.project, thread, a)])) }
         : null,
       pendingByThread: pending.reduce((m, p) => ({ ...m, [`${p.project}/${p.thread}`]: (m[`${p.project}/${p.thread}`] ?? 0) + 1 }), {}), // badges, keyed project/thread
       pendingTotal: pending.length,

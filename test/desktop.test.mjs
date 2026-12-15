@@ -707,3 +707,11 @@ test('server: hand-off rule, continue and per-agent stop routes', async (t) => {
   assert.equal((await post('/api/agent/stop', { project: 'site', thread, agent: 'gemini' })).status, 400);
   for (const p of ['/api/thread/merge', '/api/thread/handoff-rule', '/api/thread/handoff-continue']) assert.equal((await post(p, {}, { 'content-type': 'application/json' })).status, 401, p);
 });
+
+test('ui: app.js wires tandem work: start together, mentions, diffs, merges, hand-offs, per-member stop', async (t) => {
+  const s = await startServer({ engine: engine() });
+  t.after(() => s.close());
+  const app = (await req(s.port, { path: '/app.js', headers: { authorization: `Bearer ${s.token}` } })).body;
+  for (const s2 of ['/api/thread/diff', '/api/thread/merge', '/api/thread/handoff-rule', '/api/thread/handoff-continue', 'dataset.agents', 'Message the team', 'data-stop-agent']) assert.ok(app.includes(s2), s2);
+  assert.doesNotMatch(app, /\sstyle=/);
+});

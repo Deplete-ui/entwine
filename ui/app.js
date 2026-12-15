@@ -2,7 +2,7 @@
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
-import { approvalBody, toolSummary, workMenuHtml } from '/cards.js';
+import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml } from '/cards.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 import { activityHtml } from '/activity.js';
 
@@ -11,8 +11,12 @@ import { activityHtml } from '/activity.js';
   const AGENTS = ['claude', 'grok'];
   const NAME = { claude: 'Claude', grok: 'Grok' };
   const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, agents: [], badges: {}, folders: {}, activity: false };
-  const LIVE = new Set(['running', 'waiting']);
+  const LIVE = new Set(['running', 'waiting', 'queued']);
   const agentLive = () => S.kind === 'work' && LIVE.has(S.agent?.status);
+  /** A work thread's members: its list, else the solo agent of a thread from before tandem work. */
+  const workMembers = () => (S.kind !== 'work' ? [] : S.events[0]?.meta?.members ?? [S.events[0]?.meta?.agent ?? 'claude']);
+  const tandem = () => workMembers().length > 1;
+  const memberStatus = (a) => S.agent?.members?.[a] ?? S.agent?.status ?? 'idle';
 
   // ---- text ----------------------------------------------------------------------------------
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -53,7 +57,7 @@ import { activityHtml } from '/activity.js';
   async function api(path, body) {
     const res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+    if (!res.ok) throw Object.assign(new Error(data.error || `${res.status} ${res.statusText}`), { data });
     return data;
   }
   async function act(path, body, okMsg) {
@@ -91,8 +95,8 @@ import { activityHtml } from '/activity.js';
   on('lane:end', ({ name, footer }) => { const l = S.live?.lanes.get(name); if (l) { l.footer = footer; l.done = true; renderLive(); } });
   on('projects', () => loadSessions());
   on('agent-activity', () => queueActivity());
-  on('agent-status', ({ project, thread, status }) => {
-    if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; renderLog(); renderBusy(); }
+  on('agent-status', ({ project, thread, status, agents }) => {
+    if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; S.agent.members = agents ?? S.agent.members; renderLog(); renderBusy(); }
     queueSessions(); queueActivity();
   });
   on('approval', (d) => {
@@ -148,15 +152,17 @@ import { activityHtml } from '/activity.js';
   function renderMembers() {
     const work = workAgent();
     if (work) memberAvatar(work);
+    const team = workMembers();
+    for (const a of team) memberAvatar(a);
     for (const [a, av] of Object.entries(memberAv)) {
       const lane = S.live?.lanes.get(a);
       // an <svg>: .hidden is a plain property there, so the attribute is set
-      if (work) { av.el.toggleAttribute('hidden', a !== work); av.setState(WORK_AVATAR[S.agent?.status] ?? 'idle'); continue; }
+      if (work) { av.el.toggleAttribute('hidden', !team.includes(a)); av.setState(WORK_AVATAR[memberStatus(a)] ?? 'idle'); continue; }
       av.el.toggleAttribute('hidden', !AGENTS.includes(a)); // a chat has the chat pair
       av.setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
     }
   }
-  const WORK_AVATAR = { running: 'working', waiting: 'waiting', idle: 'idle', paused: 'asleep', stopped: 'asleep', error: 'asleep' };
+  const WORK_AVATAR = { running: 'working', waiting: 'waiting', queued: 'thinking', idle: 'idle', paused: 'asleep', stopped: 'asleep', error: 'asleep' };
   let msgAv = [];
   /** Fill the avatar slots that renderLog left in the transcript; the previous ones are destroyed. */
   function fillAvatarSlots() {
@@ -170,7 +176,7 @@ import { activityHtml } from '/activity.js';
 
   function renderChips() {
     renderMembers();
-    $('chips').innerHTML = AGENTS.filter((a) => S.kind !== 'work' || a === workAgent()).map((a) => {
+    $('chips').innerHTML = AGENTS.filter((a) => S.kind !== 'work' || workMembers().includes(a)).map((a) => {
       const l = S.lanes[a] ?? {};
       return `<span class="${a}"><b>${NAME[a]}</b>${esc(l.model || 'default model')}${l.problem ? ` · <span class="bad">${esc(a === 'grok' ? 'no API key: add one in Settings' : l.problem)}</span>` : ''}</span>`;
     }).join('');
@@ -253,6 +259,8 @@ import { activityHtml } from '/activity.js';
     return `<div class="approval${pending ? ' open' : ''}"><h3>${esc(NAME[e.author] ?? e.author)} wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
   }
   const alwaysBtn = (p, id) => (p?.always ? `<button type="button" class="ghost" data-approval="${esc(id)}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(p.alwaysLabel ?? 'Always in this thread')}</button>` : '');
+  /** Whether the user merged this commit's agent branch after it (a later commit shows Merge again). */
+  const mergedAfter = (c) => S.events.slice(S.events.indexOf(c) + 1).some((x) => x.meta?.type === 'work:merged' && x.meta.agent === c.author);
   function workHtml() {
     const results = new Map(); const answers = new Map();
     for (const e of S.events) {
@@ -260,12 +268,21 @@ import { activityHtml } from '/activity.js';
       if (e.meta?.type === 'approval:answer') answers.set(e.meta.approvalId, e.meta);
     }
     const lastStatus = S.events.findLast((e) => e.meta?.type === 'agent:status');
+    const lastPaused = S.events.findLastIndex((e) => e.meta?.type === 'handoff:paused');
+    const pausedOpen = lastPaused >= 0 && !S.events.slice(lastPaused + 1).some((e) => ['task', 'handoff', 'handoff:continue'].includes(e.meta?.type));
+    const handRules = {};
     let h = ''; let hooks = []; let rules = 0;
     const flushHooks = () => { if (hooks.length) { h += `<div class="small dim">hooks: ${hooks.map((x) => esc(`${x.name} ${x.outcome}`)).join(', ')}</div>`; hooks = []; } };
     for (const e of S.events) {
       const m = e.meta ?? {};
       if (m.type !== 'hook') flushHooks();
-      if (m.type === 'task') h += `<div class="msg user"><div class="lbl">Task</div><div class="md">${md(e.text)}</div></div>`;
+      if (m.type === 'task') h += `<div class="msg user"><div class="lbl">Task${tandem() && m.to ? ` for ${esc(m.to.map((a) => NAME[a] ?? a).join(' and '))}` : ''}</div><div class="md">${md(e.text)}</div></div>`;
+      else if (m.type === 'work:commit') h += commitHtml(e, { merged: mergedAfter(e) });
+      else if (m.type === 'work:merged') h += `<div class="small dim">You merged ${esc(NAME[m.agent] ?? m.agent)}'s branch <code>${esc(m.branch)}</code> into the folder (${esc(String(m.sha).slice(0, 7))})</div>`;
+      else if (m.type === 'handoff') h += handoffHtml(e);
+      else if (m.type === 'handoff:paused') h += handoffPausedHtml(e, { open: pausedOpen && S.events.indexOf(e) === lastPaused });
+      else if (m.type === 'handoff:continue') h += '<div class="small dim">You let the hand-off continue</div>';
+      else if (m.type === 'handoff:rule') handRules[m.after] = m.to ?? undefined;
       else if (m.type === 'agent:text') h += `<article class="turn ${esc(e.author)} solo"><div class="who"><span class="avslot" data-m="${esc(e.author)}"></span><b>${esc(NAME[e.author] ?? e.author)}</b></div><div class="md">${md(e.text)}</div></article>`;
       else if (m.type === 'tool:call') {
         const r = results.get(m.toolUseId);
@@ -279,14 +296,21 @@ import { activityHtml } from '/activity.js';
       else if (m.type === 'approval:rules-cleared') { rules = 0; h += '<div class="small dim">"Always" rules cleared: everything asks again</div>'; }
       else if (m.type === 'session:new') h += `<div class="small">Started a fresh Claude session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
       else if (m.type === 'agent:status' && m.status === 'paused' && e === lastStatus) {
-        h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}">Run anyway once</button></div></div>`;
+        h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}"${m.to ? ` data-to="${esc(m.to.join(','))}"` : ''}>Run anyway once</button></div></div>`;
       } else if (m.type === 'agent:status' && m.status === 'error') h += `<div class="small fail">${esc(m.reason ?? 'the run failed')}</div>`;
       else if (m.type === 'agent:status' && m.status === 'stopped') h += `<div class="small">Stopped: ${esc(m.reason ?? '')}</div>`;
       else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${m.costUnknown && !m.costUsd ? 'cost unknown' : `${money(m.costUsd)}${m.costUnknown ? UNKNOWN : ''}`}${m.billed ? '' : ' on your plan'}</div>`;
     }
     flushHooks();
     if (rules) h += `<div class="small dim">${rules} "always" rule${rules === 1 ? '' : 's'} in this thread <button type="button" class="ghost mini" id="clearRules">Forget them</button></div>`;
-    if (agentLive()) h += `<div class="small working">${S.agent.status === 'waiting' ? 'Waiting for your answer…' : 'Working…'}</div>`;
+    if (tandem()) {
+      for (const a of workMembers()) {
+        const st = memberStatus(a);
+        if (LIVE.has(st)) h += `<div class="small working">${esc(NAME[a] ?? a)}: ${st === 'waiting' ? 'waiting for your answer…' : st === 'queued' ? 'queued, waits for its turn…' : 'working…'} <button type="button" class="ghost mini" data-stop-agent="${esc(a)}">Stop ${esc(NAME[a] ?? a)}</button></div>`;
+      }
+      h += handoffRulesHtml(workMembers(), handRules);
+      if (S.diff) h += diffPanelHtml(S.diff);
+    } else if (agentLive()) h += `<div class="small working">${S.agent.status === 'waiting' ? 'Waiting for your answer…' : 'Working…'}</div>`;
     return h;
   }
   $('log').addEventListener('click', async (e) => {
@@ -297,8 +321,30 @@ import { activityHtml } from '/activity.js';
       if (!(await act('/api/approval', { id: b.dataset.approval, decision: b.dataset.decision }))) for (const x of b.parentElement.querySelectorAll('button')) x.disabled = false;
     } else if (b.id === 'raiseCap') $('settingsBtn').click();
     else if (b.id === 'clearRules') act('/api/approval/rules/clear', { project: S.project, thread: S.thread }, 'The agent will ask again');
-    else if (b.id === 'runOnce') { const r = await act('/api/work', { text: b.dataset.task, overCapOnce: true }); if (r?.status === 'running') $('input').value = ''; }
+    else if (b.id === 'runOnce') { const r = await act('/api/work', { text: b.dataset.task, overCapOnce: true, ...(b.dataset.to ? { to: b.dataset.to.split(',') } : {}) }); if (r?.status === 'running') $('input').value = ''; }
+    else if (b.dataset.stopAgent) act('/api/agent/stop', { project: S.project, thread: S.thread, agent: b.dataset.stopAgent });
+    else if (b.dataset.continue) { b.disabled = true; act('/api/thread/handoff-continue', { project: S.project, thread: S.thread }); }
+    else if (b.dataset.ruleAfter) {
+      const on = b.getAttribute('aria-pressed') === 'true';
+      act('/api/thread/handoff-rule', { project: S.project, thread: S.thread, after: b.dataset.ruleAfter, to: on ? null : b.dataset.ruleTo }, on ? 'Automatic hand-off off' : 'Automatic hand-off on');
+    } else if (b.dataset.diff) {
+      const d = await act(`/api/thread/diff?${new URLSearchParams({ project: S.project, thread: S.thread, agent: b.dataset.diff })}`);
+      if (d) { S.diff = { agent: b.dataset.diff, ...d }; renderLog(); }
+    } else if (b.dataset.closediff) { S.diff = null; renderLog(); }
+    else if (b.dataset.merge) await mergeAgent(b);
   });
+  /** Merge an agent's branch into the folder; a conflict names its files and is left for the user's git tool. */
+  async function mergeAgent(b) {
+    b.disabled = true;
+    try {
+      const r = await api('/api/thread/merge', { project: S.project, thread: S.thread, agent: b.dataset.merge });
+      toast(`Merged ${NAME[b.dataset.merge] ?? b.dataset.merge}'s work (${String(r.sha).slice(0, 7)})`);
+    } catch (e) {
+      const files = e.data?.conflicts?.length ? `: ${e.data.conflicts.join(', ')}` : '';
+      toast(`${e.message}${files}`, true);
+      b.disabled = false;
+    }
+  }
 
   let liveQueued = false;
   function queueLive() {
@@ -393,9 +439,10 @@ import { activityHtml } from '/activity.js';
     if (!b || b.disabled) return;
     if (b.dataset.new) { openThread(b.dataset.new, null); $('input').focus(); return; }
     if (b.dataset.work) { toggleWorkMenu(b); return; }
-    if (b.dataset.agent) {
+    if (b.dataset.agent || b.dataset.agents) {
       closeWorkMenu(); document.body.classList.remove('nav'); showActivity(false);
-      act('/api/thread/new-work', { project: b.dataset.project, agent: b.dataset.agent }).then(() => $('input').focus());
+      const who = b.dataset.agents ? { agents: b.dataset.agents.split(',') } : { agent: b.dataset.agent };
+      act('/api/thread/new-work', { project: b.dataset.project, ...who }).then(() => $('input').focus());
       return;
     }
     if (b.dataset.thread && (S.activity || !(b.dataset.project === S.project && b.dataset.thread === S.thread))) openThread(b.dataset.project, b.dataset.thread);
@@ -457,7 +504,7 @@ import { activityHtml } from '/activity.js';
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.open) { const { project, thread } = split(b.dataset.open); openThread(project, thread); return; }
-    if (b.dataset.stop) { b.disabled = true; await act('/api/agent/stop', split(b.dataset.stop)); queueActivity(); return; }
+    if (b.dataset.stop) { b.disabled = true; await act('/api/agent/stop', { ...split(b.dataset.stop), ...(b.dataset.agent ? { agent: b.dataset.agent } : {}) }); queueActivity(); return; }
     if (b.dataset.approval) {
       const btns = b.parentElement.querySelectorAll('button[data-approval]');
       for (const x of btns) x.disabled = true;
@@ -497,16 +544,17 @@ import { activityHtml } from '/activity.js';
     $('roundsWrap').hidden = !collab;
     $('to').classList.toggle('off', collab);
     const who = S.to === 'both' ? 'both teammates' : NAME[S.to];
-    $('input').placeholder = S.kind === 'work' ? `Give ${NAME[workAgent()] ?? workAgent()} a task…  (Enter to send, Shift+Enter for a new line)`
+    $('input').placeholder = S.kind === 'work' && tandem() ? `Message the team: ${workMembers().map((a) => `@${a}`).join(' or ')} to pick, or no one for everyone…`
+      : S.kind === 'work' ? `Give ${NAME[workAgent()] ?? workAgent()} a task…  (Enter to send, Shift+Enter for a new line)`
       : collab ? 'A topic for both teammates to work through together…' : `Ask ${who}…  (Enter to send, Shift+Enter for a new line)`;
   }
   async function send() {
     const text = $('input').value.trim();
     if (!text || S.busy || !S.ready) return;
     if (S.kind === 'work') {
-      if (agentLive()) return;
+      if (agentLive() && !tandem()) return; // a tandem thread queues the task behind its members' runs
       const w = await act('/api/work', { text });
-      if (w?.status === 'running') $('input').value = ''; // a paused task stays in the box for "Run anyway once"
+      if (w && (w.status !== 'paused' || tandem())) $('input').value = ''; // a paused solo task stays in the box for "Run anyway once"
       return;
     }
     const r = S.mode === 'collab'

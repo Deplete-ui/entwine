@@ -37,5 +37,53 @@ export function workMenuHtml(agents = [], project = '') {
     return `<button type="button" role="menuitem" data-agent="${esc(a.id)}" data-project="${esc(project)}" title="${esc(title)}"${a.available ? '' : ' disabled'}>`
       + `<span class="avslot" data-m="${esc(a.id)}"></span><b>${esc(a.label)}</b>${why ? `<small>${esc(why)}</small>` : ''}</button>`;
   }).join('');
-  return `<div class="workmenu" role="menu" aria-label="Start an agent working">${items}</div>`;
+  const ready = agents.filter((a) => a.available);
+  const together = ready.length > 1
+    ? `<button type="button" role="menuitem" data-agents="${esc(ready.map((a) => a.id).join(','))}" data-project="${esc(project)}" title="Start them working together: each in its own git worktree, or taking turns outside git">`
+      + `${ready.map((a) => `<span class="avslot" data-m="${esc(a.id)}"></span>`).join('')}<b>Together</b><small>${esc(ready.map((a) => a.label).join(' + '))}</small></button>`
+    : '';
+  return `<div class="workmenu" role="menu" aria-label="Start an agent working">${items}${together}</div>`;
+}
+
+// ---- tandem work rows: commits, hand-offs, diffs and hand-off rules ----
+const name = (id) => { const a = String(id ?? ''); return a ? a[0].toUpperCase() + a.slice(1) : 'Agent'; };
+
+/** An agent's work committed on its own branch, with View diff and (until merged) Merge. */
+export function commitHtml(e, { merged = false } = {}) {
+  const m = e.meta ?? {};
+  const who = esc(e.author);
+  if (m.error) return `<div class="small fail">${esc(name(e.author))} couldn't commit its work on <code>${esc(m.branch)}</code>: ${esc(m.error)}</div>`;
+  const files = m.files ?? [];
+  return `<div class="commit"><div>${esc(name(e.author))} committed ${files.length} file${files.length === 1 ? '' : 's'} on <code>${esc(m.branch)}</code>`
+    + ` <span class="dim">${esc(String(m.sha ?? '').slice(0, 7))}</span></div>`
+    + `<div class="small dim">${files.map((x) => `<code>${esc(x)}</code>`).join(' ')}</div>`
+    + `<div class="actions"><button type="button" class="ghost mini" data-diff="${who}">View diff</button>`
+    + `${merged ? '<span class="small">merged</span>' : `<button type="button" class="ghost mini" data-merge="${who}" title="Merge into the folder's checked-out branch">Merge</button>`}</div></div>`;
+}
+
+/** One agent handing off to another: the request is the teammate's, shown as such. */
+export function handoffHtml(e) {
+  const m = e.meta ?? {};
+  return `<div class="handoff"><b>${esc(name(m.from))} → ${esc(name(m.to))}</b>${m.auto ? ' <span class="dim">(automatic)</span>' : ''}: ${esc(m.request)}</div>`;
+}
+
+/** A hand-off that waits for the user, with Continue while it is still the latest word. */
+export function handoffPausedHtml(e, { open = false } = {}) {
+  const m = e.meta ?? {};
+  return `<div class="paused"><b>Hand-off paused:</b> ${esc(name(m.from))} → ${esc(name(m.to))}: ${esc(m.request)}<div class="small">${esc(m.reason)}</div>`
+    + `${open ? '<div class="actions"><button type="button" class="send" data-continue="1">Continue</button></div>' : ''}</div>`;
+}
+
+/** An agent's diff since its branch forked, for the user to read before merging. */
+export function diffPanelHtml({ agent, branch, stat = '', diff = '', truncated = false } = {}) {
+  return `<div class="diffpanel"><h3>${esc(name(agent))}'s changes on <code>${esc(branch)}</code>`
+    + `<button type="button" class="ghost mini" data-closediff="1">Close</button></h3>`
+    + `${stat ? `<pre class="stat">${esc(stat)}</pre>` : ''}<pre class="diff">${esc(diff || 'Nothing here that the folder does not already have (merged, or no changes yet).')}</pre>`
+    + `${truncated ? '<div class="small">The diff is cut here: see the rest in your git tool.</div>' : ''}</div>`;
+}
+
+/** "When A finishes, B reviews" toggles for every ordered pair of members; `rules` maps after → to. */
+export function handoffRulesHtml(members = [], rules = {}) {
+  const pairs = members.flatMap((a) => members.filter((b) => b !== a).map((b) => [a, b]));
+  return `<div class="rules small dim">${pairs.map(([a, b]) => `<button type="button" class="ghost mini" data-rule-after="${esc(a)}" data-rule-to="${esc(b)}" aria-pressed="${rules[a] === b}">When ${esc(name(a))} finishes, ${esc(name(b))} reviews</button>`).join(' ')}</div>`;
 }
