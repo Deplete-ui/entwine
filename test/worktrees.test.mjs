@@ -1,0 +1,106 @@
+// Git worktrees for tandem work: each agent gets its own branch and folder outside the project;
+// its work is committed there, diffed against where it forked, and merged by the user.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { gitRoot, ensureWorktree, commitAll, diffOf, mergeInto } from '../src/agents/worktrees.mjs';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-wt-'));
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+/** A repo in a folder named "repo é x" with one commit; identity set locally so tests don't depend on the user's. */
+function repo({ commit = true } = {}) {
+  const dir = path.join(tmp(), 'repo é x');
+  fs.mkdirSync(dir);
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.name', 'Test');
+  git(dir, 'config', 'user.email', 'test@example.invalid');
+  if (commit) {
+    fs.writeFileSync(path.join(dir, 'README.md'), 'hello\n');
+    fs.mkdirSync(path.join(dir, 'app'));
+    fs.writeFileSync(path.join(dir, 'app', 'main.txt'), 'main\n');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'start');
+  }
+  return dir;
+}
+const same = (a, b) => assert.equal(fs.realpathSync.native(a).toLowerCase(), fs.realpathSync.native(b).toLowerCase());
+const where = (home) => ({ home, projectId: 'proj', threadId: '2026-12-15T10-00-00' });
+
+test('worktrees: gitRoot finds the repo from a subfolder and is null for a plain folder or a repo with no commit', async () => {
+  const r = repo();
+  same(await gitRoot(path.join(r, 'app')), r);
+  assert.equal(await gitRoot(tmp()), null);
+  assert.equal(await gitRoot(repo({ commit: false })), null);
+});
+
+test('worktrees: ensureWorktree makes hub/<thread>/<agent> outside the project, cwd keeps the subfolder, and a second call reuses it', async () => {
+  const r = repo();
+  const home = tmp();
+  const w = await ensureWorktree({ folder: path.join(r, 'app'), ...where(home), agent: 'grok' });
+  assert.equal(w.branch, 'hub/2026-12-15T10-00-00/grok');
+  same(w.path, path.join(home, 'worktrees', 'proj', '2026-12-15T10-00-00', 'grok'));
+  same(w.cwd, path.join(w.path, 'app'));
+  assert.equal(fs.readFileSync(path.join(w.cwd, 'main.txt'), 'utf8').replace(/\r/g, ''), 'main\n');
+  assert.equal(git(w.path, 'rev-parse', '--abbrev-ref', 'HEAD'), w.branch);
+  assert.equal(git(r, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'the project folder stays on its branch');
+  const again = await ensureWorktree({ folder: path.join(r, 'app'), ...where(home), agent: 'grok' });
+  assert.deepEqual(again, w);
+});
+
+test('worktrees: commitAll commits every change on the agent branch and reports the files; nothing to commit is { committed: false }', async () => {
+  const r = repo();
+  const w = await ensureWorktree({ folder: r, ...where(tmp()), agent: 'claude' });
+  assert.deepEqual(await commitAll(w.cwd, 'Claude: nothing'), { committed: false, files: [] });
+  fs.writeFileSync(path.join(w.cwd, 'notes é.md'), 'one\n');
+  fs.writeFileSync(path.join(w.cwd, 'README.md'), 'changed\n');
+  const c = await commitAll(w.cwd, 'Claude: add notes');
+  assert.equal(c.committed, true);
+  assert.match(c.sha, /^[0-9a-f]{40}$/);
+  assert.deepEqual(c.files.sort(), ['README.md', 'notes é.md']);
+  assert.equal(git(w.path, 'log', '-1', '--format=%s'), 'Claude: add notes');
+  assert.equal(git(r, 'status', '--porcelain'), '', 'the project folder is untouched');
+});
+
+test('worktrees: diffOf shows only the agent branch\'s changes since it forked', async () => {
+  const r = repo();
+  const w = await ensureWorktree({ folder: r, ...where(tmp()), agent: 'claude' });
+  fs.writeFileSync(path.join(w.cwd, 'notes.md'), 'from claude\n');
+  await commitAll(w.cwd, 'Claude: notes');
+  fs.writeFileSync(path.join(r, 'other.md'), 'the user moved on\n'); // main moves on after the fork
+  git(r, 'add', '-A'); git(r, 'commit', '-q', '-m', 'user work');
+  const d = await diffOf({ folder: r, branch: w.branch });
+  assert.match(d.diff, /\+from claude/);
+  assert.doesNotMatch(d.diff, /other\.md/);
+  assert.match(d.stat, /notes\.md/);
+  assert.equal(d.truncated, false);
+  assert.equal((await diffOf({ folder: r, branch: w.branch, maxChars: 20 })).truncated, true);
+});
+
+test('worktrees: mergeInto merges into the checked-out branch; refuses on a dirty folder; reports conflicts and leaves them for the user', async () => {
+  const r = repo();
+  const home = tmp();
+  const a = await ensureWorktree({ folder: r, ...where(home), agent: 'claude' });
+  fs.writeFileSync(path.join(a.cwd, 'notes.md'), 'from claude\n');
+  await commitAll(a.cwd, 'Claude: notes');
+  fs.writeFileSync(path.join(r, 'scratch.txt'), 'uncommitted\n');
+  assert.deepEqual(await mergeInto({ folder: r, branch: a.branch }), { ok: false, reason: 'the folder has uncommitted changes: commit or stash them first' });
+  fs.rmSync(path.join(r, 'scratch.txt'));
+  const m = await mergeInto({ folder: r, branch: a.branch });
+  assert.equal(m.ok, true);
+  assert.equal(fs.readFileSync(path.join(r, 'notes.md'), 'utf8').replace(/\r/g, ''), 'from claude\n');
+  assert.equal(git(r, 'rev-parse', 'HEAD'), m.sha);
+
+  const b = await ensureWorktree({ folder: r, ...where(home), agent: 'grok' });
+  fs.writeFileSync(path.join(b.cwd, 'README.md'), 'grok says\n');
+  await commitAll(b.cwd, 'Grok: readme');
+  fs.writeFileSync(path.join(r, 'README.md'), 'user says\n');
+  git(r, 'commit', '-q', '-am', 'user readme');
+  const c = await mergeInto({ folder: r, branch: b.branch });
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.conflicts, ['README.md']);
+  assert.match(c.reason, /conflict/);
+  assert.ok(fs.existsSync(path.join(r, '.git', 'MERGE_HEAD')), 'the merge is left for the user to finish');
+});
