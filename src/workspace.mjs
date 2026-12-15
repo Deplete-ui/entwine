@@ -63,7 +63,7 @@ export class Workspace {
       .map((f) => f.slice(0, -6))
       .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
       .slice(0, limit)
-      .map((id) => ({ id, ...summarizeThread(path.join(dir, `${id}.jsonl`)) }));
+      .map((id) => ({ id, ...summarizeOrUnreadable(path.join(dir, `${id}.jsonl`)) }));
   }
 
   threadFile(projectId, threadId) {
@@ -142,18 +142,30 @@ export class Workspace {
 const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
 
 export function summarizeThread(file) {
-  let first = null; let turns = 0; let kind = 'chat';
+  let first = null; let turns = 0; let kind = 'chat'; let agent = null;
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue;
     try {
       const e = JSON.parse(line);
-      if (e.author === 'thread' && e.meta?.kind === 'work') kind = 'work';
+      if (e.author === 'thread' && e.meta?.kind === 'work') { kind = 'work'; agent = String(e.meta.agent ?? 'claude'); }
       if (e.author === 'user' && !first) first = e.text;
       // a work thread's tool calls and results are rows, not turns: only the agent's messages count
       if (AGENTS.includes(e.author) && (kind === 'chat' || e.meta?.type === 'agent:text')) turns++;
     } catch { /* a torn line from a crash mid-write */ }
   }
-  return { kind, title: first ? titleOf(first, 70) : 'Empty conversation', turns, mtime: fs.statSync(file).mtimeMs };
+  const empty = kind === 'work' ? `New work for ${agent[0].toUpperCase()}${agent.slice(1)}` : 'Empty conversation';
+  return { kind, title: first ? titleOf(first, 70) : empty, turns, mtime: fs.statSync(file).mtimeMs };
+}
+
+/** A thread's summary, or a placeholder row when its file can't be read (locked or deleted mid-read). */
+function summarizeOrUnreadable(file) {
+  try {
+    return summarizeThread(file);
+  } catch (err) {
+    let mtime = 0;
+    try { mtime = fs.statSync(file).mtimeMs; } catch { /* gone */ }
+    return { kind: 'chat', title: 'Unreadable thread', turns: 0, mtime, unreadable: err.code ?? 'error' };
+  }
 }
 
 function slug(name) {

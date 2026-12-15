@@ -134,3 +134,23 @@ test('workspace: a work thread starts with a header and a fresh UUID session id,
   assert.equal(status(() => ws.newWorkThread(q.id)), 409);
   assert.equal(ws.project(p.id).folder, p.folder);
 });
+
+test('workspace: one unreadable thread file is listed as unreadable, and the rest still list', () => {
+  const ws = new Workspace({ home: tmp() });
+  const p = ws.createProject({ name: 'App', folder: folder() });
+  const ok = ws.newWorkThread(p.id, { agent: 'grok' });
+  const bad = ws.newWorkThread(p.id);
+  fs.rmSync(bad.file);
+  fs.mkdirSync(bad.file); // reading it throws, like a file locked or deleted mid-read
+  const list = ws.listThreads(p.id);
+  assert.deepEqual(list.map((t) => t.id).sort(), [ok.threadId, bad.threadId].sort());
+  assert.equal(list.find((t) => t.id === bad.threadId).title, 'Unreadable thread');
+  assert.equal(list.find((t) => t.id === ok.threadId).kind, 'work');
+});
+
+test('workspace: a work thread with no task yet is titled by its agent, not "Empty conversation"', () => {
+  const ws = new Workspace({ home: tmp() });
+  const p = ws.createProject({ name: 'App', folder: folder() });
+  ws.newWorkThread(p.id, { agent: 'grok' });
+  assert.equal(ws.listThreads(p.id)[0].title, 'New work for Grok');
+});

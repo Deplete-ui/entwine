@@ -136,17 +136,24 @@ import { activityHtml } from '/activity.js';
   }
 
   // ---- member avatars ------------------------------------------------------------------------
-  const memberAv = Object.fromEntries(AGENTS.map((a) => [a, createAvatar(a, { size: 40 })]));
-  for (const a of AGENTS) $('members').appendChild(memberAv[a].el);
+  const memberAv = {};
+  /** The header avatar for agent `a`, made on first use: any lane gets one, not only the chat pair. */
+  const memberAvatar = (a) => {
+    if (!memberAv[a]) { memberAv[a] = createAvatar(a, { size: 40 }); $('members').appendChild(memberAv[a].el); }
+    return memberAv[a];
+  };
+  for (const a of AGENTS) memberAvatar(a);
   /** The agent a work thread runs (its header names it); null in a chat thread. */
   const workAgent = () => (S.kind === 'work' ? S.events[0]?.meta?.agent ?? 'claude' : null);
   function renderMembers() {
-    for (const a of AGENTS) {
+    const work = workAgent();
+    if (work) memberAvatar(work);
+    for (const [a, av] of Object.entries(memberAv)) {
       const lane = S.live?.lanes.get(a);
       // an <svg>: .hidden is a plain property there, so the attribute is set
-      if (S.kind === 'work') { memberAv[a].el.toggleAttribute('hidden', a !== workAgent()); memberAv[a].setState(WORK_AVATAR[S.agent?.status] ?? 'idle'); continue; }
-      memberAv[a].el.toggleAttribute('hidden', false);
-      memberAv[a].setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
+      if (work) { av.el.toggleAttribute('hidden', a !== work); av.setState(WORK_AVATAR[S.agent?.status] ?? 'idle'); continue; }
+      av.el.toggleAttribute('hidden', !AGENTS.includes(a)); // a chat has the chat pair
+      av.setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
     }
   }
   const WORK_AVATAR = { running: 'working', waiting: 'waiting', idle: 'idle', paused: 'asleep', stopped: 'asleep', error: 'asleep' };

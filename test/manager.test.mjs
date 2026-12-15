@@ -167,8 +167,8 @@ test('agents: a second task in the same project folder, from another thread, is 
   await m.stopAll();
 });
 
-test('agents: stopAll resolves after every run\'s stop, denies pending approvals with "the app closed", and the next send resumes the same session id', async () => {
-  const { m, ps, thread, fr } = setup({ script: (_o, i) => (i < 2 ? HOLD() : fixtureEvents('resume')), projects: 2 });
+test('agents: stopAll resolves after every run\'s stop, denies pending approvals with "the app closed", and after a restart the next send resumes the same session id', async () => {
+  const { m, ws, budget, ps, thread, fr } = setup({ script: (_o, i) => (i < 2 ? HOLD() : fixtureEvents('resume')), projects: 2 });
   const { threadId: a, sessionId } = thread(ps[0]);
   const b = thread(ps[1]).threadId;
   await m.send(ps[0], a, 'one');
@@ -180,8 +180,9 @@ test('agents: stopAll resolves after every run\'s stop, denies pending approvals
   assert.deepEqual(fr.runs.map((r) => r.stopCalls), [1, 1]);
   assert.deepEqual(await decision, { behavior: 'deny', message: 'the app closed' });
   assert.equal(m.status(ps[0], a), 'stopped');
-  await m.send(ps[0], a, 'carry on');
-  await m.whenIdle(ps[0], a);
+  const after = new AgentManager({ workspace: ws, budget, runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve' }); // the app restarted
+  await after.send(ps[0], a, 'carry on');
+  await after.whenIdle(ps[0], a);
   assert.equal(fr.runs[2].opts.resume, true);
   assert.equal(fr.runs[2].opts.sessionId, sessionId);
 });
@@ -595,4 +596,23 @@ test('lanes: Grok tasks price through the chat provider, so they share its price
   lanes.get('grok').runTask({ prompt: 'x' });
   assert.deepEqual(await got.pricing({ signal: 's' }), { id: 'g' });
   assert.deepEqual(asked, [{ signal: 's' }]);
+});
+
+test('manager: once the app starts closing, a new task is refused so nothing outlives the hub', async () => {
+  const grok = scriptedLane('grok', async function* () { yield grokInit; yield* END(); });
+  const { ws, p, m } = laneSetup([grok]);
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  await m.stopAll();
+  await assert.rejects(m.send(p, threadId, 'late'), (err) => err.status === 503 && /closing/.test(err.message));
+  assert.equal(grok.runs.length, 0);
+});
+
+test('manager: an unreadable thread file does not blank Activity', async () => {
+  const grok = scriptedLane('grok', async function* () { yield grokInit; yield* END(); });
+  const { ws, p, m } = laneSetup([grok]);
+  const good = ws.newWorkThread(p, { agent: 'grok' });
+  const bad = ws.newWorkThread(p, { agent: 'grok' });
+  fs.rmSync(bad.file);
+  fs.mkdirSync(bad.file);
+  assert.deepEqual(m.activity().map((r) => r.thread), [good.threadId]);
 });

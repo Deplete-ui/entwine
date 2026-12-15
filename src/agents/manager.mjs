@@ -76,6 +76,7 @@ const sameFolder = (a, b) => {
 
 export class AgentManager extends EventEmitter {
   #runs = new Map(); // threadKey -> run
+  #closing = false; // set by stopAll: the app is quitting, so no new run may start
   #transcripts = new Map(); // threadKey -> Transcript (this manager is the only writer)
   #billed = new Map(); // agent -> whether its latest run was billed (an API key) or on a plan
 
@@ -120,6 +121,7 @@ export class AgentManager extends EventEmitter {
   async send(projectId, threadId, text, { overCapOnce = false } = {}) {
     const task = String(text ?? '').trim();
     if (!task) throw new WorkspaceError(400, 'a task needs some text');
+    if (this.#closing) throw new WorkspaceError(503, 'the app is closing: send the task again after it restarts');
     const key = keyOf(projectId, threadId);
     const t = this.transcript(projectId, threadId);
     if (this.#runs.has(key)) throw new WorkspaceError(409, 'this thread is already working: wait for it or stop it');
@@ -157,6 +159,7 @@ export class AgentManager extends EventEmitter {
 
   /** Stop every run (the app is closing). Resolves once every process tree is gone. */
   async stopAll() {
+    this.#closing = true; // before the snapshot, so a task sent while these stop can't slip past it
     const runs = [...this.#runs.values()];
     for (const run of runs) {
       run.stopReason = 'app';
