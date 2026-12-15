@@ -1,0 +1,186 @@
+// One Grok agent task, run inside the hub: a loop over xAI chat completions with function calling,
+// where the hub defines the tools and runs them itself (grok-tools.mjs, command.mjs). Reads run at
+// once; writes, edits and commands go through `ask` (the manager's approvals) first. It yields the
+// same events as the Claude lane, plus `cost` (one per API call) and `paused` (the spending cap).
+import { XaiProvider } from '../providers/xai.mjs';
+import { parseSSE } from '../sse.mjs';
+import { TOOL_RESULT_CAP } from './claude-agent.mjs';
+import { runCommand } from './command.mjs';
+import { resolveInside } from './confine.mjs';
+import { READ_ONLY, TOOL_DEFS, runFileTool } from './grok-tools.mjs';
+
+export const MAX_TOOL_CALLS = 40;
+const ASKS = new Set(['Write', 'Edit', 'Bash']);
+const TOOL_NAMES = TOOL_DEFS.map((t) => t.function.name);
+const CAP_REASON = 'the spending cap is reached: raise the cap, or run this task anyway once';
+
+class ApiError extends Error {}
+
+const capText = (s) => (s.length > TOOL_RESULT_CAP ? `${s.slice(0, TOOL_RESULT_CAP)}…[truncated]` : s);
+/** Never let a key reach an event, a thread or a log, whatever an error body echoes back. */
+const redact = (text, key) => {
+  let s = String(text ?? '');
+  if (key) s = s.split(key).join('[key]');
+  return s.replace(/xai-[A-Za-z0-9_-]{8,}/g, 'xai-[key]');
+};
+
+function systemPrompt(cwd) {
+  const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh';
+  return [
+    `You are Grok, working as a coding agent in the project folder ${cwd}.`,
+    'Use the tools to look at and change files there; every path must stay inside that folder.',
+    'Read, Glob, Grep and LS run at once. Write, Edit and Bash (' + shell + ') wait for the user to approve them in the hub, and may be denied: if one is denied, do not retry it the same way; say what you wanted and why.',
+    'When the task is done, end with a short summary of what you did.',
+  ].join('\n');
+}
+
+/** The call's arguments as an object, or why they can't be used. */
+function parseArgs(raw) {
+  if (!raw || !raw.trim()) return { input: {} };
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? { input: v } : { input: {}, bad: 'not a JSON object' };
+  } catch (err) {
+    return { input: {}, bad: err.message };
+  }
+}
+
+/** One streamed completion, read to the end: { text, calls: [{ id, name, args }], usage }. */
+async function callModel({ baseUrl, apiKey, model, messages, signal, fetchFn }) {
+  let res;
+  try {
+    res = await fetchFn(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      signal,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model, messages, tools: TOOL_DEFS, stream: true, stream_options: { include_usage: true } }),
+    });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new ApiError(`could not reach xAI (${err.cause?.code ?? err.cause?.message ?? err.message})`);
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new ApiError(`xAI ${res.status} for model ${model}: ${body.slice(0, 400)}`);
+  }
+  let text = ''; let usage = null; let finished = false;
+  const calls = [];
+  try {
+    for await (const data of parseSSE(res.body)) {
+      if (data === '[DONE]') { finished = true; break; }
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j.usage) usage = j.usage;
+      const choice = j.choices?.[0];
+      if (choice?.finish_reason) finished = true;
+      if (typeof choice?.delta?.content === 'string') text += choice.delta.content;
+      for (const tc of choice?.delta?.tool_calls ?? []) {
+        const c = (calls[tc.index ?? calls.length] ??= { id: '', name: '', args: '' });
+        if (tc.id) c.id = tc.id;
+        if (tc.function?.name && !c.name) c.name = tc.function.name;
+        if (tc.function?.arguments) c.args += tc.function.arguments;
+      }
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new ApiError(`the connection to xAI dropped mid-reply (${err.message})`);
+  }
+  if (!finished) throw new ApiError('the connection to xAI dropped before the reply ended');
+  return { text, usage, calls: calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) };
+}
+
+const assistantMessage = (reply) => ({
+  role: 'assistant',
+  content: reply.text || null,
+  ...(reply.calls.length ? {
+    tool_calls: reply.calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: parseArgs(c.args).bad ? '{}' : (c.args || '{}') } })),
+  } : {}),
+});
+
+/**
+ * Run one task. `events` yields hub events and always ends with turn:end then exit; `stop()`
+ * aborts the API call and kills a running command, and resolves once the run has ended.
+ */
+export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS }) {
+  const xai = new XaiProvider({ apiKey, fetchFn, ...(model ? { model } : {}), ...(baseUrl ? { baseUrl } : {}) });
+  const ac = new AbortController();
+  const state = { stopped: false, started: false };
+  let ended;
+  const gone = new Promise((r) => { ended = r; });
+
+  async function runTool(name, input, id) {
+    if (READ_ONLY.has(name)) return runFileTool(cwd, name, input);
+    if (!ASKS.has(name)) return { text: `unknown tool ${name}: use ${TOOL_NAMES.join(', ')}`, isError: true };
+    if (name === 'Bash' && (typeof input.command !== 'string' || !input.command.trim())) return { text: 'command is required (a string)', isError: true };
+    if (name !== 'Bash') {
+      try { resolveInside(cwd, input.file_path); } catch (err) { return { text: err.message, isError: true }; } // refused before the user is asked
+    }
+    let d;
+    try { d = await ask(name, input, id); } catch (err) { return { text: `the approval failed: ${err.message}`, isError: true }; }
+    if (state.stopped) return { text: 'the run was stopped', isError: true };
+    if (d?.behavior !== 'allow') return { text: `Denied: ${d?.message || 'the user denied this'}`, isError: true };
+    if (name === 'Bash') return runCommand({ cwd, command: input.command, signal: ac.signal });
+    return runFileTool(cwd, name, input);
+  }
+
+  async function* rounds(tally) {
+    yield { type: 'init', sessionId: null, model: xai.model, tools: TOOL_NAMES, mcpServers: [], billed: true };
+    const price = await xai.pricing();
+    if (!price && budget.capped) {
+      yield { type: 'paused', reason: `xAI did not report a price for ${xai.model}, and a spending cap is set, so the cost can't be checked: remove the cap to run it, or try again later` };
+      return;
+    }
+    const messages = [{ role: 'system', content: systemPrompt(cwd) }, ...history, { role: 'user', content: prompt }];
+    let used = 0;
+    for (;;) {
+      if (state.stopped) return;
+      if (!budget.canSpend()) { yield { type: 'paused', reason: CAP_REASON }; return; }
+      const reply = await callModel({ baseUrl: xai.baseUrl, apiKey, model: xai.model, messages, signal: ac.signal, fetchFn });
+      tally.rounds++;
+      const cost = reply.usage && price ? XaiProvider.cost(reply.usage, price) : null;
+      tally.costUsd += cost ?? 0;
+      yield { type: 'cost', costUsd: cost ?? null, billed: true };
+      if (reply.text) { tally.text = reply.text; yield { type: 'text', text: reply.text }; }
+      messages.push(assistantMessage(reply));
+      if (!reply.calls.length) return;
+      for (const call of reply.calls) {
+        if (state.stopped) return;
+        used++;
+        const { input, bad } = parseArgs(call.args);
+        yield { type: 'tool:call', toolUseId: call.id, name: call.name, input };
+        const result = used > maxToolCalls
+          ? { text: `step cap reached: ${maxToolCalls} tool calls in one task. The run ends here.`, isError: true }
+          : bad ? { text: `the arguments were not valid JSON (${bad}): call the tool again with a JSON object`, isError: true }
+            : await runTool(call.name, input, call.id);
+        yield { type: 'tool:result', toolUseId: call.id, isError: Boolean(result.isError), text: capText(redact(result.text, apiKey)) };
+        messages.push({ role: 'tool', tool_call_id: call.id, content: result.text });
+        if (used > maxToolCalls) return;
+      }
+    }
+  }
+
+  async function* events() {
+    state.started = true;
+    const tally = { costUsd: 0, rounds: 0, text: '' };
+    let failure = null;
+    try {
+      try {
+        yield* rounds(tally);
+      } catch (err) {
+        if (!state.stopped) failure = redact(err.message, apiKey);
+      }
+      yield { type: 'turn:end', costUsd: tally.costUsd, billed: true, numTurns: tally.rounds, isError: Boolean(failure), result: failure ?? tally.text, recorded: true };
+      yield { type: 'exit', code: state.stopped ? null : failure ? 1 : 0, stderr: failure ?? '' };
+    } finally {
+      ended();
+    }
+  }
+
+  function stop() {
+    state.stopped = true;
+    ac.abort();
+    return state.started ? gone : Promise.resolve();
+  }
+
+  return { events: events(), stop };
+}

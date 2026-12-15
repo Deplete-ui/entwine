@@ -1,0 +1,209 @@
+// The Grok lane: a loop over xAI chat completions with hub-run tools, tested against a fake xAI
+// server. Reads run by themselves; writes and commands ask first; Stop, the step cap and the
+// spending cap end a run cleanly; API failures end it with an error, never a throw.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { runGrokTask, MAX_TOOL_CALLS } from '../src/agents/grok-agent.mjs';
+import { fakeXai, chunks, MODEL } from './fixtures/fake-xai.mjs';
+
+const KEY = 'xai-TESTKEY-0123456789abcdef';
+const root = () => { const d = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'duet-grok-')), 'proj é'); fs.mkdirSync(d); return d; };
+const allow = async () => ({ behavior: 'allow' });
+const OPEN = { canSpend: () => true, capped: false };
+
+/** Run a task against a scripted fake xAI; `onEvent` may act mid-run (e.g. stop). */
+async function run(script, { cwd = root(), ask = allow, budget = OPEN, price, history, onEvent } = {}) {
+  const xai = await fakeXai(script, price === undefined ? {} : { price });
+  const asked = [];
+  const handle = runGrokTask({
+    cwd, prompt: 'do the thing', history, budget, apiKey: KEY, model: MODEL, baseUrl: xai.url,
+    ask: async (tool, input, id) => { asked.push({ tool, input, id }); return ask(tool, input, id); },
+  });
+  const events = [];
+  try {
+    for await (const e of handle.events) { events.push(e); await onEvent?.(e, handle); }
+  } finally { await xai.close(); }
+  return { events, asked, requests: xai.requests, cwd, handle };
+}
+const types = (events) => events.map((e) => e.type);
+const toolMsgIds = (req) => req.body.messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id);
+const callIds = (req) => req.body.messages.flatMap((m) => m.tool_calls?.map((c) => c.id) ?? []);
+
+test('grok: a scripted three-round task yields init, tool:call, tool:result, text, cost, turn:end, exit in order', async () => {
+  const cwd = root();
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'hello');
+  const { events, requests } = await run([
+    { chunks: chunks({ calls: [{ id: 'c1', name: 'LS', input: {} }] }) },
+    { chunks: chunks({ text: 'reading', calls: [{ id: 'c2', name: 'Read', input: { file_path: 'a.txt' } }] }) },
+    { chunks: chunks({ text: 'done: it says hello' }) },
+  ], { cwd });
+  const t = types(events);
+  assert.equal(t[0], 'init');
+  assert.deepEqual(t.slice(-2), ['turn:end', 'exit']);
+  assert.equal(t.filter((x) => x === 'cost').length, 3);
+  assert.ok(t.indexOf('tool:call') < t.indexOf('tool:result'));
+  assert.ok(t.lastIndexOf('tool:result') < t.lastIndexOf('text'));
+  assert.equal(events[0].billed, true);
+  assert.equal(events[0].model, MODEL);
+  const read = events.find((e) => e.type === 'tool:result' && e.toolUseId === 'c2');
+  assert.match(read.text, /1\thello/);
+  assert.equal(events.filter((e) => e.type === 'text').at(-1).text, 'done: it says hello');
+  const end = events.find((e) => e.type === 'turn:end');
+  assert.equal(end.costUsd.toFixed(6), '0.009000');
+  assert.deepEqual({ billed: end.billed, recorded: end.recorded, numTurns: end.numTurns, isError: end.isError }, { billed: true, recorded: true, numTurns: 3, isError: false });
+  assert.equal(events.at(-1).code, 0);
+  // every request carries the tools, the key only as a bearer header, and the user's task
+  assert.equal(requests.length, 3);
+  for (const r of requests) {
+    assert.equal(r.auth, `Bearer ${KEY}`);
+    assert.equal(r.body.tools.length, 7);
+    assert.equal(r.body.stream, true);
+  }
+  assert.equal(requests[0].body.messages[0].role, 'system');
+  assert.match(requests[0].body.messages[0].content, /proj é/);
+  assert.deepEqual(requests[0].body.messages.at(-1), { role: 'user', content: 'do the thing' });
+  assert.deepEqual(toolMsgIds(requests[2]), ['c1', 'c2']);
+});
+
+test('grok: tool-call arguments split across chunks are joined; invalid JSON becomes an error result', async () => {
+  const cwd = root();
+  fs.writeFileSync(path.join(cwd, 'long name.txt'), 'x');
+  const { events, requests } = await run([
+    { chunks: chunks({ calls: [{ id: 's1', name: 'Read', input: { file_path: 'long name.txt' } }], split: 4 }) },
+    { chunks: chunks({ calls: [{ id: 'bad', name: 'Read', args: '{"file_path": "a.t' }] }) },
+    { chunks: chunks({ text: 'ok' }) },
+  ], { cwd });
+  const call = events.find((e) => e.type === 'tool:call' && e.toolUseId === 's1');
+  assert.deepEqual(call.input, { file_path: 'long name.txt' });
+  assert.equal(events.find((e) => e.type === 'tool:result' && e.toolUseId === 's1').isError, false);
+  const bad = events.find((e) => e.type === 'tool:result' && e.toolUseId === 'bad');
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /not valid JSON/);
+  assert.deepEqual(toolMsgIds(requests[2]), callIds(requests[2]));
+});
+
+test('grok: reads run without asking; Write, Edit and Bash ask first, and a denial is an error result the model sees', async () => {
+  const cwd = root();
+  fs.writeFileSync(path.join(cwd, 'e.txt'), 'old');
+  const deny = async (tool) => (tool === 'Bash' ? { behavior: 'deny', message: 'The user denied this in the hub.' } : { behavior: 'allow' });
+  const { events, asked, requests } = await run([
+    { chunks: chunks({ calls: [
+      { id: 'r', name: 'Read', input: { file_path: 'e.txt' } },
+      { id: 'g', name: 'Glob', input: { pattern: '*.txt' } },
+      { id: 'w', name: 'Write', input: { file_path: 'new.txt', content: 'hi' } },
+      { id: 'e', name: 'Edit', input: { file_path: 'e.txt', old_string: 'old', new_string: 'new' } },
+      { id: 'b', name: 'Bash', input: { command: 'echo nope' } },
+      { id: 'out', name: 'Write', input: { file_path: '../escape.txt', content: 'x' } },
+    ] }) },
+    { chunks: chunks({ text: 'done' }) },
+  ], { cwd, ask: deny });
+  assert.deepEqual(asked.map((a) => [a.tool, a.id]), [['Write', 'w'], ['Edit', 'e'], ['Bash', 'b']]);
+  assert.equal(fs.readFileSync(path.join(cwd, 'new.txt'), 'utf8'), 'hi');
+  assert.equal(fs.readFileSync(path.join(cwd, 'e.txt'), 'utf8'), 'new');
+  const res = (id) => events.find((e) => e.type === 'tool:result' && e.toolUseId === id);
+  assert.equal(res('b').isError, true);
+  assert.match(res('b').text, /denied/);
+  assert.equal(res('out').isError, true);
+  assert.match(res('out').text, /outside the project folder/);
+  assert.equal(fs.existsSync(path.join(path.dirname(cwd), 'escape.txt')), false);
+  assert.deepEqual(toolMsgIds(requests[1]), ['r', 'g', 'w', 'e', 'b', 'out']);
+  assert.match(requests[1].body.messages.find((m) => m.tool_call_id === 'b').content, /denied/);
+});
+
+test('grok: an allowed Bash command runs in the folder and its output goes back to the model', async () => {
+  const { events, requests } = await run([
+    { chunks: chunks({ calls: [{ id: 'b', name: 'Bash', input: { command: `"${process.execPath}" -e "console.log(6*7)"` } }] }) },
+    { chunks: chunks({ text: '42' }) },
+  ]);
+  assert.match(events.find((e) => e.type === 'tool:result').text, /42/);
+  assert.match(requests[1].body.messages.find((m) => m.role === 'tool').content, /42/);
+});
+
+test('grok: the 41st tool call never runs', async () => {
+  assert.equal(MAX_TOOL_CALLS, 40);
+  const calls = Array.from({ length: 41 }, (_, i) => ({ id: `l${i}`, name: 'LS', input: {} }));
+  const { events, requests } = await run([{ chunks: chunks({ calls }) }, { chunks: chunks({ text: 'never asked' }) }]);
+  const results = events.filter((e) => e.type === 'tool:result');
+  assert.equal(results.length, 41);
+  assert.equal(results.slice(0, 40).every((r) => !r.isError), true);
+  assert.equal(results[40].isError, true);
+  assert.match(results[40].text, /step cap reached/);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(types(events).slice(-2), ['turn:end', 'exit']);
+});
+
+test('grok: stop during a fetch ends the run', async () => {
+  let stopped;
+  const { events, requests } = await run([{ hold: true }], {
+    onEvent: (e, h) => { if (e.type === 'init') setTimeout(() => { stopped = h.stop(); }, 100); },
+  });
+  await stopped;
+  assert.equal(requests.length, 1);
+  assert.equal(events.at(-1).type, 'exit');
+  assert.equal(events.some((e) => e.type === 'tool:call'), false);
+});
+
+test('grok: stop during a command kills it; no further tool runs', async () => {
+  const t0 = Date.now();
+  let stopped;
+  const { events, requests } = await run([
+    { chunks: chunks({ calls: [
+      { id: 'sleep', name: 'Bash', input: { command: `"${process.execPath}" -e "setTimeout(()=>{},60000)"` } },
+      { id: 'after', name: 'LS', input: {} },
+    ] }) },
+    { chunks: chunks({ text: 'never' }) },
+  ], { onEvent: (e, h) => { if (e.type === 'tool:call' && e.toolUseId === 'sleep') setTimeout(() => { stopped = h.stop(); }, 500); } });
+  await stopped;
+  assert.ok(Date.now() - t0 < 15_000);
+  assert.equal(requests.length, 1);
+  assert.equal(events.some((e) => e.type === 'tool:call' && e.toolUseId === 'after'), false);
+  assert.equal(events.at(-1).type, 'exit');
+});
+
+test('grok: canSpend false before a call pauses the run', async () => {
+  let n = 0;
+  const budget = { canSpend: () => n++ < 1, capped: true };
+  const { events, requests } = await run([
+    { chunks: chunks({ calls: [{ id: 'l', name: 'LS', input: {} }] }) },
+    { chunks: chunks({ text: 'never' }) },
+  ], { budget });
+  assert.equal(requests.length, 1);
+  const paused = events.find((e) => e.type === 'paused');
+  assert.match(paused.reason, /spending cap/);
+  assert.deepEqual(types(events).slice(-2), ['turn:end', 'exit']);
+});
+
+test('grok: an unknown price with a cap pauses before the first call; without a cap it runs and the cost is unknown', async () => {
+  let r = await run([{ chunks: chunks({ text: 'hi' }) }], { price: null, budget: { canSpend: () => true, capped: true } });
+  assert.equal(r.requests.length, 0);
+  assert.match(r.events.find((e) => e.type === 'paused').reason, /price/);
+  r = await run([{ chunks: chunks({ text: 'hi' }) }], { price: null });
+  assert.equal(r.requests.length, 1);
+  assert.equal(r.events.find((e) => e.type === 'cost').costUsd, null);
+});
+
+test('grok: an HTTP 500 or a dropped stream becomes exit with an error, never a throw; the error text never contains the key', async () => {
+  let r = await run([{ status: 500, body: `{"error":"upstream broke for key ${KEY}"}` }]);
+  let exit = r.events.at(-1);
+  assert.equal(exit.type, 'exit');
+  assert.notEqual(exit.code, 0);
+  assert.match(exit.stderr, /500/);
+  assert.equal(JSON.stringify(r.events).includes(KEY), false);
+  assert.equal(r.events.find((e) => e.type === 'turn:end').isError, true);
+
+  r = await run([{ chunks: chunks({ text: 'partial', usage: null }).slice(0, 1), drop: true }]);
+  exit = r.events.at(-1);
+  assert.equal(exit.type, 'exit');
+  assert.notEqual(exit.code, 0);
+  assert.match(exit.stderr, /dropped/i);
+
+  const xai = await fakeXai([]);
+  await xai.close(); // nothing listens there any more
+  const h = runGrokTask({ cwd: root(), prompt: 'p', ask: allow, budget: OPEN, apiKey: KEY, model: MODEL, baseUrl: xai.url });
+  const evs = [];
+  for await (const e of h.events) evs.push(e);
+  assert.match(evs.at(-1).stderr, /could not reach xAI/);
+});
