@@ -246,3 +246,6 @@ The user wants small animated "bot" avatars for every model that's on, in one co
 a number. Decided separately: brainstorm it in the app itself with Claude and Grok once the xAI
 key is stored, then rename the package, binary, data folder (`~/.duet` â†’ new name, migrating), and
 the app title as the last build step.
+
+Decided 2026-12-15: **entwine** (a play on intertwine). Claude and Grok shortlisted chorus, hearth, braid
+and roost in a collab run; the user picked entwine. The repo folder stays `duet/` for now.

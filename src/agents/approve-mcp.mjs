@@ -11,7 +11,7 @@ const TOKEN = process.env.HUB_APPROVE_TOKEN;
 
 const TOOL = {
   name: 'approve',
-  description: 'Ask the person in the duet hub to allow or deny a tool call.',
+  description: 'Ask the person in the entwine hub to allow or deny a tool call.',
   inputSchema: {
     type: 'object',
     properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } },
@@ -25,7 +25,7 @@ const deny = (message) => ({ behavior: 'deny', message });
 /** POST to the hub and wait as long as the user takes: node:http has no headers timeout (fetch does, 300 s). */
 function askHub(args) {
   return new Promise((resolve) => {
-    if (!URL_ || !TOKEN) return resolve(deny('duet hub approval is not configured for this run.'));
+    if (!URL_ || !TOKEN) return resolve(deny('entwine hub approval is not configured for this run.'));
     const body = JSON.stringify(args);
     const req = http.request(URL_, {
       method: 'POST',
@@ -35,16 +35,16 @@ function askHub(args) {
       res.setEncoding('utf8');
       res.on('data', (c) => { text += c; });
       res.on('end', () => {
-        if (res.statusCode !== 200) return resolve(deny(`duet hub refused the approval request (${res.statusCode}).`));
+        if (res.statusCode !== 200) return resolve(deny(`entwine hub refused the approval request (${res.statusCode}).`));
         let d;
-        try { d = JSON.parse(text); } catch { return resolve(deny('duet hub sent an unreadable answer.')); }
+        try { d = JSON.parse(text); } catch { return resolve(deny('entwine hub sent an unreadable answer.')); }
         if (d?.behavior === 'allow' && d.updatedInput && typeof d.updatedInput === 'object') return resolve({ behavior: 'allow', updatedInput: d.updatedInput });
-        if (d?.behavior === 'deny') return resolve(deny(String(d.message || 'Denied in the duet hub.')));
-        return resolve(deny('duet hub sent an answer that is neither allow nor deny.'));
+        if (d?.behavior === 'deny') return resolve(deny(String(d.message || 'Denied in the entwine hub.')));
+        return resolve(deny('entwine hub sent an answer that is neither allow nor deny.'));
       });
     });
     req.setTimeout(0);
-    req.on('error', (e) => resolve(deny(`duet hub is not reachable (${e.code ?? e.message}).`)));
+    req.on('error', (e) => resolve(deny(`entwine hub is not reachable (${e.code ?? e.message}).`)));
     req.end(body);
   });
 }

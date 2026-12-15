@@ -1,5 +1,5 @@
 /**
- * Joint synthesis merge, done by duet's code, not by either model: neither teammate has the
+ * Joint synthesis merge, done by entwine's code, not by either model: neither teammate has the
  * final say over the other. Each writes a synthesis in a fixed format; we match their items
  * lexically and show what both concluded, what only one raised (credited), and, using the blind
  * opening, whether a shared conclusion was reached independently or converged on in discussion.
@@ -182,7 +182,7 @@ const listNames = (ns) => (ns.length <= 2 ? ns.join(' and ') : `${ns.slice(0, -1
 /** Render a merge. `contested`: the last round's still-disputed points, from convergence. */
 export function renderMerged(m, { names = m.names ?? ['claude', 'grok'], contested = null } = {}) {
   const everyone = names.length === 2 ? 'both' : 'all';
-  const lines = ['## Joint synthesis', `_Merged by duet from ${listNames(names)}'s independent syntheses. No model edited another's. Matching and the blind-opening check are lexical heuristics, so check the one-sided items._`, ''];
+  const lines = ['## Joint synthesis', `_Merged by entwine from ${listNames(names)}'s independent syntheses. No model edited another's. Matching and the blind-opening check are lexical heuristics, so check the one-sided items._`, ''];
   for (const sec of SECTIONS) {
     const { shared, partial = [], only } = m[sec];
     if (!shared.length && !partial.length && !only.length) continue;

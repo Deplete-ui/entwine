@@ -1,4 +1,4 @@
-// duet desktop UI: a client of the local engine server. Draws the shared transcript, streams
+// entwine desktop UI: a client of the local engine server. Draws the shared transcript, streams
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
@@ -116,7 +116,7 @@ import { activityHtml } from '/activity.js';
     if (!busy) { S.live = null; renderLive(); loadSessions(); }
     renderBusy(); renderTrack();
   });
-  es.onerror = () => { S.ready = false; renderBusy(); if (es.readyState === EventSource.CLOSED) toast('Lost the connection to the duet engine. Restart the app.', true); };
+  es.onerror = () => { S.ready = false; renderBusy(); if (es.readyState === EventSource.CLOSED) toast('Lost the connection to the entwine engine. Restart the app.', true); };
 
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
@@ -194,10 +194,10 @@ import { activityHtml } from '/activity.js';
     const r = (e.text.match(/Round (\d+)/) || [])[1];
     if (k === 'blind') return ['Round 1', 'blind: neither sees the other'];
     if (k === 'round') return [`Round ${r}`, 'both reply in parallel'];
-    if (k === 'joint-synthesis') return ['Joint answer', 'both write one, duet merges'];
+    if (k === 'joint-synthesis') return ['Joint answer', 'both write one, entwine merges'];
     if (k === 'review') return ['Review', 'one teammate builds on the other'];
     if (k === 'synthesis') return ['Summary', 'one writer'];
-    return [r ? `Round ${r}` : 'duet', k ?? ''];
+    return [r ? `Round ${r}` : 'entwine', k ?? ''];
   }
 
   function turnHtml(e, { live = false } = {}) {
@@ -214,7 +214,7 @@ import { activityHtml } from '/activity.js';
   function convHtml(c) {
     if (c.status === 'converged') return '<div class="conv ok"><h3>After this round: nothing disputed</h3>Both teammates wrote "DISAGREE: none", so the rounds stopped here.</div>';
     if (c.status === 'unknown') return `<div class="conv"><h3>After round ${c.round}: can't tell yet</h3>${esc((c.missing ?? []).join(' and '))} didn't list positions.</div>`;
-    return `<div class="conv"><h3>After round ${c.round}: ${c.contested.length} point${c.contested.length === 1 ? '' : 's'} still disputed</h3>duet raises each one by name in the next round.<ul>${c.contested.map((p) => `<li><b>${inl(p.text)}</b>, raised by ${esc(p.by.join(' and '))}<br><em>${inl(p.reason)}</em></li>`).join('')}</ul></div>`;
+    return `<div class="conv"><h3>After round ${c.round}: ${c.contested.length} point${c.contested.length === 1 ? '' : 's'} still disputed</h3>entwine raises each one by name in the next round.<ul>${c.contested.map((p) => `<li><b>${inl(p.text)}</b>, raised by ${esc(p.by.join(' and '))}<br><em>${inl(p.reason)}</em></li>`).join('')}</ul></div>`;
   }
 
   function renderLog() {
@@ -229,7 +229,7 @@ import { activityHtml } from '/activity.js';
         h += `<div class="msg user" id="ev-${i}"><div class="lbl">You${m.mode ? ` · collaborate, up to ${esc((String(m.mode).match(/\d+/) || ['?'])[0])} rounds` : ''}</div><div class="md">${md(e.text)}</div></div>`;
       } else if (e.author === 'directive') {
         const [name, sub] = dirLabel(e);
-        h += `<div class="dir" id="ev-${i}"><h3>${esc(name)}</h3><span class="tag">${esc(sub)}</span><details><summary>What duet told them</summary><div class="md">${md(e.text)}</div></details></div>`;
+        h += `<div class="dir" id="ev-${i}"><h3>${esc(name)}</h3><span class="tag">${esc(sub)}</span><details><summary>What entwine told them</summary><div class="md">${md(e.text)}</div></details></div>`;
       } else if (e.author === 'notice') {
         if (m.kind === 'convergence') h += convHtml(m);
         else if (m.kind === 'merged-synthesis') h += `<div class="merged md" id="ev-${i}">${md(m.summaryText)}</div>`;
@@ -381,7 +381,7 @@ import { activityHtml } from '/activity.js';
         s.cls = c.status === 'converged' ? ' ok' : c.status === 'contested' ? ' hot' : '';
         s.sub = c.status === 'converged' ? 'agreed' : c.status === 'contested' ? `${c.contested.length} disputed` : 'no positions';
       }
-      if (e.author === 'notice' && e.meta?.kind === 'merged-synthesis') { const s = st.at(-1); s.cls = ' ok'; s.sub = 'merged by duet'; }
+      if (e.author === 'notice' && e.meta?.kind === 'merged-synthesis') { const s = st.at(-1); s.cls = ' ok'; s.sub = 'merged by entwine'; }
     }
     if (S.busy && st.length) st.at(-1).cls += ' now';
     $('line').hidden = false;

@@ -2,7 +2,7 @@
 // bridge, and a stand-in hub. Not part of `npm test`; needs a signed-in `claude`. Run: npm run test:live
 // Each test is one `claude -p` process, as the hub runs them. Raw stream-json lines are saved
 // (sanitised) to test/fixtures/claude-agent/ so the parser is tested against what the CLI really sends.
-// DUET_LIVE_CLAUDE_MODEL picks the model (default: sonnet).
+// ENTWINE_LIVE_CLAUDE_MODEL picks the model (default: sonnet).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -19,7 +19,7 @@ import { childEnv } from '../src/providers/claude-code.mjs';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRIDGE = path.join(ROOT, 'src', 'agents', 'approve-mcp.mjs');
 const FIXTURES = path.join(ROOT, 'test', 'fixtures', 'claude-agent');
-const MODEL = process.env.DUET_LIVE_CLAUDE_MODEL || 'sonnet';
+const MODEL = process.env.ENTWINE_LIVE_CLAUDE_MODEL || 'sonnet';
 const T = { timeout: 300_000 };
 
 const loggedIn = (() => {
@@ -60,7 +60,7 @@ function killTree(child) {
 
 /** One agent run: a fresh `claude -p` in `cwd`, prompt over stdin. `onLine(json, child)` sees each stream line. */
 async function runClaude({ resume, prompt, onLine = () => {}, session = sessionId }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-mcp-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-mcp-'));
   const config = path.join(dir, 'mcp.json');
   fs.writeFileSync(config, JSON.stringify({ mcpServers: { hub: { command: process.execPath, args: [BRIDGE], env: { HUB_APPROVE_URL: hub.url, HUB_APPROVE_TOKEN: hub.token } } } }), { mode: 0o600 });
   const launch = resolveClaude();
@@ -124,7 +124,7 @@ const toolResults = (json) => json.filter((j) => j.type === 'user').flatMap((j) 
 
 before(async () => {
   if (skip) return;
-  cwd = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'duet-live-')), 'live hub é');
+  cwd = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-live-')), 'live hub é');
   fs.mkdirSync(cwd);
   hub = await startHub();
 });
@@ -147,7 +147,7 @@ test('live agent: init lists the hub server as connected, and hides the approval
 
 test('live agent: a write asks the hub; deny leaves no file and the run ends with exit 0', { ...T, skip }, async (t) => {
   hub.requests.length = 0;
-  hub.policy = () => ({ behavior: 'deny', message: 'Denied in the duet hub (live test).' });
+  hub.policy = () => ({ behavior: 'deny', message: 'Denied in the entwine hub (live test).' });
   const r = await runClaude({ resume: true, prompt: 'Create the file made.txt containing exactly hub-ok. Use the Write tool. If it is denied, stop and say DENIED.' });
   saveFixture('deny', r.lines, { code: r.code, approveRequests: hub.requests });
   assert.equal(r.code, 0, r.stderr);
@@ -209,10 +209,10 @@ test('live agent: --resume with an unknown session id fails in a recognizable wa
   assert.equal(result(r.json)?.is_error, true);
 });
 
-// Opt-in (about 7 minutes): DUET_LIVE_LONG=1. Proves Claude Code waits past the MCP SDK's default
+// Opt-in (about 7 minutes): ENTWINE_LIVE_LONG=1. Proves Claude Code waits past the MCP SDK's default
 // tool timeout for the permission prompt when MCP_TOOL_TIMEOUT is set, and that the bridge waits too.
 const LONG_MS = 6 * 60_000;
-test('live agent: an approval answered after 6 minutes still lands', { timeout: LONG_MS + 300_000, skip: skip || (process.env.DUET_LIVE_LONG ? false : 'set DUET_LIVE_LONG=1 to run the 6-minute wait') }, async () => {
+test('live agent: an approval answered after 6 minutes still lands', { timeout: LONG_MS + 300_000, skip: skip || (process.env.ENTWINE_LIVE_LONG ? false : 'set ENTWINE_LIVE_LONG=1 to run the 6-minute wait') }, async () => {
   hub.requests.length = 0;
   hub.policy = () => null; // hold
   const started = Date.now();

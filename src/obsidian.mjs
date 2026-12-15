@@ -4,10 +4,10 @@ import path from 'node:path';
 /**
  * Export a session to an Obsidian vault: the joint synthesis and what's still contested, with
  * frontmatter. Not the raw transcript (that stays in the JSONL log, linked from the note).
- * Notes go to <vault>/duet/YYYY-MM-DD-<slug>.md, and a link is appended to <vault>/duet/Index.md.
+ * Notes go to <vault>/entwine/YYYY-MM-DD-<slug>.md, and a link is appended to <vault>/entwine/Index.md.
  */
 export function resolveVault(explicit, env = process.env) {
-  return explicit || env.DUET_VAULT || env.OBSIDIAN_VAULT_PATH || null;
+  return explicit || env.ENTWINE_VAULT || env.OBSIDIAN_VAULT_PATH || null;
 }
 
 export function slugify(s, max = 60) {
@@ -43,14 +43,14 @@ export function buildNote(transcript, { now = new Date() } = {}) {
     '---',
     `title: ${yaml(title)}`,
     `date: ${now.toISOString().slice(0, 10)}`,
-    'type: duet-session',
+    'type: entwine-session',
     'participants: [claude, grok]',
     `models: [${models.map(yaml).join(', ')}]`,
     `rounds: ${rounds}`,
     `outcome: ${yaml(synth.meta.kind === 'judge' ? 'blind-judge' : conv?.meta.status ?? 'synthesized')}`,
     `billed_usd: ${billed.toFixed(4)}`,
     ...(transcript.file ? [`transcript: ${yaml(path.resolve(transcript.file))}`] : []),
-    'tags: [duet]',
+    'tags: [entwine]',
     '---',
   ];
   const body = [
@@ -64,17 +64,17 @@ export function buildNote(transcript, { now = new Date() } = {}) {
     '',
     synth.meta.kind === 'judge' ? `## Blind review (${synth.meta.judge}, teammates relabeled A/B: A = ${synth.meta.mapping?.A}, B = ${synth.meta.mapping?.B})\n\n${synth.meta.summaryText}` : synth.meta.summaryText,
     '',
-    `_Exported by duet. The full transcript stays in the session log${transcript.file ? `: \`${path.resolve(transcript.file)}\`` : ''}._`,
+    `_Exported by entwine. The full transcript stays in the session log${transcript.file ? `: \`${path.resolve(transcript.file)}\`` : ''}._`,
     '',
   ].join('\n');
   return { title, body };
 }
 
 export function exportToVault({ vault, transcript, now = new Date() }) {
-  if (!vault) throw new Error('no vault: pass --vault "<path>", or set OBSIDIAN_VAULT_PATH (or DUET_VAULT)');
+  if (!vault) throw new Error('no vault: pass --vault "<path>", or set OBSIDIAN_VAULT_PATH (or ENTWINE_VAULT)');
   if (!fs.existsSync(vault) || !fs.statSync(vault).isDirectory()) throw new Error(`vault folder not found: ${vault}`);
   const { title, body } = buildNote(transcript, { now });
-  const dir = path.join(vault, 'duet');
+  const dir = path.join(vault, 'entwine');
   fs.mkdirSync(dir, { recursive: true });
   const base = `${now.toISOString().slice(0, 10)}-${slugify(title)}`;
   let name = `${base}.md`;
@@ -82,8 +82,8 @@ export function exportToVault({ vault, transcript, now = new Date() }) {
   const file = path.join(dir, name);
   fs.writeFileSync(file, body, { flag: 'wx' }); // never overwrite an existing note
   const index = path.join(dir, 'Index.md');
-  if (!fs.existsSync(index)) fs.writeFileSync(index, '# duet sessions\n\n');
-  fs.appendFileSync(index, `- [[duet/${name.replace(/\.md$/, '')}|${title.replace(/[[\]|]/g, '')}]] (${now.toISOString().slice(0, 10)})\n`);
+  if (!fs.existsSync(index)) fs.writeFileSync(index, '# entwine sessions\n\n');
+  fs.appendFileSync(index, `- [[entwine/${name.replace(/\.md$/, '')}|${title.replace(/[[\]|]/g, '')}]] (${now.toISOString().slice(0, 10)})\n`);
   const isVault = fs.existsSync(path.join(vault, '.obsidian'));
   return { file, index, isVault };
 }

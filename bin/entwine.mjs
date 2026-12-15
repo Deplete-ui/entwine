@@ -13,10 +13,13 @@ import { runDoctor } from '../src/doctor.mjs';
 import { Budget } from '../src/budget.mjs';
 import { Keychain, resolveKey, KEYS } from '../src/keychain.mjs';
 import { exportToVault, resolveVault } from '../src/obsidian.mjs';
+import { legacyEnv } from '../src/home.mjs';
+
+legacyEnv(); // LEGACY settings (DUET_*) still count, before any is read
 
 // Node's fetch ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 is set at startup. Behind a proxy
 // (corporate network, cloud sandbox) that silently breaks the Grok lane, so re-launch once with it.
-if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY && !process.env.DUET_NO_REEXEC) {
+if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY && !process.env.ENTWINE_NO_REEXEC) {
   const [maj, min] = process.versions.node.split('.').map(Number);
   const quiet = maj > 21 || (maj === 21 && min >= 3) || (maj === 20 && min >= 11) ? ['--disable-warning=UNDICI-EHPA'] : [];
   const child = spawn(process.execPath, [...quiet, ...process.execArgv, ...process.argv.slice(1)], {
@@ -29,7 +32,7 @@ if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_US
 }
 
 const HELP = `
-duet — Claude and Grok as teammates in one terminal
+entwine — Claude and Grok as teammates in one terminal
 
   <message>              send to the default target (both, unless changed)
   @claude / @grok <msg>  send to one teammate
@@ -39,7 +42,7 @@ duet — Claude and Grok as teammates in one terminal
                          where both answer each other in parallel, then a joint synthesis
                          (default N=2; /debate is an alias)
   /review <claude|grok>  that teammate reviews the other's latest answer and builds on it
-  /synth                 joint synthesis: both write one independently, duet merges and credits
+  /synth                 joint synthesis: both write one independently, entwine merges and credits
   /synth judge           opt-in neutral review: fresh context, teammates relabeled A/B,
                          and the judge role rotates between the two models
   /trim [--no-summary]   drop old context in one logged cut, keeping a rotating-teammate summary
@@ -54,17 +57,17 @@ duet — Claude and Grok as teammates in one terminal
   /history               print the transcript
   /help, /quit           (Ctrl-C cancels a running turn; at the prompt it exits)
 
-  One-shot:  duet "question"                 (asks both, prints, exits)
-             duet --collab 2 "topic"         (runs a collaboration non-interactively)
+  One-shot:  entwine "question"                 (asks both, prints, exits)
+             entwine --collab 2 "topic"         (runs a collaboration non-interactively)
   Options:   --max-usd <n>   cap billed spend (xAI; Claude too if it uses an API key)
              --obsidian [--vault <path>]   after a one-shot run, export to the vault
-                             (vault: --vault, DUET_VAULT or OBSIDIAN_VAULT_PATH)
+                             (vault: --vault, ENTWINE_VAULT or OBSIDIAN_VAULT_PATH)
              --no-panes      status line + Tab instead of side-by-side panes
              --resume <session.jsonl>   --out <file.jsonl>   --to <claude|grok|both>
-  App:       duet serve [--port N]     the desktop app's screen, in your browser
-  Keys:      duet key set xai | duet key status | duet key delete xai
+  App:       entwine serve [--port N]     the desktop app's screen, in your browser
+  Keys:      entwine key set xai | entwine key status | entwine key delete xai
              (stored in the OS keychain; XAI_API_KEY in the environment overrides it)
-  Diagnose:  duet doctor
+  Diagnose:  entwine doctor
 `;
 
 /** Read a secret without echoing it (TTY), or from piped stdin. */
@@ -106,7 +109,7 @@ async function keyCommand([op, name = 'xai']) {
     process.stdout.write(`${name}: ${r.source ? `set (from ${r.source === 'env' ? KEYS[name] + ' env var' : kc.backend}), ${r.value.length} chars` : 'not set'}\nkeychain: ${kc.backend}${problem ? ` (unavailable: ${problem})` : ''}\n`);
     return 0;
   }
-  if (problem) { process.stderr.write(`no usable keychain: ${problem}.\nduet will not write keys to a plaintext file. Set ${KEYS[name]} in your environment instead.\n`); return 1; }
+  if (problem) { process.stderr.write(`no usable keychain: ${problem}.\nentwine will not write keys to a plaintext file. Set ${KEYS[name]} in your environment instead.\n`); return 1; }
   if (op === 'set') {
     const v = await readSecret(`Paste your ${name} API key (input hidden): `);
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) {
@@ -115,11 +118,11 @@ async function keyCommand([op, name = 'xai']) {
     }
     if (name === 'xai' && !v.startsWith('xai-')) process.stderr.write('warning: xAI secret keys start with "xai-"; storing it anyway\n');
     kc.set(name, v);
-    process.stdout.write(`stored in ${kc.backend} as service "duet", account "${name}"\n`);
+    process.stdout.write(`stored in ${kc.backend} as service "entwine", account "${name}"\n`);
     return 0;
   }
   if (op === 'delete') { process.stdout.write(kc.delete(name) ? 'deleted\n' : 'nothing to delete\n'); return 0; }
-  process.stderr.write('usage: duet key set|status|delete [xai]\n');
+  process.stderr.write('usage: entwine key set|status|delete [xai]\n');
   return 2;
 }
 
@@ -150,7 +153,7 @@ if (argv.positional[0] === 'serve' && argv.positional.length === 1) {
   const { Engine } = await import('../src/engine.mjs');
   const { startServer } = await import('../src/server.mjs');
   const s = await startServer({ engine: new Engine(), port: Number.isInteger(argv.port) ? argv.port : 0 });
-  process.stdout.write(`duet is running. Open this link (it carries a one-time token, so keep it private):\n  ${s.url}\nCtrl-C to stop.\n`);
+  process.stdout.write(`entwine is running. Open this link (it carries a one-time token, so keep it private):\n  ${s.url}\nCtrl-C to stop.\n`);
   process.on('SIGINT', () => s.close().then(() => process.exit(0)));
   await new Promise(() => {});
 }
@@ -159,12 +162,12 @@ if (argv.positional[0] === 'doctor' && argv.positional.length === 1) {
   process.exit(runDoctor({ grokModel }) ? 0 : 1);
 }
 
-const providers = process.env.DUET_MOCK
+const providers = process.env.ENTWINE_MOCK
   ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
   : { claude: new ClaudeCodeProvider(), grok: new XaiProvider({ apiKey: resolveKey('xai').value ?? undefined }) };
 
 const transcript = argv.resume ? Transcript.open(argv.resume) : new Transcript({ file: argv.out || Transcript.defaultFile() });
-const budget = new Budget({ maxUsd: Number.isFinite(argv.maxUsd) ? argv.maxUsd : Number(process.env.DUET_MAX_USD || Infinity) });
+const budget = new Budget({ maxUsd: Number.isFinite(argv.maxUsd) ? argv.maxUsd : Number(process.env.ENTWINE_MAX_USD || Infinity) });
 const orch = new Orchestrator({ providers, transcript, budget, ...(argv.noPanes ? { panes: false } : {}) });
 let defaultTargets = argv.to ? parseInput(`@${argv.to} x`).targets : [...AGENTS];
 
@@ -205,7 +208,7 @@ function completer(line) {
 }
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY, completer: process.stdin.isTTY ? completer : undefined });
 const prompt = () => {
-  rl.setPrompt(color('dim', `duet[${defaultTargets.length > 1 ? 'both' : defaultTargets[0]}]> `, process.stdout.isTTY));
+  rl.setPrompt(color('dim', `entwine[${defaultTargets.length > 1 ? 'both' : defaultTargets[0]}]> `, process.stdout.isTTY));
   rl.prompt();
 };
 rl.on('SIGINT', () => {
@@ -220,7 +223,7 @@ rl.on('close', () => {
   });
 });
 
-process.stdout.write(color('dim', `duet · claude ⇄ grok · /help for commands · log: ${transcript.file}\n`, process.stdout.isTTY));
+process.stdout.write(color('dim', `entwine · claude ⇄ grok · /help for commands · log: ${transcript.file}\n`, process.stdout.isTTY));
 prompt();
 
 rl.on('line', (line) => {
@@ -271,7 +274,7 @@ async function handle(line) {
     }
     case 'export': {
       if (a.args[0] === 'obsidian') { obsidianExport(); return; }
-      const f = a.args[0] || 'duet-transcript.md';
+      const f = a.args[0] || 'entwine-transcript.md';
       fs.writeFileSync(f, transcript.toMarkdown());
       process.stdout.write(`wrote ${f}\n`);
       return;
@@ -279,7 +282,7 @@ async function handle(line) {
     case 'trim': {
       const n = await orch.trim({ summarize: !a.args.includes('--no-summary') });
       const over = transcript.contextChars() > orch.maxContextChars;
-      if (n && over) process.stdout.write(color('red', `still over the limit: the newest turn alone is too large to keep. /export and start a fresh session, or raise DUET_MAX_CONTEXT_CHARS.\n`, process.stdout.isTTY));
+      if (n && over) process.stdout.write(color('red', `still over the limit: the newest turn alone is too large to keep. /export and start a fresh session, or raise ENTWINE_MAX_CONTEXT_CHARS.\n`, process.stdout.isTTY));
       process.stdout.write(n ? `trimmed ${n.meta.droppedTurns} turn(s), ${n.meta.droppedChars.toLocaleString()} chars${n.meta.summaryBy ? `, summary by ${n.meta.summaryBy}` : ''}; context now ${transcript.contextChars().toLocaleString()} / ${orch.maxContextChars.toLocaleString()} chars\n` : 'nothing to trim\n');
       return;
     }

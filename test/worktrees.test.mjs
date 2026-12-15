@@ -8,7 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { gitRoot, ensureWorktree, commitAll, diffOf, mergeInto, removeWorktree, branchOf, whyNoBranch } from '../src/agents/worktrees.mjs';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-wt-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-wt-'));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 /** A repo in a folder named "repo é x" with one commit; identity set locally so tests don't depend on the user's. */
 function repo({ commit = true } = {}) {

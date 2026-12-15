@@ -13,7 +13,7 @@ import { Engine } from '../src/engine.mjs';
 import { startServer } from '../src/server.mjs';
 import { resolveClaude, shimTarget } from '../src/providers/claude-bin.mjs';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-desk-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-desk-'));
 const mocks = () => ({ claude: new MockProvider('claude', { delayMs: 1 }), grok: new MockProvider('grok', { delayMs: 1 }) });
 const fakeKeychain = (problem = null) => ({ backend: 'fake', v: null, unavailable: () => problem, set(_n, v) { this.v = v; }, get() { return this.v; } });
 const engine = (o = {}) => new Engine({ providers: mocks(), home: tmp(), keychain: fakeKeychain(), ...o });
@@ -159,7 +159,7 @@ test('server: token gate, cookie handoff, host and origin checks, JSON only', as
   assert.equal((await req(s.port, { path: '/app?k=wrong' })).status, 401);
   const handoff = await req(s.port, { path: `/app?k=${s.token}` });
   assert.equal(handoff.status, 302);
-  assert.match(handoff.headers['set-cookie'][0], /duet_token=.+; HttpOnly; SameSite=Strict/);
+  assert.match(handoff.headers['set-cookie'][0], /entwine_token=.+; HttpOnly; SameSite=Strict/);
   const cookie = handoff.headers['set-cookie'][0].split(';')[0];
   const page = await req(s.port, { headers: { cookie } });
   assert.equal(page.status, 200);
@@ -225,8 +225,8 @@ test('resolveClaude: Windows npm .cmd shim runs its cli.js with Node, or with El
   assert.equal(cli.command, 'C:\\node\\node.exe');
   assert.match(cli.prefix[0], /claude-code\\cli\.js$/);
   assert.deepEqual(cli.env, {});
-  const app = resolveClaude({ ...base, execPath: 'C:\\Program Files\\duet\\duet.exe', electron: true });
-  assert.equal(app.command, 'C:\\Program Files\\duet\\duet.exe');
+  const app = resolveClaude({ ...base, execPath: 'C:\\Program Files\\entwine\\entwine.exe', electron: true });
+  assert.equal(app.command, 'C:\\Program Files\\entwine\\entwine.exe');
   assert.deepEqual(app.env, { ELECTRON_RUN_AS_NODE: '1' });
   // found via %APPDATA% even with an empty PATH (Start-menu launch)
   const gui = resolveClaude({ ...base, env: { APPDATA: 'C:\\Users\\me\\AppData\\Roaming' } });
@@ -239,8 +239,8 @@ test('resolveClaude: a desktop app with a bare PATH still finds the native insta
   assert.equal(r.source, 'known location');
 });
 
-test('resolveClaude: DUET_CLAUDE_BIN wins; nothing found falls back to "claude" and says so', () => {
-  assert.equal(resolveClaude({ platform: 'linux', env: { DUET_CLAUDE_BIN: 'my-claude', PATH: '/x' }, exists: () => false }).command, 'my-claude');
+test('resolveClaude: ENTWINE_CLAUDE_BIN wins; nothing found falls back to "claude" and says so', () => {
+  assert.equal(resolveClaude({ platform: 'linux', env: { ENTWINE_CLAUDE_BIN: 'my-claude', PATH: '/x' }, exists: () => false }).command, 'my-claude');
   const none = resolveClaude({ platform: 'linux', env: { PATH: '/x' }, home: '/h', exists: () => false });
   assert.equal(none.command, 'claude');
   assert.equal(none.missing, true);

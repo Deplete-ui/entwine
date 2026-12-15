@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const KEEP_BYTES = 16 * 1024;
 const KILL_GRACE_MS = 3000; // after a kill, stop waiting for pipes a stray grandchild still holds
-const SECRET_ENV = /^(XAI_|DUET_|ANTHROPIC_|CLAUDE_CODE_OAUTH)|GROK/i;
+const SECRET_ENV = /^(XAI_|ENTWINE_|DUET_|ANTHROPIC_|CLAUDE_CODE_OAUTH)|GROK/i; // LEGACY: DUET_ too
 
 /**
  * Kill `child` and everything it started: taskkill /T /F on Windows; elsewhere SIGTERM to its

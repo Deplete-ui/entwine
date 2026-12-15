@@ -5,17 +5,17 @@
  *
  * Rules:
  * - Strip a leading self-label ("[claude]:", "claude:", "<you>") on the first line.
- * - Cut the reply at the first line that *starts* with another participant's label or a duet
+ * - Cut the reply at the first line that *starts* with another participant's label or a entwine
  *   structural tag, but only outside fenced code blocks and outside Markdown quote lines.
  *   A tag in the middle of a line, inside ``` fences, or in a "> " quote is legitimate quoting.
  */
-const NAMES = ['claude', 'grok', 'user', 'duet directive', 'duet notice', 'system'];
+const NAMES = ['claude', 'grok', 'user', 'entwine directive', 'entwine notice', 'system'];
 
 function speakerAt(line) {
   const s = line.trimStart();
   let m = s.match(/^\[([a-z ]+)\]\s*:?/i);
   if (m && NAMES.includes(m[1].toLowerCase())) return m[1].toLowerCase();
-  m = s.match(/^<(user|you|peer|duet-directive|duet-notice|transcript)\b[^>]*>/i);
+  m = s.match(/^<(user|you|peer|entwine-directive|entwine-notice|transcript)\b[^>]*>/i);
   if (m) return `<${m[1].toLowerCase()}>`;
   return null;
 }

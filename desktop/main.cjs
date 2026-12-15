@@ -1,4 +1,4 @@
-// duet desktop: an Electron window onto the duet engine.
+// entwine desktop: an Electron window onto the entwine engine.
 //
 // The engine (the same code the CLI runs) starts in this main process behind a loopback-only
 // server with a random per-launch token. The window is a plain, sandboxed web page: no Node in
@@ -28,7 +28,7 @@ async function boot() {
     height: 860,
     minWidth: 720,
     minHeight: 520,
-    title: 'duet',
+    title: 'entwine',
     show: false,
     autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e1116' : '#ffffff',
@@ -67,6 +67,6 @@ app.on('before-quit', (e) => {
 Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
 
 app.whenReady().then(boot).catch((err) => {
-  dialog.showErrorBox('duet could not start', String(err?.stack || err));
+  dialog.showErrorBox('entwine could not start', String(err?.stack || err));
   app.quit();
 });

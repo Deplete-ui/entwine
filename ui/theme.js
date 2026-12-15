@@ -1,5 +1,5 @@
 // The theme button: System follows the OS; Light and Dark override it. The choice is saved in
-// duet's settings (the app's port changes every launch, so browser storage would forget it).
+// entwine's settings (the app's port changes every launch, so browser storage would forget it).
 const ORDER = ['system', 'light', 'dark'];
 const NAMES = { system: 'System', light: 'Light', dark: 'Dark' };
 

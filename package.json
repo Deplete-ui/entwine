@@ -1,10 +1,10 @@
 {
-  "name": "duet",
+  "name": "entwine",
   "version": "0.1.0",
   "description": "One terminal, two models: chat with Claude (via your Claude Code login) and Grok (via the xAI API) in a shared transcript.",
   "type": "module",
   "bin": {
-    "duet": "bin/duet.mjs"
+    "entwine": "bin/entwine.mjs"
   },
   "engines": {
     "node": ">=20"

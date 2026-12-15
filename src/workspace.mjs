@@ -17,7 +17,7 @@ export class WorkspaceError extends Error {
 }
 
 /**
- * Projects and their thread files under one home folder (~/.duet by default).
+ * Projects and their thread files under one home folder (~/.entwine by default).
  * projects.json holds the registry (name and folder per project, never secrets); each project's
  * threads are JSONL files in projects/<id>/threads/. The built-in "chats" project maps to the
  * legacy sessions/ folder, so conversations from before projects existed keep working.

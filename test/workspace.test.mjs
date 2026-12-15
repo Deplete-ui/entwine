@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Workspace, WorkspaceError, summarizeThread, membersOf } from '../src/workspace.mjs';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-ws-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-ws-'));
 const folder = () => { const d = path.join(tmp(), 'my proj é'); fs.mkdirSync(d); return d; };
 const line = (o) => JSON.stringify(o) + '\n';
 const status = (fn) => { try { fn(); } catch (e) { assert.ok(e instanceof WorkspaceError, e.message); return e.status; } return null; };

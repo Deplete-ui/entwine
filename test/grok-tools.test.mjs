@@ -10,7 +10,7 @@ import { resolveInside, ConfineError } from '../src/agents/confine.mjs';
 import { runFileTool, TOOL_DEFS, READ_ONLY } from '../src/agents/grok-tools.mjs';
 
 const WIN = process.platform === 'win32';
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-tools-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-tools-'));
 const root = () => { const d = path.join(tmp(), 'proj é'); fs.mkdirSync(d); return d; };
 const real = (p) => fs.realpathSync.native(p);
 const link = (target, at) => fs.symlinkSync(target, at, WIN ? 'junction' : 'dir');
@@ -198,14 +198,14 @@ test('command: a failing command is an error result with its exit code', async (
 });
 
 test('command: the env carries no keys', () => {
-  const env = commandEnv({ XAI_API_KEY: 'k', XAI_BASE_URL: 'u', ANTHROPIC_API_KEY: 'a', CLAUDE_CODE_OAUTH_TOKEN: 'o', DUET_X: 'd', MY_GROK_KEY: 'g', PATH: 'p' });
+  const env = commandEnv({ XAI_API_KEY: 'k', XAI_BASE_URL: 'u', ANTHROPIC_API_KEY: 'a', CLAUDE_CODE_OAUTH_TOKEN: 'o', ENTWINE_X: 'd', MY_GROK_KEY: 'g', PATH: 'p' });
   assert.deepEqual(env, { PATH: 'p' });
 });
 
 test('command: the command itself sees no keys', async () => {
   process.env.XAI_API_KEY_TEST_ONLY = 'leak';
   try {
-    const r = await runCommand({ cwd: root(), command: `${NODE} -e "console.log(Object.keys(process.env).filter(k=>/XAI|GROK|DUET|ANTHROPIC/i.test(k)).join(',')||'none')"` });
+    const r = await runCommand({ cwd: root(), command: `${NODE} -e "console.log(Object.keys(process.env).filter(k=>/XAI|GROK|ENTWINE|ANTHROPIC/i.test(k)).join(',')||'none')"` });
     assert.equal(r.text.trim(), 'none');
   } finally { delete process.env.XAI_API_KEY_TEST_ONLY; }
 });

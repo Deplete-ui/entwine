@@ -37,7 +37,7 @@ const SUMMARY_SYSTEM = [
  * (TerminalView, attached when `out` is given); the desktop app's local server is another.
  */
 export class Orchestrator extends EventEmitter {
-  constructor({ providers, transcript, out = process.stdout, maxContextChars = Number(process.env.DUET_MAX_CONTEXT_CHARS || 200_000), budget = new Budget(), tty = out?.isTTY, panes = process.env.DUET_PANES !== '0' }) {
+  constructor({ providers, transcript, out = process.stdout, maxContextChars = Number(process.env.ENTWINE_MAX_CONTEXT_CHARS || 200_000), budget = new Budget(), tty = out?.isTTY, panes = process.env.ENTWINE_PANES !== '0' }) {
     super();
     this.providers = providers; // { claude, grok }
     this.transcript = transcript;
@@ -158,7 +158,7 @@ export class Orchestrator extends EventEmitter {
    * Collaboration: round 1 is blind (all teammates answer in parallel without seeing each other),
    * then each further round everyone responds to everyone's previous answers, again in parallel,
    * so nobody goes first or gets the last word. From round 2 each teammate posts a Positions
-   * block; duet diffs them (convergence), probes what's still contested, and stops early once
+   * block; entwine diffs them (convergence), probes what's still contested, and stops early once
    * nothing is, or once the budget can't cover another round. Ends in a joint synthesis that
    * carries the contested set.
    */
@@ -207,7 +207,7 @@ export class Orchestrator extends EventEmitter {
   }
 
   /**
-   * Both teammates write a synthesis independently and in parallel; duet merges them in code.
+   * Both teammates write a synthesis independently and in parallel; entwine merges them in code.
    * Falls back to one blind judge if the budget can't cover two syntheses.
    */
   async jointSynthesis({ contested = null } = {}) {
@@ -218,8 +218,8 @@ export class Orchestrator extends EventEmitter {
       this.#note(`${e.message}\nFalling back to a single blind judge, which costs about half as much.`);
       return this.judge();
     }
-    this.transcript.directive(`Joint synthesis: you are both writing, independently and in parallel, a synthesis of the whole discussion for the user. duet will merge your two syntheses mechanically and credit each of you, so write your own view of where things landed, not a reply to your teammate.\n${SYNTH_FORMAT}`, 'joint-synthesis');
-    this.#note('\nBoth teammates are writing independent syntheses; duet will merge them (full text goes to the log)…');
+    this.transcript.directive(`Joint synthesis: you are both writing, independently and in parallel, a synthesis of the whole discussion for the user. entwine will merge your two syntheses mechanically and credit each of you, so write your own view of where things landed, not a reply to your teammate.\n${SYNTH_FORMAT}`, 'joint-synthesis');
+    this.#note('\nBoth teammates are writing independent syntheses; entwine will merge them (full text goes to the log)…');
     const ok = await this.turn(AGENTS, { quiet: true, what: 'the joint synthesis' });
     if (ok.length < 2) return this.#paused('joint synthesis', ok);
     const texts = AGENTS.map((n) => this.transcript.lastBy(n).text);
@@ -232,12 +232,12 @@ export class Orchestrator extends EventEmitter {
     const md = renderMerged(merged, { names: AGENTS, contested });
     this.emit('output', { kind: 'merged', text: md });
     // Model-written bullets travel as quoted data (<summary>), never with app authority.
-    this.transcript.notice('duet merged both teammates\' independent syntheses. The merged result follows.', { kind: 'merged-synthesis', summaryText: md, summaryBy: AGENTS.join('+') });
+    this.transcript.notice('entwine merged both teammates\' independent syntheses. The merged result follows.', { kind: 'merged-synthesis', summaryText: md, summaryBy: AGENTS.join('+') });
     return ok;
   }
 
   /**
-   * Opt-in neutral review: a fresh-context call (no duet persona, no memory of arguing) with
+   * Opt-in neutral review: a fresh-context call (no entwine persona, no memory of arguing) with
    * the teammates relabeled A/B by a coin flip derived from the log (reproducible). The judge
    * role rotates between the models, so neither is the standing judge. The mapping is logged
    * before the call.
@@ -255,7 +255,7 @@ export class Orchestrator extends EventEmitter {
       // Earlier verdicts carry an old A/B mapping; showing them would garble or leak this one.
       .filter((e) => e.author !== 'directive' && e.meta?.kind !== 'judge')
       .map((e) => {
-        const who = AGENTS.includes(e.author) ? label[e.author] : e.author === 'user' ? 'User' : 'duet';
+        const who = AGENTS.includes(e.author) ? label[e.author] : e.author === 'user' ? 'User' : 'entwine';
         const text = e.meta?.summaryText ? `${e.text}\n${e.meta.summaryText}` : e.text;
         return `<turn speaker="${who}">\n${anon(escapeUntrusted(text))}\n</turn>`;
       })
@@ -283,7 +283,7 @@ export class Orchestrator extends EventEmitter {
     const body = plan.dropped
       .map((e) => (e.author === 'notice'
         ? (e.meta?.summaryText ? `<earlier-summary>\n${escapeUntrusted(e.meta.summaryText)}\n</earlier-summary>` : '')
-        : `<turn speaker="${e.author === 'directive' ? 'duet' : e.author}">\n${e.author === 'user' ? e.text : escapeUntrusted(e.text)}\n</turn>`))
+        : `<turn speaker="${e.author === 'directive' ? 'entwine' : e.author}">\n${e.author === 'user' ? e.text : escapeUntrusted(e.text)}\n</turn>`))
       .filter(Boolean)
       .join('\n\n');
     try {

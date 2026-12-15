@@ -64,7 +64,7 @@ test('merge: shared points credited to both, one-sided points credited to their 
   assert.equal(m.plan.shared.length, 1);
   assert.deepEqual(m.plan.only.map((o) => o.by), ['claude', 'grok']);
   const md = renderMerged(m);
-  assert.match(md, /Merged by duet/);
+  assert.match(md, /Merged by entwine/);
   assert.match(md, /Track payload sizes per client _\(claude only\)_/);
   assert.match(md, /Revisit GraphQL after measured over-fetching _\(grok only\)_/);
 });

@@ -10,7 +10,7 @@ import { runGrokTask, MAX_TOOL_CALLS, historyFrom } from '../src/agents/grok-age
 import { fakeXai, chunks, MODEL } from './fixtures/fake-xai.mjs';
 
 const KEY = 'xai-TESTKEY-0123456789abcdef';
-const root = () => { const d = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'duet-grok-')), 'proj é'); fs.mkdirSync(d); return d; };
+const root = () => { const d = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-grok-')), 'proj é'); fs.mkdirSync(d); return d; };
 const allow = async () => ({ behavior: 'allow' });
 const OPEN = { canSpend: () => true, capped: false };
 

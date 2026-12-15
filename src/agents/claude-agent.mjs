@@ -71,7 +71,7 @@ export function parseAgentLine(j, state) {
  * `{ type: 'exit', code, stderr }`; `stop()` kills the whole process tree and resolves once it is gone.
  */
 export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-agent-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-agent-'));
   const mcpConfigFile = path.join(dir, 'mcp.json');
   // In the desktop app process.execPath is electron.exe: it runs the bridge as plain Node only with ELECTRON_RUN_AS_NODE.
   const env = { HUB_APPROVE_URL: approve.url, HUB_APPROVE_TOKEN: approve.token, ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };

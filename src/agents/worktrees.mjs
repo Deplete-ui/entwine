@@ -8,9 +8,10 @@ import { commandEnv } from './command.mjs';
 
 const GIT_MS = 60_000;
 const BASE = ['-c', 'core.quotepath=off']; // file names as they are (é), not octal-escaped
-const FALLBACK_ID = ['-c', 'user.name=duet', '-c', 'user.email=duet@localhost'];
+const FALLBACK_ID = ['-c', 'user.name=entwine', '-c', 'user.email=entwine@localhost'];
 const PLAIN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv']; // the patch itself, whatever the user's git config adds
-const READY = 'duet-ready'; // in a worktree's git dir once its checkout is complete
+const READY = 'entwine-ready'; // in a worktree's git dir once its checkout is complete
+const LEGACY_READY = 'duet-ready'; // LEGACY: the same mark, made before the rename
 
 export class GitError extends Error {}
 
@@ -79,8 +80,9 @@ export async function ensureWorktree({ folder, home, projectId, threadId, agent 
     await must(root, (await hasBranch(root, branch)) ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, 'HEAD']);
   }
   // an add cut off before its checkout finished (a quit, a crash) leaves files missing: finish it before anyone commits there
-  const marker = path.join((await must(wt, ['rev-parse', '--absolute-git-dir'])).trim(), READY);
-  if (!fs.existsSync(marker)) {
+  const gitDir = (await must(wt, ['rev-parse', '--absolute-git-dir'])).trim();
+  const marker = path.join(gitDir, READY);
+  if (!fs.existsSync(marker) && !fs.existsSync(path.join(gitDir, LEGACY_READY))) {
     await must(wt, ['reset', '--hard', '-q', 'HEAD']);
     fs.writeFileSync(marker, '');
   }

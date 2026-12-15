@@ -3,7 +3,7 @@ import { similarity, SAME } from './merge.mjs';
 /**
  * Convergence detection across N teammates, done in code.
  *
- * From round 2 on, each teammate ends its answer with a "### Positions" block. duet diffs the
+ * From round 2 on, each teammate ends its answer with a "### Positions" block. entwine diffs the
  * blocks: the contested set is every DISAGREE point, deduplicated across teammates. The group
  * has converged when every teammate posted a block and none disputes anything. A teammate that
  * omits the block counts as "unknown", which never triggers an early stop.

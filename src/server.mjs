@@ -31,7 +31,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
   const tokenBuf = Buffer.from(token);
   const authed = (req) => {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
-    const cookie = /(?:^|;\s*)duet_token=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+    const cookie = /(?:^|;\s*)entwine_token=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
     const got = Buffer.from(bearer ?? cookie ?? '');
     return got.length === tokenBuf.length && crypto.timingSafeEqual(got, tokenBuf);
   };
@@ -74,11 +74,11 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
       if (req.method === 'GET' && url.pathname === '/app') {
         const k = Buffer.from(url.searchParams.get('k') ?? '');
         if (k.length !== tokenBuf.length || !crypto.timingSafeEqual(k, tokenBuf)) return send(401, 'bad or missing token');
-        return send(302, '', { location: '/', 'set-cookie': `duet_token=${token}; HttpOnly; SameSite=Strict; Path=/` });
+        return send(302, '', { location: '/', 'set-cookie': `entwine_token=${token}; HttpOnly; SameSite=Strict; Path=/` });
       }
       // An agent run's approval bridge. Its own per-run token, never the UI's; a held request until the user answers.
       if (url.pathname === '/agent/approve') return await agentApprove(req, res, send);
-      if (!authed(req)) return send(401, 'duet: open this through the duet app (or the link `duet serve` printed).');
+      if (!authed(req)) return send(401, 'entwine: open this through the entwine app (or the link `entwine serve` printed).');
 
       if (req.method === 'GET' && STATIC[url.pathname]) {
         const [file, type] = STATIC[url.pathname];

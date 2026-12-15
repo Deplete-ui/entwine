@@ -15,12 +15,12 @@ import { resolveClaude } from './claude-bin.mjs';
 export class ClaudeCodeProvider {
   // Empty scratch cwd: no project CLAUDE.md or local context leaks into the chat lane.
   // `bin` given: run exactly that. Otherwise find it (PATH, installer locations, Windows shims).
-  constructor({ bin = null, model = process.env.DUET_CLAUDE_MODEL || null, cwd = null, spawnFn = spawn } = {}) {
+  constructor({ bin = null, model = process.env.ENTWINE_CLAUDE_MODEL || null, cwd = null, spawnFn = spawn } = {}) {
     this.name = 'claude';
     this.launch = bin ? { command: bin, prefix: [], env: {}, path: bin, source: 'option' } : resolveClaude();
     this.bin = this.launch.path;
     this.model = model;
-    this.cwd = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'duet-claude-'));
+    this.cwd = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-claude-'));
     this.spawnFn = spawnFn; // injectable for tests
     this.billed = null; // unknown until the CLI's init event says how it authenticates
     this.rate = null; // observed USD per input/output token, for budget projections
@@ -49,7 +49,7 @@ export class ClaudeCodeProvider {
     return this.#run(this.args(), projectPrompt(events, 'claude'), signal);
   }
 
-  /** Fresh-context call: no transcript, no duet persona. Used for summaries and blind judging. */
+  /** Fresh-context call: no transcript, no entwine persona. Used for summaries and blind judging. */
   complete(prompt, { system, signal } = {}) {
     return this.#run(this.args(system), prompt, signal);
   }
@@ -129,9 +129,9 @@ function isToolUse(j) {
   return false;
 }
 
-/** The child inherits our env minus other providers' secrets and duet's own config. */
+/** The child inherits our env minus other providers' secrets and entwine's own config. */
 export function childEnv(env = process.env) {
   const out = { ...env };
-  for (const k of Object.keys(out)) if (/^(XAI_|DUET_)/.test(k) || /GROK/i.test(k)) delete out[k];
+  for (const k of Object.keys(out)) if (/^(XAI_|ENTWINE_|DUET_)/.test(k) || /GROK/i.test(k)) delete out[k]; // LEGACY: duet's settings too
   return out;
 }

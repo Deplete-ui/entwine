@@ -3,12 +3,12 @@ import { Keychain, resolveKey, findPlaintextKeys } from './keychain.mjs';
 import { resolveClaude } from './providers/claude-bin.mjs';
 
 /**
- * `duet doctor`: tells a bad key from a bad transport from a bad model, without ever printing
+ * `entwine doctor`: tells a bad key from a bad transport from a bad model, without ever printing
  * the key. The probe runs in child processes so it can try /v1/models both directly and through
  * HTTPS_PROXY (Node's fetch only honors the proxy with NODE_USE_ENV_PROXY=1, fixed at startup).
  */
 const PROBE = `
-const r = await fetch(process.env.DUET_PROBE_URL, { headers: { authorization: 'Bearer ' + (process.env.XAI_API_KEY ?? '') } })
+const r = await fetch(process.env.ENTWINE_PROBE_URL, { headers: { authorization: 'Bearer ' + (process.env.XAI_API_KEY ?? '') } })
   .then(async (res) => ({ status: res.status, body: await res.text() }))
   .catch((e) => ({ status: 0, body: String(e.cause?.code ?? e.message) }));
 let ids = null;
@@ -17,7 +17,7 @@ process.stdout.write(JSON.stringify({ status: r.status, error: ids ? null : r.bo
 `;
 
 function probe(baseUrl, viaProxy, key, env = process.env) {
-  const childEnv = { ...env, XAI_API_KEY: key ?? '', DUET_PROBE_URL: `${baseUrl}/models`, NODE_NO_WARNINGS: '1' };
+  const childEnv = { ...env, XAI_API_KEY: key ?? '', ENTWINE_PROBE_URL: `${baseUrl}/models`, NODE_NO_WARNINGS: '1' };
   if (viaProxy) childEnv.NODE_USE_ENV_PROXY = '1';
   else delete childEnv.NODE_USE_ENV_PROXY;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', PROBE], { env: childEnv, encoding: 'utf8', timeout: 20_000 });
@@ -44,15 +44,15 @@ export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = proce
   const v = spawnSync(claude.command, [...claude.prefix, '--version'], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, ...claude.env }, windowsHide: true });
   const cliOk = v.status === 0;
   const where = claude.missing ? 'not found on PATH or in the usual install locations' : `${claude.via ?? claude.path} (${claude.source}${claude.via ? `, runs ${claude.prefix[0] ?? claude.command}` : ''})`;
-  say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()} at ${where}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}); ${where}. Install Claude Code and sign in, or set DUET_CLAUDE_BIN to its full path.`);
+  say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()} at ${where}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}); ${where}. Install Claude Code and sign in, or set ENTWINE_CLAUDE_BIN to its full path.`);
   healthy &&= cliOk;
 
   const kcProblem = keychain.unavailable();
   say(kcProblem ? null : true, `keychain: ${keychain.backend}${kcProblem ? ` unavailable: ${kcProblem}` : ''}`);
   const resolved = resolveKey('xai', { keychain });
   const key = describeKey(resolved.value ?? undefined);
-  say(key.ok, `${key.line}${resolved.source ? ` (from ${resolved.source === 'env' ? 'the XAI_API_KEY env var, an explicit override' : 'the OS keychain'})` : ' (store one with: duet key set xai)'}`);
-  for (const f of findPlaintextKeys()) say(false, `plaintext xAI key found in ${f}. Move it with \`duet key set xai\`, then delete that line.`);
+  say(key.ok, `${key.line}${resolved.source ? ` (from ${resolved.source === 'env' ? 'the XAI_API_KEY env var, an explicit override' : 'the OS keychain'})` : ' (store one with: entwine key set xai)'}`);
+  for (const f of findPlaintextKeys()) say(false, `plaintext xAI key found in ${f}. Move it with \`entwine key set xai\`, then delete that line.`);
 
   const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   const routes = hasProxy ? [['direct', false], ['via proxy', true]] : [['direct', false]];
@@ -63,7 +63,7 @@ export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = proce
     say(ok, `GET ${baseUrl}/models (${label}): ${r.status || 'no connection'}${r.error ? ` — ${r.error}` : ''}`);
     if (ok) models ??= r.ids;
   }
-  if (hasProxy && models && !process.env.NODE_USE_ENV_PROXY) say(null, 'duet re-launches itself with NODE_USE_ENV_PROXY=1 when HTTPS_PROXY is set, so the proxy route is the one it uses.');
+  if (hasProxy && models && !process.env.NODE_USE_ENV_PROXY) say(null, 'entwine re-launches itself with NODE_USE_ENV_PROXY=1 when HTTPS_PROXY is set, so the proxy route is the one it uses.');
   if (!models) {
     healthy = false;
     say(null, 'Every route failed. 400/401 = the key is wrong or has no API access (a SuperGrok plan does not include API credits; get a key at console.x.ai). If only one route works, it is a transport problem, not the key.');

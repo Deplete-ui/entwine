@@ -1,4 +1,4 @@
-/** Offline provider for tests and demos (DUET_MOCK=1). Streams a canned reply word by word. */
+/** Offline provider for tests and demos (ENTWINE_MOCK=1). Streams a canned reply word by word. */
 export class MockProvider {
   constructor(name, { delayMs = 5, reply } = {}) {
     this.name = name;

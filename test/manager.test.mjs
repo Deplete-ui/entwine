@@ -14,7 +14,7 @@ import { Transcript } from '../src/transcript.mjs';
 import { Budget } from '../src/budget.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'claude-agent');
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-mgr-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-mgr-'));
 const folder = () => { const d = path.join(tmp(), 'proj é'); fs.mkdirSync(d); return d; };
 
 /** The fixture's parsed events, ending with the exit the CLI gave. */

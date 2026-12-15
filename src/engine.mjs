@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import os from 'node:os';
+import { defaultHome, legacyEnv } from './home.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Transcript, AGENTS } from './transcript.mjs';
@@ -24,13 +24,15 @@ const SESSION_FILE = /^[\w.-]+\.jsonl$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * duet without a terminal: one engine for any view (the desktop app, a browser tab).
+ * entwine without a terminal: one engine for any view (the desktop app, a browser tab).
  * Owns the providers, the budget, the current session and its orchestrator, runs one command at
  * a time, and re-emits everything as `event` (type, data) for the view to draw.
- * Settings that aren't secrets live in ~/.duet/config.json; keys only in the OS keychain.
+ * Settings that aren't secrets live in ~/.entwine/config.json; keys only in the OS keychain.
  */
+legacyEnv(); // before any setting is read
+
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = path.join(os.homedir(), '.duet'), keychain = new Keychain(), mock = Boolean(process.env.DUET_MOCK), runTask = runAgentTask, lanes = null } = {}) {
+  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null } = {}) {
     super();
     this.home = home;
     this.sessionsDir = path.join(home, 'sessions');
@@ -42,7 +44,7 @@ export class Engine extends EventEmitter {
       : { claude: new ClaudeCodeProvider(), grok: new XaiProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined }) });
     if (this.config.claudeModel) this.providers.claude.model = this.config.claudeModel;
     if (this.config.grokModel) this.providers.grok.model = this.config.grokModel;
-    this.budget = new Budget({ maxUsd: this.config.maxUsd ?? Number(process.env.DUET_MAX_USD || Infinity) });
+    this.budget = new Budget({ maxUsd: this.config.maxUsd ?? Number(process.env.ENTWINE_MAX_USD || Infinity) });
     this.task = null; // the running command, if any
     this.workspace = new Workspace({ home });
     this.project = 'chats';
@@ -297,7 +299,7 @@ export class Engine extends EventEmitter {
     if (UUID.test(v)) throw new HttpError(400, 'That is a key ID, not the secret key. The secret starts with "xai-" and is shown once, when you create the key at console.x.ai.');
     if (!v) throw new HttpError(400, 'empty key');
     const problem = this.keychain.unavailable();
-    if (problem) throw new HttpError(503, `No usable keychain (${problem}). duet will not write keys to a plaintext file.`);
+    if (problem) throw new HttpError(503, `No usable keychain (${problem}). entwine will not write keys to a plaintext file.`);
     this.keychain.set('xai', v);
     if (this.providers.grok instanceof XaiProvider) this.providers.grok.apiKey = v;
     this.#send('state', this.state());

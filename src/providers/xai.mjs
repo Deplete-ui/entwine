@@ -11,8 +11,8 @@ const PRICE_TIMEOUT_MS = 10_000; // a /models lookup still unanswered after this
 export class XaiProvider {
   constructor({
     apiKey = process.env.XAI_API_KEY,
-    model = process.env.DUET_GROK_MODEL || 'grok-4.7',
-    effort = process.env.DUET_GROK_EFFORT || null,
+    model = process.env.ENTWINE_GROK_MODEL || 'grok-4.7',
+    effort = process.env.ENTWINE_GROK_EFFORT || null,
     baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1',
     fetchFn = globalThis.fetch,
   } = {}) {
@@ -84,7 +84,7 @@ export class XaiProvider {
     return this.#run(projectMessages(events, 'grok'), signal);
   }
 
-  /** Fresh-context call: no transcript, no duet persona. Used for summaries and blind judging. */
+  /** Fresh-context call: no transcript, no entwine persona. Used for summaries and blind judging. */
   complete(prompt, { system, signal } = {}) {
     return this.#run([{ role: 'system', content: system }, { role: 'user', content: prompt }], signal);
   }
@@ -105,7 +105,7 @@ export class XaiProvider {
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      const hint = [400, 401, 403, 404].includes(res.status) ? ' (run `duet doctor`)' : '';
+      const hint = [400, 401, 403, 404].includes(res.status) ? ' (run `entwine doctor`)' : '';
       throw new Error(`xAI ${res.status} for model ${this.model}: ${body.slice(0, 400)}${hint}`);
     }
     for await (const data of parseSSE(res.body)) {

@@ -13,7 +13,7 @@ import path from 'node:path';
  *   shim and run its real target: a native .exe directly, or the .js entry point with Node.
  *   Inside Electron, Node is Electron itself with ELECTRON_RUN_AS_NODE=1.
  *
- * Returns { command, prefix, env, path, source }. `prefix` goes before duet's own arguments.
+ * Returns { command, prefix, env, path, source }. `prefix` goes before entwine's own arguments.
  */
 export function resolveClaude({
   env = process.env,
@@ -28,7 +28,7 @@ export function resolveClaude({
   const P = win ? path.win32 : path.posix;
   const names = win ? ['claude.exe', 'claude.cmd'] : ['claude'];
   const candidates = [];
-  if (env.DUET_CLAUDE_BIN) candidates.push({ file: env.DUET_CLAUDE_BIN, source: 'DUET_CLAUDE_BIN' });
+  if (env.ENTWINE_CLAUDE_BIN) candidates.push({ file: env.ENTWINE_CLAUDE_BIN, source: 'ENTWINE_CLAUDE_BIN' });
   for (const dir of (env.PATH ?? env.Path ?? '').split(win ? ';' : ':').filter(Boolean)) {
     for (const n of names) candidates.push({ file: P.join(dir.replace(/^"|"$/g, ''), n), source: 'PATH' });
   }
@@ -38,7 +38,7 @@ export function resolveClaude({
   for (const f of known.filter(Boolean)) candidates.push({ file: f, source: 'known location' });
 
   for (const c of candidates) {
-    if (c.source === 'DUET_CLAUDE_BIN' && !/[\\/]/.test(c.file)) return launch(c.file, c.source); // a bare name: let spawn search
+    if (c.source === 'ENTWINE_CLAUDE_BIN' && !/[\\/]/.test(c.file)) return launch(c.file, c.source); // a bare name: let spawn search
     if (!exists(c.file)) continue;
     if (win && /\.cmd$/i.test(c.file)) {
       const target = shimTarget(read(c.file), P.dirname(c.file), P);

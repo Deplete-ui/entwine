@@ -65,7 +65,7 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     const f = fakeRun();
     const kc = new Keychain({ platform, run: f.run });
     kc.set('xai', secret);
-    const setCall = f.calls.at(-1);
+    const setCall = f.calls.findLast((c) => c.input); // then the old duet entry is cleared
     assert.ok(!setCall.args.some((a) => a.includes('AbC')), `secret leaked into argv: ${setCall.args.join(' ')}`);
     assert.ok(setCall.input.includes('AbC'), 'secret sent on stdin');
     assert.equal(kc.get('xai'), secret);
@@ -93,7 +93,7 @@ test('keys: an explicit env var overrides the keychain; keychain is the default'
 });
 
 test('doctor finds plaintext keys in dotfiles', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-home-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-home-'));
   fs.writeFileSync(path.join(home, '.zshrc'), 'export PATH=x\nexport XAI_API_KEY="xai-123"\n');
   assert.deepEqual(findPlaintextKeys({ home, cwd: home }), [path.join(home, '.zshrc')]);
 });
@@ -278,18 +278,18 @@ async function finishedSession(file = null) {
 test('obsidian: files the synthesis + dissent with frontmatter, not the raw transcript', async () => {
   const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'Claude brain-'));
   fs.mkdirSync(path.join(vault, '.obsidian'));
-  const t = await finishedSession(path.join(vault, '..', `duet-test-${process.pid}.jsonl`));
+  const t = await finishedSession(path.join(vault, '..', `entwine-test-${process.pid}.jsonl`));
   const now = new Date('2026-12-14T12:00:00Z');
   const r = exportToVault({ vault, transcript: t, now });
-  assert.equal(r.file, path.join(vault, 'duet', '2026-12-14-should-a-small-team-start-with-rest-or-graphql.md'));
+  assert.equal(r.file, path.join(vault, 'entwine', '2026-12-14-should-a-small-team-start-with-rest-or-graphql.md'));
   assert.equal(r.isVault, true);
   const note = fs.readFileSync(r.file, 'utf8');
-  assert.match(note, /^---\ntitle: "Should a small team start with REST or GraphQL\?"\ndate: 2026-12-14\ntype: duet-session\n/);
+  assert.match(note, /^---\ntitle: "Should a small team start with REST or GraphQL\?"\ndate: 2026-12-14\ntype: entwine-session\n/);
   assert.match(note, /outcome: "contested"/);
   assert.match(note, /## Joint synthesis/);
   assert.match(note, /### Still contested[\s\S]*panes before Gemini/);
   assert.ok(!note.includes('blind A') && !note.includes('blind B'), 'raw turns are not exported');
-  assert.match(fs.readFileSync(r.index, 'utf8'), /- \[\[duet\/2026-12-14-should-a-small-team-start-with-rest-or-graphql\|Should a small team/);
+  assert.match(fs.readFileSync(r.index, 'utf8'), /- \[\[entwine\/2026-12-14-should-a-small-team-start-with-rest-or-graphql\|Should a small team/);
   const again = exportToVault({ vault, transcript: t, now });
   assert.match(again.file, /-2\.md$/, 'never overwrites an existing note');
 });
@@ -303,7 +303,7 @@ test('obsidian: refuses with nothing to file, a missing vault, or no vault confi
   assert.throws(() => exportToVault({ vault: null, transcript: t }), /no vault/);
   assert.equal(resolveVault(null, { OBSIDIAN_VAULT_PATH: 'C:\\Users\\me\\Claude brain' }), 'C:\\Users\\me\\Claude brain');
   assert.equal(slugify('Plan P2: keychain & panes!'), 'plan-p2-keychain-panes');
-  assert.ok(buildNote(await finishedSession()).body.includes('type: duet-session'));
+  assert.ok(buildNote(await finishedSession()).body.includes('type: entwine-session'));
 });
 
 test('merge marks a one-sided point that sits inside a teammate\'s broader bullet', () => {
