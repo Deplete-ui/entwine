@@ -9,6 +9,8 @@ import { commandEnv } from './command.mjs';
 const GIT_MS = 60_000;
 const BASE = ['-c', 'core.quotepath=off']; // file names as they are (é), not octal-escaped
 const FALLBACK_ID = ['-c', 'user.name=duet', '-c', 'user.email=duet@localhost'];
+const PLAIN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv']; // the patch itself, whatever the user's git config adds
+const READY = 'duet-ready'; // in a worktree's git dir once its checkout is complete
 
 export class GitError extends Error {}
 
@@ -27,12 +29,18 @@ async function must(cwd, args) {
 const real = (p) => fs.realpathSync.native(p);
 const nul = (s) => s.split('\0').filter(Boolean);
 
-/** The repo's top level for `folder`, or null: not a repo, git missing, or no commit yet (nothing to branch from). */
+/**
+ * The repo's top level for `folder`, or null: not a repo, git missing, no commit yet (nothing to
+ * branch from), or a folder the repo doesn't track (a worktree would not have it).
+ */
 export async function gitRoot(folder) {
   const top = await git(folder, ['rev-parse', '--show-toplevel']);
   if (top.code !== 0) return null;
   if ((await git(folder, ['rev-parse', '--verify', '-q', 'HEAD'])).code !== 0) return null;
-  return real(top.out.trim());
+  const root = real(top.out.trim());
+  const rel = path.relative(root, real(folder)).split(path.sep).join('/');
+  if (rel && (await git(root, ['rev-parse', '--verify', '-q', `HEAD:${rel}`])).code !== 0) return null;
+  return root;
 }
 
 /** The agent's worktree on branch hub/<thread>/<agent>, made from the folder's HEAD on first use and reused after. */
@@ -44,8 +52,15 @@ export async function ensureWorktree({ folder, home, projectId, threadId, agent 
   const wt = path.join(home, 'worktrees', projectId, threadId, agent);
   if (!fs.existsSync(path.join(wt, '.git'))) {
     fs.mkdirSync(path.dirname(wt), { recursive: true });
+    await git(root, ['worktree', 'prune']); // forget a worktree folder the user deleted, so it can be made again
     const exists = (await git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).code === 0;
     await must(root, exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, 'HEAD']);
+  }
+  // an add cut off before its checkout finished (a quit, a crash) leaves files missing: finish it before anyone commits there
+  const marker = path.join((await must(wt, ['rev-parse', '--absolute-git-dir'])).trim(), READY);
+  if (!fs.existsSync(marker)) {
+    await must(wt, ['reset', '--hard', '-q', 'HEAD']);
+    fs.writeFileSync(marker, '');
   }
   const at = real(wt);
   return { cwd: path.join(at, rel), branch, path: at };
@@ -71,8 +86,8 @@ export async function commitAll(cwd, message) {
 /** What `branch` changed since it forked from the folder's HEAD: a stat and the patch, capped. */
 export async function diffOf({ folder, branch, maxChars = 200_000 }) {
   const base = (await must(folder, ['merge-base', 'HEAD', branch])).trim();
-  const stat = (await must(folder, ['diff', '--stat', base, branch])).trimEnd();
-  const full = await must(folder, ['diff', base, branch]);
+  const stat = (await must(folder, ['diff', ...PLAIN_DIFF, '--stat', base, branch])).trimEnd();
+  const full = await must(folder, ['diff', ...PLAIN_DIFF, base, branch]);
   const truncated = full.length > maxChars;
   return { stat, diff: truncated ? `${full.slice(0, maxChars)}\n[… diff cut at ${maxChars} characters]` : full, truncated };
 }

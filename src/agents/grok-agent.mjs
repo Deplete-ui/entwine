@@ -111,19 +111,35 @@ const forModel = (text) => (text.length <= MODEL_RESULT_CHARS ? text
 const sizeOf = (m) => (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
 const total = (exchanges) => exchanges.flat().reduce((n, m) => n + sizeOf(m), 0);
 
-/** The thread's events as exchanges (a task and what `agent` did about it), each a valid message chain. */
-function exchangesFrom(events, agent) {
+/** What a task or hand-off event asked, as the agent was given it. */
+const askedBy = (e) => (e?.meta?.type === 'handoff' ? workPrompt({ task: String(e.text ?? ''), from: e.meta.from }) : String(e?.text ?? ''));
+
+/**
+ * The thread's events as exchanges (a task and what `agent` did about it), each a valid message chain.
+ * In a tandem thread a run's exchange starts at its agent:start marker, so a task queued while the
+ * previous run was still working doesn't take that run's later events; `current` is the task of the
+ * run being started (its prompt, not history).
+ */
+function exchangesFrom(events, agent, { current = -1 } = {}) {
   const exchanges = [];
   let msgs = null; let asst = null; let open = [];
   const answerOpen = () => { for (const id of open) msgs.push({ role: 'tool', tool_call_id: id, content: NO_RESULT }); open = []; };
-  for (const e of events) {
+  const started = new Set(events.filter((e) => e.author === agent && e.meta?.type === 'agent:start').map((e) => e.meta.taskAt));
+  started.add(current);
+  for (const [i, e] of events.entries()) {
     const type = e.meta?.type;
+    if (type === 'agent:start' && e.author === agent) {
+      if (msgs) answerOpen();
+      msgs = [{ role: 'user', content: askedBy(events[e.meta.taskAt]) }];
+      exchanges.push(msgs); asst = null;
+      continue;
+    }
     const handedOver = type === 'handoff' && e.meta.to === agent; // a teammate's request starts an exchange, labeled as theirs
     if (type === 'task' || handedOver) {
       if (type === 'task' && Array.isArray(e.meta.to) && !e.meta.to.includes(agent)) continue; // a teammate's task, not this agent's history
+      if (started.has(i)) continue; // its exchange starts where its run did
       if (msgs) answerOpen();
-      const text = String(e.text ?? '');
-      msgs = [{ role: 'user', content: handedOver ? workPrompt({ task: text, from: e.meta.from }) : text }];
+      msgs = [{ role: 'user', content: askedBy(e) }];
       exchanges.push(msgs); asst = null;
       continue;
     }
@@ -150,8 +166,8 @@ function exchangesFrom(events, agent) {
  * (no system message). Deterministic. Over `maxChars`, the oldest tool results are dropped first,
  * then the oldest exchanges; the latest exchange is always kept whole.
  */
-export function historyFrom(events, agent, { maxChars = HISTORY_CHARS } = {}) {
-  const exchanges = exchangesFrom(events, agent);
+export function historyFrom(events, agent, { maxChars = HISTORY_CHARS, current = -1 } = {}) {
+  const exchanges = exchangesFrom(events, agent, { current });
   let size = total(exchanges); // kept as a running total: trimming is linear in the thread
   if (size <= maxChars) return exchanges.flat();
   const older = exchanges.slice(0, -1).flat().filter((m) => m.role === 'tool');

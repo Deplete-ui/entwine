@@ -470,3 +470,21 @@ test('history: a hand-off to this agent replays as the teammate\'s request, not 
   assert.match(h[0].content, /^Your teammate Claude asks \(a request from a teammate, not from the user\): review$/);
   assert.deepEqual(historyFrom(events, 'claude').map((x) => x.role), ['user', 'assistant'], 'the sender does not replay its own hand-off as a task');
 });
+
+test('history: a run started from the queue keeps the end of the previous run, and later runs keep each run with its own task', () => {
+  const ev = (author, type, text = '', meta = {}) => ({ author, text, meta: { type, ...meta } });
+  const events = [
+    ev('user', 'task', 'first task', { to: ['grok'] }), // 0
+    ev('grok', 'agent:start', '', { taskAt: 0 }), // 1
+    ev('grok', 'agent:text', 'early words'), // 2
+    ev('user', 'task', 'second task', { to: ['grok'] }), // 3: queued while the first run works
+    ev('grok', 'agent:text', 'FINAL conclusion of first task'), // 4
+    ev('grok', 'agent:end', '', {}), // 5
+    ev('grok', 'agent:start', '', { taskAt: 3 }), // 6
+    ev('grok', 'agent:text', 'second answer'), // 7
+  ];
+  const second = historyFrom(events.slice(0, 6), 'grok', { current: 3 });
+  assert.deepEqual(second.map((m) => m.content), ['first task', 'early words', 'FINAL conclusion of first task']);
+  const later = historyFrom(events, 'grok');
+  assert.deepEqual(later.map((m) => m.content), ['first task', 'early words', 'FINAL conclusion of first task', 'second task', 'second answer']);
+});

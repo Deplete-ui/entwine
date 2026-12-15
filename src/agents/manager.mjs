@@ -224,6 +224,8 @@ export class AgentManager extends EventEmitter {
   #begin(t, fields) {
     const run = { ...fields, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
     this.#runs.set(run.key, run);
+    // in a tandem thread tasks can queue up mid-run: mark where this run starts and which task it answers (Grok's history reads it)
+    if (membersOf(t.events[0]).length > 1) t.append(run.agent, '', { type: 'agent:start', taskAt: run.taskAt });
     run.done = this.#drive(run, t, { task: run.task, ...this.#session(t, run.agent) });
     this.#emitStatus(run.projectId, run.threadId);
     return run;
@@ -473,7 +475,7 @@ export class AgentManager extends EventEmitter {
   /** At the cap, an agent is paused unless it is known to run on a plan: its latest run anywhere, else this thread's, else assume billed. */
   #overCap(t, agent) {
     if (!Number.isFinite(this.budget.maxUsd) || this.budget.spent < this.budget.maxUsd) return false;
-    const known = this.#billed.get(agent) ?? t.events.findLast((e) => e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed;
+    const known = this.#billed.get(agent) ?? t.events.findLast((e) => e.author === agent && e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed;
     return known !== false;
   }
 
@@ -527,15 +529,17 @@ export class AgentManager extends EventEmitter {
   }
 
   /** Queue a hand-off, unless the limits (or the teammate's lane, or the cap) say the user must decide first. */
-  #handOff(run, t, next, { checked = false } = {}) {
+  /** `skipGuard`: the user let the chain go on; `overCapOnce`: the user answered a pause at the cap, so this one runs past it. */
+  #handOff(run, t, next, { skipGuard = false, overCapOnce = false } = {}) {
     if (this.#closing) return;
     const meta = { from: next.from, to: next.to, request: next.request, ...(next.auto ? { auto: true } : {}) };
-    let why = checked ? null : handoffGuard(t.events);
+    let why = skipGuard ? null : handoffGuard(t.events);
     if (!why) { try { this.#lane(next.to); } catch (err) { why = err.message; } }
-    if (!why && !checked && this.#overCap(t, next.to)) why = `the $${this.budget.maxUsd.toFixed(2)} spending cap is reached`;
-    if (why) { t.append(next.from, '', { type: 'handoff:paused', ...meta, reason: why }); return; }
+    const cap = !why && !overCapOnce && this.#overCap(t, next.to);
+    if (cap) why = `the $${this.budget.maxUsd.toFixed(2)} spending cap is reached`;
+    if (why) { t.append(next.from, '', { type: 'handoff:paused', ...meta, reason: why, ...(cap ? { cap: true } : {}) }); return; }
     t.append(next.from, next.request, { type: 'handoff', ...meta });
-    this.#queue.push({ key: runKey(run.projectId, run.threadId, next.to), projectId: run.projectId, threadId: run.threadId, agent: next.to, task: next.request, from: next.from, diff: next.diff, taskAt: t.events.length - 1, overCapOnce: checked });
+    this.#queue.push({ key: runKey(run.projectId, run.threadId, next.to), projectId: run.projectId, threadId: run.threadId, agent: next.to, task: next.request, from: next.from, diff: next.diff, taskAt: t.events.length - 1, overCapOnce });
   }
 
   /** The user's go-ahead for the thread's paused hand-off; it counts as the user speaking (the limits start over). */
@@ -545,7 +549,7 @@ export class AgentManager extends EventEmitter {
     const at = t.events.findLastIndex((e) => e.meta?.type === 'handoff:paused');
     const later = t.events.slice(at + 1).some((e) => ['task', 'handoff', 'handoff:continue'].includes(e.meta?.type));
     if (at < 0 || later) throw new WorkspaceError(409, 'there is no paused hand-off to continue');
-    const { from, to, request, auto } = t.events[at].meta;
+    const { from, to, request, auto, cap } = t.events[at].meta;
     if (this.#runs.has(runKey(projectId, threadId, from))) throw new WorkspaceError(409, `${memberLabel(from)} is working again: wait for it`);
     const folder = this.workspace.project(projectId).folder;
     let diff = '';
@@ -553,7 +557,7 @@ export class AgentManager extends EventEmitter {
       try { diff = (await this.git.diffOf({ folder, branch: `hub/${threadId}/${from}`, maxChars: DIFF_FOR_PEER })).diff.trim(); } catch { /* no branch yet */ }
     }
     t.append('user', '', { type: 'handoff:continue', from, to, request });
-    this.#handOff({ projectId, threadId }, t, { from, to, request, auto, diff }, { checked: true });
+    this.#handOff({ projectId, threadId }, t, { from, to, request, auto, diff }, { skipGuard: true, overCapOnce: cap === true }); // past the cap only when that was the pause
     await Promise.all(this.#pump());
     this.#emitStatus(projectId, threadId);
     return { status: this.status(projectId, threadId) };
@@ -591,7 +595,7 @@ export class AgentManager extends EventEmitter {
       approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
       ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
       budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped },
-      history: historyFrom(t.events.slice(0, run.taskAt), run.agent), // everything before this task
+      history: historyFrom(t.events.slice(0, run.startAt), run.agent, { current: run.taskAt }), // everything before this run but its own task
     });
     if (run.stopReason) run.handle.stop();
     const out = { started: false, resumeFailed: false, reason: '', end: null, exit: null };

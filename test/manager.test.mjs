@@ -858,3 +858,53 @@ test('handoff: a stopped or failed run hands off nothing', async () => {
   assert.equal(fr.runs.length, 2);
   assert.equal(ofType(m, p, t, 'handoff').length, 0);
 });
+
+// ---- final review fixes ----
+test('handoff: continuing a hand-off paused by the limits still stops at the spending cap', async () => {
+  const { m, p, t, fr } = tandem({ script: (o) => [INIT(true), say(`ok\n@${other(who(o))}: your turn`), { type: 'turn:end', costUsd: 0.3, billed: true, numTurns: 1 }, EXIT] });
+  await m.send(p, t, '@claude start');
+  await m.whenIdle(p, t);
+  assert.match(ofType(m, p, t, 'handoff:paused')[0].meta.reason, /two hand-off rounds/);
+  m.budget.maxUsd = 1; // spent 1.50: over the cap now
+  const runs = fr.runs.length;
+  await m.continueHandoff(p, t);
+  await m.whenIdle(p, t);
+  assert.equal(fr.runs.length, runs, 'no run past the cap');
+  const last = ofType(m, p, t, 'handoff:paused').at(-1);
+  assert.match(last.meta.reason, /spending cap/);
+  await m.continueHandoff(p, t); // now the user answers the cap pause: that runs once past it
+  await settle();
+  assert.equal(fr.runs.length, runs + 1);
+  await m.stop(p, t);
+});
+
+test('manager: a task queued while Grok works gets the end of its previous run in its history', async () => {
+  const { m, p, t, fr } = tandem({ script: () => HOLD() });
+  await m.send(p, t, '@grok first task');
+  await settle();
+  fr.runs[0].push(say('early words'));
+  await settle();
+  await m.send(p, t, '@grok second task');
+  fr.runs[0].push(say('FINAL conclusion of first task'));
+  fr.runs[0].end();
+  await settle();
+  assert.equal(fr.runs.length, 2);
+  const h = fr.runs[1].opts.history.map((x) => x.content);
+  assert.ok(h.includes('FINAL conclusion of first task'), JSON.stringify(h));
+  assert.equal(h.includes('second task'), false, 'the new task is the prompt, not history');
+  fr.runs[1].end(); await m.whenIdle(p, t);
+});
+
+test('manager: after a restart at the cap, a member on a plan is not paused by a teammate\'s billed run', async () => {
+  const { ws, p, t, m } = tandem();
+  const tr = m.transcript(p, t);
+  tr.append('claude', '', { type: 'agent:end', costUsd: 0.3, billed: false, numTurns: 1, isError: false, started: true });
+  tr.append('grok', '', { type: 'agent:end', costUsd: 2, billed: true, numTurns: 1, isError: false, started: true });
+  const budget = new Budget({ maxUsd: 1 });
+  budget.record('grok', { costUsd: 2, billed: true });
+  const fr = fakeRunner(() => [INIT(), say('ok'), EXIT]);
+  const fresh = new AgentManager({ workspace: ws, budget, runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve', git: fakeGit() });
+  await fresh.send(p, t, '@claude go');
+  await fresh.whenIdle(p, t);
+  assert.equal(fr.runs.length, 1, 'Claude ran: its own last run was on the plan');
+});

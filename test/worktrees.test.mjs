@@ -104,3 +104,51 @@ test('worktrees: mergeInto merges into the checked-out branch; refuses on a dirt
   assert.match(c.reason, /conflict/);
   assert.ok(fs.existsSync(path.join(r, '.git', 'MERGE_HEAD')), 'the merge is left for the user to finish');
 });
+
+// ---- final review fixes ----
+test('worktrees: a project folder the repo does not track (untracked or ignored) is not a worktree folder', async () => {
+  const r = repo();
+  fs.mkdirSync(path.join(r, 'loose'));
+  fs.writeFileSync(path.join(r, 'loose', 'x.txt'), 'x');
+  assert.equal(await gitRoot(path.join(r, 'loose')), null);
+  fs.writeFileSync(path.join(r, '.gitignore'), 'hidden/\n');
+  git(r, 'add', '.gitignore'); git(r, 'commit', '-q', '-m', 'ignore');
+  fs.mkdirSync(path.join(r, 'hidden'));
+  assert.equal(await gitRoot(path.join(r, 'hidden')), null);
+  same(await gitRoot(path.join(r, 'app')), r, 'a tracked subfolder still is');
+});
+
+test('worktrees: a worktree that was registered but never checked out is finished before reuse, so a commit deletes nothing', async () => {
+  const r = repo();
+  const home = tmp();
+  const wt = path.join(home, 'worktrees', 'proj', '2026-12-15T10-00-00', 'claude');
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  git(r, 'worktree', 'add', '--no-checkout', '-b', 'hub/2026-12-15T10-00-00/claude', wt, 'HEAD'); // like an add cut off before its checkout
+  const w = await ensureWorktree({ folder: r, ...where(home), agent: 'claude' });
+  assert.ok(fs.existsSync(path.join(w.cwd, 'README.md')));
+  assert.deepEqual(await commitAll(w.cwd, 'Claude: nothing'), { committed: false, files: [] });
+});
+
+test('worktrees: a worktree folder the user deleted is made again', async () => {
+  const r = repo();
+  const home = tmp();
+  const w = await ensureWorktree({ folder: r, ...where(home), agent: 'grok' });
+  fs.writeFileSync(path.join(w.cwd, 'kept.md'), 'on the branch\n');
+  await commitAll(w.cwd, 'Grok: kept');
+  fs.rmSync(w.path, { recursive: true, force: true });
+  const again = await ensureWorktree({ folder: r, ...where(home), agent: 'grok' });
+  assert.equal(again.branch, w.branch);
+  assert.equal(fs.readFileSync(path.join(again.cwd, 'kept.md'), 'utf8').replace(/\r/g, ''), 'on the branch\n', 'its branch kept the work');
+});
+
+test('worktrees: a diff has no colour codes or external diff tools, whatever the user\'s git config says', async () => {
+  const r = repo();
+  git(r, 'config', 'color.ui', 'always');
+  git(r, 'config', 'color.diff', 'always');
+  const w = await ensureWorktree({ folder: r, ...where(tmp()), agent: 'claude' });
+  fs.writeFileSync(path.join(w.cwd, 'notes.md'), 'hi\n');
+  await commitAll(w.cwd, 'Claude: notes');
+  const d = await diffOf({ folder: r, branch: w.branch });
+  assert.doesNotMatch(d.diff + d.stat, /\x1b\[/);
+  assert.match(d.diff, /\+hi/);
+});
