@@ -520,6 +520,20 @@ async function holdApproval(e, fake, tool, input) {
   return decision;
 }
 
+test('engine: a tool call or file change in a thread that isn\'t open tells Activity to refresh', () => {
+  const e = engine();
+  e.createProject({ name: 'Site', folder: projectDir() });
+  const { thread } = e.newWorkThread('site');
+  e.openThread('site', null); // a chat thread is open now
+  const frames = [];
+  e.on('event', (type, d) => { if (type === 'agent-activity') frames.push(d); });
+  const t = e.agents.transcript('site', thread);
+  t.append('claude', '', { type: 'tool:call', toolUseId: 'x', name: 'Bash', input: { command: 'ls' } });
+  t.append('claude', '', { type: 'file:change', path: 'a', tool: 'Write' });
+  t.append('claude', 'thinking out loud', { type: 'agent:text' });
+  assert.deepEqual(frames, [{ project: 'site', thread }, { project: 'site', thread }], 'tool calls and file changes only');
+});
+
 test('server: /api/activity lists rows and the approvals queue', async (t) => {
   const { e, s, json, post, fake } = await workServer(t);
   const thread = JSON.parse((await post('/api/thread/new-work', { project: 'site' })).body).thread;

@@ -44,6 +44,8 @@ test('activity: rows, stop buttons and approval cards render escaped', async () 
   assert.match(h, /data-open="site\/i"/);
   assert.doesNotMatch(h, /data-approval="no-always" data-decision="always"/);
   assert.match(h, /data-approval="yes" data-decision="always"/);
+  const labelled = activityHtml({ rows: [], approvals: [item({ always: true, alwaysLabel: 'Always allow Read in C:\\<x>' })], budget: {} });
+  assert.match(labelled, />Always allow Read in C:\\&lt;x&gt;<\/button>/, 'the button names what it covers, escaped');
   assert.match(h, /Approvals <span class="count">\(2\)<\/span>/);
   assert.match(h, /\$0\.75 billed today/);
   const plan = activityHtml({ rows: [row({ costUsd: 0.62, billed: false })], approvals: [], budget: {} });

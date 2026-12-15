@@ -33,7 +33,7 @@ function approvalHtml(a, threadName, folders) {
   return `<div class="approval open"><h3>${esc(label(a.agent))} wants to use <b>${esc(a.tool)}</b><small>${esc(threadName)}</small></h3>`
     + approvalBody(a.tool, a.input, { folder: folders[a.project] ?? a.cwd })
     + `<div class="actions"><button type="button" class="ghost" data-approval="${id}" data-decision="deny">Deny</button>`
-    + `${a.always ? `<button type="button" class="ghost" data-approval="${id}" data-decision="always" title="Allow this, and the same ${a.tool === 'Bash' ? 'command' : 'tool'} from now on in this thread">Always in this thread</button>` : ''}`
+    + `${a.always ? `<button type="button" class="ghost" data-approval="${id}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(a.alwaysLabel ?? 'Always in this thread')}</button>` : ''}`
     + `<button type="button" class="send" data-approval="${id}" data-decision="allow">Allow</button>`
     + `<span class="grow"></span><button type="button" class="ghost" data-open="${where(a.project, a.thread)}">Open thread</button></div></div>`;
 }

@@ -89,6 +89,7 @@ import { activityHtml } from '/activity.js';
   on('lane:error', ({ name, message }) => { const l = S.live?.lanes.get(name); if (l) { l.error = message; renderLive(); } });
   on('lane:end', ({ name, footer }) => { const l = S.live?.lanes.get(name); if (l) { l.footer = footer; l.done = true; renderLive(); } });
   on('projects', () => loadSessions());
+  on('agent-activity', () => queueActivity());
   on('agent-status', ({ project, thread, status }) => {
     if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; renderLog(); renderBusy(); }
     queueSessions(); queueActivity();
@@ -97,7 +98,7 @@ import { activityHtml } from '/activity.js';
     const k = `${d.project}/${d.thread}`;
     S.badges = { ...S.badges, [k]: Math.max(0, (S.badges[k] ?? 0) + (d.state === 'pending' ? 1 : -1)) };
     if (d.project === S.project && d.thread === S.thread && S.agent) {
-      S.agent.pending = d.state === 'pending' ? [...S.agent.pending, { id: d.id, tool: d.tool, input: d.input, always: d.always }] : S.agent.pending.filter((p) => p.id !== d.id);
+      S.agent.pending = d.state === 'pending' ? [...S.agent.pending, { id: d.id, tool: d.tool, input: d.input, always: d.always, alwaysLabel: d.alwaysLabel }] : S.agent.pending.filter((p) => p.id !== d.id);
       renderLog(); renderBusy();
     }
     queueSessions(); queueActivity(); renderActBadge();
@@ -235,10 +236,11 @@ import { activityHtml } from '/activity.js';
     const foot = answer
       ? `<div class="verdict ${answer.behavior}">${answer.behavior === 'allow' ? 'Allowed' : 'Denied'}${answer.message ? ` · ${esc(answer.message)}` : ''}</div>`
       : pending
-        ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button>${S.agent.pending.find((p) => p.id === m.approvalId)?.always ? `<button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="always">Always in this thread</button>` : ''}<button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
+        ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button>${alwaysBtn(S.agent.pending.find((p) => p.id === m.approvalId), m.approvalId)}<button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
         : '<div class="verdict">Not answered: the run ended</div>';
     return `<div class="approval${pending ? ' open' : ''}"><h3>Claude wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
   }
+  const alwaysBtn = (p, id) => (p?.always ? `<button type="button" class="ghost" data-approval="${esc(id)}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(p.alwaysLabel ?? 'Always in this thread')}</button>` : '');
   function workHtml() {
     const results = new Map(); const answers = new Map();
     for (const e of S.events) {
@@ -261,7 +263,7 @@ import { activityHtml } from '/activity.js';
       else if (m.type === 'approval:request') h += approvalCard(e, answers.get(m.approvalId));
       else if (m.type === 'hook') hooks.push(m);
       else if (m.type === 'approval:auto') h += `<div class="small dim">Allowed by your "always" rule: <b>${esc(m.tool)}</b> ${esc(toolSummary(m.tool, m.input))}</div>`;
-      else if (m.type === 'approval:rule') { rules++; h += `<div class="small dim">You allowed <b>${esc(m.tool)}</b>${m.command ? ` <code>${esc(clip(m.command, 200))}</code>` : ''} for the rest of this thread</div>`; }
+      else if (m.type === 'approval:rule') { rules++; h += `<div class="small dim">You allowed <b>${esc(m.tool)}</b>${m.command ? ` <code>${esc(clip(m.command, 200))}</code>` : ''}${m.under ? ` in <code>${esc(m.under)}</code>` : ''} for the rest of this thread</div>`; }
       else if (m.type === 'approval:rules-cleared') { rules = 0; h += '<div class="small dim">"Always" rules cleared: everything asks again</div>'; }
       else if (m.type === 'session:new') h += `<div class="small">Started a fresh Claude session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
       else if (m.type === 'agent:status' && m.status === 'paused' && e === lastStatus) {

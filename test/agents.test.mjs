@@ -299,8 +299,13 @@ test('agent run: inside Electron the bridge runs as Node (ELECTRON_RUN_AS_NODE),
 
 test('ruleFor: read tools by name, Bash by exact command, nothing else', async () => {
   const { ruleFor } = await import('../src/agents/manager.mjs');
-  assert.deepEqual(ruleFor('Read', { file_path: 'x' }), { tool: 'Read' });
-  assert.deepEqual(ruleFor('Grep', {}), { tool: 'Grep' });
+  const cwd = path.resolve('/proj');
+  assert.deepEqual(ruleFor('Read', { file_path: path.resolve('/other/dir/x.txt') }, cwd), { tool: 'Read', under: path.resolve('/other/dir') }, 'a read rule is scoped to the file\'s folder');
+  assert.deepEqual(ruleFor('Read', { file_path: 'sub/x.txt' }, cwd), { tool: 'Read', under: path.join(cwd, 'sub') });
+  assert.deepEqual(ruleFor('Grep', { pattern: 'k', path: path.resolve('/other') }, cwd), { tool: 'Grep', under: path.resolve('/other') });
+  assert.equal(ruleFor('Glob', { pattern: 'C:/**/*', path: path.resolve('/other') }, cwd), null, 'an absolute glob can reach anywhere');
+  assert.equal(ruleFor('Glob', { pattern: '../**', path: path.resolve('/other') }, cwd), null);
+  assert.equal(ruleFor('Read', {}, cwd), null, 'no path, no scope');
   assert.deepEqual(ruleFor('Bash', { command: 'npm test' }), { tool: 'Bash', command: 'npm test' });
   for (const [tool, input] of [['Bash', { command: '  ' }], ['Bash', {}], ['Write', { file_path: 'x' }], ['Edit', {}], ['MultiEdit', {}], ['NotebookEdit', {}], ['WebFetch', { url: 'u' }], ['mcp__x__y', {}]]) {
     assert.equal(ruleFor(tool, input), null, tool);

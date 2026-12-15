@@ -417,3 +417,38 @@ test('agents: rules survive a restart and clearRules forgets them', async () => 
   await m2.stopAll();
   await again;
 });
+
+test('agents: a read rule covers only the approved folder, and says so', async () => {
+  const env = setup({ script: HOLD });
+  const { threadId } = env.thread();
+  const ask = await heldRun(env, threadId);
+  const outside = path.join(tmp(), 'secrets');
+  const first = ask('Read', { file_path: path.join(outside, 'a.txt') });
+  const [item] = env.m.pendingApprovals();
+  assert.match(item.alwaysLabel, /Read/);
+  assert.ok(item.alwaysLabel.includes(outside), 'the button names the folder it covers');
+  env.m.answer(item.id, 'always');
+  await first;
+  assert.equal((await ask('Read', { file_path: path.join(outside, 'b.txt') })).behavior, 'allow', 'same folder: allowed');
+  const escape = ask('Read', { file_path: path.join(outside, '..', 'c.txt') });
+  const sibling = ask('Read', { file_path: `${outside}-2${path.sep}d.txt` });
+  assert.equal(env.m.pendingApprovals().length, 2, 'outside the folder, or a lookalike prefix: asks');
+  await env.m.stopAll();
+  await Promise.all([escape, sibling]);
+});
+
+test('agents: a command rule never covers the same command with the sandbox turned off', async () => {
+  const env = setup({ script: HOLD });
+  const { threadId } = env.thread();
+  const ask = await heldRun(env, threadId);
+  const first = ask('Bash', { command: 'npm test' });
+  const [item] = env.m.pendingApprovals();
+  assert.equal(item.alwaysLabel, 'Always allow this exact command');
+  env.m.answer(item.id, 'always');
+  await first;
+  const unsandboxed = ask('Bash', { command: 'npm test', dangerouslyDisableSandbox: true });
+  assert.equal(env.m.pendingApprovals().length, 1);
+  assert.equal(env.m.pendingApprovals()[0].alwaysLabel, null, 'and no always offer for it');
+  await env.m.stopAll();
+  await unsandboxed;
+});

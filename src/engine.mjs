@@ -50,6 +50,10 @@ export class Engine extends EventEmitter {
     // The open thread's events reach the view as 'append' (see openThread); other threads report status only.
     this.agents.on('status', (d) => this.#send('agent-status', d));
     this.agents.on('approval', (d) => this.#send('approval', d));
+    // Activity's current step and changed files: any work thread, open or not
+    this.agents.on('thread-event', ({ project, thread, event }) => {
+      if (event.meta?.type === 'tool:call' || event.meta?.type === 'file:change') this.#send('agent-activity', { project, thread });
+    });
     this.open(null);
   }
 

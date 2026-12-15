@@ -30,14 +30,39 @@ const stepText = (name, input = {}) => {
 /** Tools that only read: "Always in this thread" may cover the whole tool. */
 export const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 
+const PATH_FIELD = { Read: 'file_path', NotebookRead: 'notebook_path', LS: 'path', Glob: 'path', Grep: 'path' };
+const FILE_FIELD = new Set(['Read', 'NotebookRead']); // their path is a file: the rule covers its folder
+const REACHES_OUT = /^([a-zA-Z]:)?[\\/]|(^|[\\/])\.\.([\\/]|$)/; // a glob pattern that is absolute or climbs out
+
 /**
- * The "Always in this thread" rule a request could get: a read tool by name, a Bash command by its
- * exact text, and nothing else (never writes, edits, or other tools). Null when none is offered.
+ * The "Always in this thread" rule a request could get, or null when none is offered:
+ * - a read tool, scoped to the folder it reads (a file's folder, or the searched folder);
+ * - a Bash command, by its exact text, unless it asks to run outside the sandbox;
+ * - never writes, edits, or any other tool.
  */
-export function ruleFor(tool, input = {}) {
-  if (READ_TOOLS.has(tool)) return { tool };
-  if (tool === 'Bash' && typeof input?.command === 'string' && input.command.trim()) return { tool: 'Bash', command: input.command };
+export function ruleFor(tool, input = {}, cwd) {
+  if (READ_TOOLS.has(tool)) {
+    const p = input?.[PATH_FIELD[tool]];
+    if (typeof p !== 'string' || !p.trim() || (!path.isAbsolute(p) && !cwd)) return null;
+    if (tool === 'Glob' && REACHES_OUT.test(String(input.pattern ?? ''))) return null;
+    const full = path.resolve(cwd ?? '', p);
+    return { tool, under: FILE_FIELD.has(tool) ? path.dirname(full) : full };
+  }
+  if (tool === 'Bash' && typeof input?.command === 'string' && input.command.trim() && !input.dangerouslyDisableSandbox) return { tool: 'Bash', command: input.command };
   return null;
+}
+
+/** What an "always" button says it covers. */
+export function ruleLabel(rule) {
+  if (!rule) return null;
+  return rule.tool === 'Bash' ? 'Always allow this exact command' : `Always allow ${rule.tool} in ${rule.under}`;
+}
+
+const foldCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+/** Whether `p` is `dir` or inside it (no lookalike prefixes, no climbing out). */
+function inside(dir, p) {
+  const rel = path.relative(foldCase(dir), foldCase(p));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 const keyOf = (projectId, threadId) => `${projectId}/${threadId}`; // neither id can contain '/'
@@ -162,7 +187,8 @@ export class AgentManager extends EventEmitter {
     return this.approvals.pending().flatMap((i) => {
       const run = this.#runs.get(i.agentKey);
       if (!run) return [];
-      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, cwd: run.cwd, ts: i.ts, always: ruleFor(i.tool, i.input) !== null }];
+      const alwaysLabel = ruleLabel(ruleFor(i.tool, i.input, run.cwd));
+      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, cwd: run.cwd, ts: i.ts, always: alwaysLabel !== null, alwaysLabel }];
     });
   }
 
@@ -174,9 +200,9 @@ export class AgentManager extends EventEmitter {
     const item = this.approvals.item(id);
     if (!item) return false;
     if (decision !== 'always') return this.approvals.answer(id, decision);
-    const rule = ruleFor(item.tool, item.input);
     const run = this.#runs.get(item.agentKey);
-    if (!rule || !run) return false;
+    const rule = run ? ruleFor(item.tool, item.input, run.cwd) : null;
+    if (!rule) return false;
     this.transcript(run.projectId, run.threadId).append(run.agent, '', { type: 'approval:rule', ...rule });
     return this.approvals.answer(id, 'allow');
   }
@@ -207,7 +233,7 @@ export class AgentManager extends EventEmitter {
     const tool = String(body?.tool_name ?? 'unknown');
     const input = body?.input && typeof body.input === 'object' ? body.input : {};
     const t = this.transcript(run.projectId, run.threadId);
-    const rule = this.#ruleMatch(t, tool, input);
+    const rule = this.#ruleMatch(t, tool, input, run.cwd);
     if (rule) {
       t.append(run.agent, '', { type: 'approval:auto', tool, input, rule }); // allowed by a rule, still in the thread
       return { behavior: 'allow', updatedInput: input };
@@ -215,7 +241,8 @@ export class AgentManager extends EventEmitter {
     const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId: body?.tool_use_id ?? null });
     const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
     t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input });
-    this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd, always: ruleFor(tool, input) !== null });
+    const alwaysLabel = ruleLabel(ruleFor(tool, input, run.cwd));
+    this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd, always: alwaysLabel !== null, alwaysLabel });
     this.#emitStatus(run.projectId, run.threadId);
     const onAbort = () => this.approvals.cancel(id, RUN_ENDED);
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -255,14 +282,14 @@ export class AgentManager extends EventEmitter {
   }
 
   /** The thread's rule covering this request (rules since the latest clear), or undefined. */
-  #ruleMatch(t, tool, input) {
-    const want = ruleFor(tool, input);
+  #ruleMatch(t, tool, input, cwd) {
+    const want = ruleFor(tool, input, cwd);
     if (!want) return undefined;
     const from = t.events.findLastIndex((e) => e.meta?.type === 'approval:rules-cleared');
     return t.events.slice(from + 1)
-      .filter((e) => e.meta?.type === 'approval:rule')
-      .map((e) => ({ tool: e.meta.tool, ...(e.meta.command !== undefined ? { command: e.meta.command } : {}) }))
-      .find((r) => r.tool === want.tool && r.command === want.command);
+      .filter((e) => e.meta?.type === 'approval:rule' && e.meta.tool === want.tool)
+      .map((e) => (want.tool === 'Bash' ? { tool: 'Bash', command: e.meta.command } : { tool: e.meta.tool, under: e.meta.under }))
+      .find((r) => (want.tool === 'Bash' ? r.command === want.command : typeof r.under === 'string' && inside(r.under, want.under)));
   }
 
   /** The session this thread continues: the latest session:new, else the header's; resumed once a run in it got started. */
