@@ -227,7 +227,7 @@ The user wants small animated "bot" avatars for every model that's on, in one co
 
 - **My call:** one avatar family drawn in code (inline SVG + CSS, no dependency, no license to
   track). Every member shares the same eyes, glow, and motion; only its shape and color differ
-  (chosen by the user: Claude is an orange crab, Grok a glowing blue "void jellyfish" with an orbit ring; a new provider gets its own creature in the same style). These are original drawings, not copies of any company mascot.
+  (chosen by the user: Claude is an orange crab, Grok a glowing blue "void jellyfish" with an orbit ring; a new provider gets its own creature in the same style). Changed 2026-12-15 at the user's request: Claude's avatar now takes after the Claude Code mascot (a blocky body, stub arms, short legs, no pincers), and the jellyfish is drawn in the same blocky style (squared dome, stepped pixel tentacles, square orbs).
   A new model therefore never looks out of place.
 - **The motion is the status:** idle (breathe, blink, glance), thinking (slow orbit ring),
   working (fast ring, bob), waiting for the user (hop plus an amber dot), off (dimmed, asleep).
