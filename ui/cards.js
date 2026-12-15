@@ -64,7 +64,17 @@ export function commitHtml(e, { merged = false } = {}) {
 /** One agent handing off to another: the request is the teammate's, shown as such. */
 export function handoffHtml(e) {
   const m = e.meta ?? {};
-  return `<div class="handoff"><b>${esc(name(m.from))} → ${esc(name(m.to))}</b>${m.auto ? ' <span class="dim">(automatic)</span>' : ''}: ${esc(m.request)}</div>`;
+  const noDiff = m.diffError ? `<div class="small">Sent without ${esc(name(m.from))}'s diff (it could not be read: ${esc(m.diffError)})</div>` : '';
+  return `<div class="handoff"><b>${esc(name(m.from))} → ${esc(name(m.to))}</b>${m.auto ? ' <span class="dim">(automatic)</span>' : ''}: ${esc(m.request)}${noDiff}</div>`;
+}
+
+/** The model chips: one per agent shown (a work thread's members), with its model and what keeps it from running. */
+export function chipsHtml({ members = [], lanes = {}, agents = [] } = {}) {
+  return members.map((a) => {
+    const l = lanes[a] ?? {}; const info = agents.find((x) => x.id === a);
+    const problem = l.problem ? (a === 'grok' ? 'no API key: add one in Settings' : l.problem) : (info && !info.available ? info.why : null);
+    return `<span class="${esc(a)}"><b>${esc(info?.label ?? name(a))}</b>${esc(l.model || 'default model')}${problem ? ` · <span class="bad">${esc(problem)}</span>` : ''}</span>`;
+  }).join('');
 }
 
 /** A hand-off that waits for the user, with Continue while it is still the latest word. */

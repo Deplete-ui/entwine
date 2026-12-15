@@ -1,7 +1,7 @@
 // What an approval card shows is what Allow approves: tested here as pure functions of the tool input.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml } from '../ui/cards.js';
+import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml, chipsHtml } from '../ui/cards.js';
 
 test('cards: a Write card shows the whole content, however long, and says how long it is', () => {
   const content = `${'a'.repeat(5000)}TAIL-SECRET`;
@@ -127,4 +127,19 @@ test('cards: the diff panel and the hand-off rule buttons are escaped and cover 
   assert.equal((r.match(/data-rule-after=/g) ?? []).length, 6);
   assert.match(r, /<button[^>]*data-rule-after="claude"[^>]*data-rule-to="grok"[^>]*aria-pressed="true"/);
   assert.match(r, /<button[^>]*data-rule-after="grok"[^>]*data-rule-to="claude"[^>]*aria-pressed="false"/);
+});
+
+test('cards: a work thread shows a chip for each member, including agents beyond Claude and Grok', () => {
+  const agents = [{ id: 'claude', label: 'Claude', available: true, why: null }, { id: 'gemini', label: 'Gemini', available: false, why: 'no <gemini> CLI' }];
+  const html = chipsHtml({ members: ['claude', 'gemini'], lanes: { claude: { model: 'opus' } }, agents });
+  assert.match(html, /<b>Claude<\/b>opus/);
+  assert.match(html, /<b>Gemini<\/b>default model · <span class="bad">no &lt;gemini&gt; CLI<\/span>/);
+  assert.doesNotMatch(html, /Grok/);
+  const grok = chipsHtml({ members: ['grok'], lanes: { grok: { model: 'grok-4', problem: 'missing key' } }, agents: [] });
+  assert.match(grok, /no API key: add one in Settings/);
+});
+
+test('cards: a hand-off whose diff could not be read says so', () => {
+  const html = handoffHtml({ meta: { type: 'handoff', from: 'claude', to: 'grok', request: 'review', diffError: 'bad <object>' } });
+  assert.match(html, /without Claude's diff \(it could not be read: bad &lt;object&gt;\)/);
 });

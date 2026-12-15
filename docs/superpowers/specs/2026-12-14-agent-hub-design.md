@@ -122,7 +122,7 @@ Today's `ClaudeCodeProvider` and `XaiProvider` stay as the chat lanes, unchanged
 - The user addresses agents the Slack way: `@claude fix the failing test`, `@grok review that`.
   A message with no mention goes to the thread's default members.
 - **My call:** when the project folder is a git repo, each agent in a tandem thread works in its
-  own git worktree on its own branch (`hub/<thread>/<agent>`), so they never overwrite each
+  own git worktree on its own branch (`hub/<project>/<thread>/<agent>`), so they never overwrite each
   other. The hub shows each agent's diff, and the user merges. A solo agent works in the folder
   directly. In a folder that isn't a git repo, only one agent at a time may write (a write lock);
   the other waits.

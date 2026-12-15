@@ -2,7 +2,7 @@
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
-import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml } from '/cards.js';
+import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml, chipsHtml } from '/cards.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 import { activityHtml } from '/activity.js';
 
@@ -176,10 +176,7 @@ import { activityHtml } from '/activity.js';
 
   function renderChips() {
     renderMembers();
-    $('chips').innerHTML = AGENTS.filter((a) => S.kind !== 'work' || workMembers().includes(a)).map((a) => {
-      const l = S.lanes[a] ?? {};
-      return `<span class="${a}"><b>${NAME[a]}</b>${esc(l.model || 'default model')}${l.problem ? ` · <span class="bad">${esc(a === 'grok' ? 'no API key: add one in Settings' : l.problem)}</span>` : ''}</span>`;
-    }).join('');
+    $('chips').innerHTML = chipsHtml({ members: S.kind === 'work' ? workMembers() : AGENTS, lanes: S.lanes, agents: S.agents });
     const b = S.budget;
     if (!b) return;
     const sessionCost = { billed: 0, notional: 0, unknown: false };
@@ -282,6 +279,7 @@ import { activityHtml } from '/activity.js';
       else if (m.type === 'handoff') h += handoffHtml(e);
       else if (m.type === 'handoff:paused') h += handoffPausedHtml(e, { open: pausedOpen && S.events.indexOf(e) === lastPaused });
       else if (m.type === 'handoff:continue') h += '<div class="small dim">You let the hand-off continue</div>';
+      else if (m.type === 'work:notice') h += `<div class="small">${esc(e.text)}</div>`;
       else if (m.type === 'handoff:rule') handRules[m.after] = m.to ?? undefined;
       else if (m.type === 'agent:text') h += `<article class="turn ${esc(e.author)} solo"><div class="who"><span class="avslot" data-m="${esc(e.author)}"></span><b>${esc(NAME[e.author] ?? e.author)}</b></div><div class="md">${md(e.text)}</div></article>`;
       else if (m.type === 'tool:call') {
@@ -338,7 +336,7 @@ import { activityHtml } from '/activity.js';
     b.disabled = true;
     try {
       const r = await api('/api/thread/merge', { project: S.project, thread: S.thread, agent: b.dataset.merge });
-      toast(`Merged ${NAME[b.dataset.merge] ?? b.dataset.merge}'s work (${String(r.sha).slice(0, 7)})`);
+      toast(`Merged ${NAME[b.dataset.merge] ?? b.dataset.merge}'s work (${String(r.sha).slice(0, 7)})${r.cleaned ? ': its worktree is cleaned up' : ''}`);
     } catch (e) {
       const files = e.data?.conflicts?.length ? `: ${e.data.conflicts.join(', ')}` : '';
       toast(`${e.message}${files}`, true);

@@ -34,27 +34,49 @@ const nul = (s) => s.split('\0').filter(Boolean);
  * branch from), or a folder the repo doesn't track (a worktree would not have it).
  */
 export async function gitRoot(folder) {
-  const top = await git(folder, ['rev-parse', '--show-toplevel']);
-  if (top.code !== 0) return null;
-  if ((await git(folder, ['rev-parse', '--verify', '-q', 'HEAD'])).code !== 0) return null;
-  const root = real(top.out.trim());
-  const rel = path.relative(root, real(folder)).split(path.sep).join('/');
-  if (rel && (await git(root, ['rev-parse', '--verify', '-q', `HEAD:${rel}`])).code !== 0) return null;
-  return root;
+  return (await inspect(folder)).root;
 }
 
-/** The agent's worktree on branch hub/<thread>/<agent>, made from the folder's HEAD on first use and reused after. */
+/** Why `folder` gets no worktrees: 'not-repo' (or no git), 'no-commit', 'untracked'; null when it does. */
+export async function whyNoBranch(folder) {
+  return (await inspect(folder)).why;
+}
+
+async function inspect(folder) {
+  const top = await git(folder, ['rev-parse', '--show-toplevel']);
+  if (top.code !== 0) return { root: null, why: 'not-repo' };
+  if ((await git(folder, ['rev-parse', '--verify', '-q', 'HEAD'])).code !== 0) return { root: null, why: 'no-commit' };
+  const root = real(top.out.trim());
+  const rel = path.relative(root, real(folder)).split(path.sep).join('/');
+  if (rel && (await git(root, ['rev-parse', '--verify', '-q', `HEAD:${rel}`])).code !== 0) return { root: null, why: 'untracked' };
+  return { root, why: null };
+}
+
+const hasBranch = async (root, branch) => (await git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).code === 0;
+
+/**
+ * The agent's branch in this thread: hub/<project>/<thread>/<agent>, so two projects in one repo
+ * never share one; a thread from before that naming keeps its hub/<thread>/<agent> branch.
+ */
+export async function branchOf({ folder, projectId, threadId, agent }) {
+  const legacy = `hub/${threadId}/${agent}`;
+  const root = (await gitRoot(folder)) ?? folder;
+  return (await hasBranch(root, legacy)) ? legacy : `hub/${projectId}/${threadId}/${agent}`;
+}
+
+const worktreePath = ({ home, projectId, threadId, agent }) => path.join(home, 'worktrees', projectId, threadId, agent);
+
+/** The agent's worktree on its branch (see branchOf), made from the folder's HEAD on first use and reused after. */
 export async function ensureWorktree({ folder, home, projectId, threadId, agent }) {
   const root = await gitRoot(folder);
   if (!root) throw new GitError(`${folder} is not a git repository with a commit`);
   const rel = path.relative(root, real(folder));
-  const branch = `hub/${threadId}/${agent}`;
-  const wt = path.join(home, 'worktrees', projectId, threadId, agent);
+  const branch = await branchOf({ folder, projectId, threadId, agent });
+  const wt = worktreePath({ home, projectId, threadId, agent });
   if (!fs.existsSync(path.join(wt, '.git'))) {
     fs.mkdirSync(path.dirname(wt), { recursive: true });
     await git(root, ['worktree', 'prune']); // forget a worktree folder the user deleted, so it can be made again
-    const exists = (await git(root, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).code === 0;
-    await must(root, exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, 'HEAD']);
+    await must(root, (await hasBranch(root, branch)) ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, 'HEAD']);
   }
   // an add cut off before its checkout finished (a quit, a crash) leaves files missing: finish it before anyone commits there
   const marker = path.join((await must(wt, ['rev-parse', '--absolute-git-dir'])).trim(), READY);
@@ -95,9 +117,31 @@ export async function diffOf({ folder, branch, maxChars = 200_000 }) {
 /** Merge `branch` into the folder's checked-out branch; a conflict is left as git leaves it, for the user. */
 export async function mergeInto({ folder, branch }) {
   if ((await must(folder, ['status', '--porcelain'])).trim()) return { ok: false, reason: 'the folder has uncommitted changes: commit or stash them first' };
+  const ahead = await git(folder, ['rev-list', '--count', `HEAD..${branch}`]);
+  if (ahead.code === 0 && ahead.out.trim() === '0') return { ok: false, reason: 'nothing new to merge: the folder already has everything on this branch' };
   const r = await git(folder, [...await identity(folder), 'merge', '--no-ff', '--no-edit', branch]);
   if (r.code === 0) return { ok: true, sha: (await must(folder, ['rev-parse', 'HEAD'])).trim() };
   const conflicts = nul((await git(folder, ['diff', '--name-only', '--diff-filter=U', '-z'])).out);
   if (conflicts.length) return { ok: false, reason: 'the merge has conflicts: finish or abort it in your git tool', conflicts };
   return { ok: false, reason: `git merge failed: ${r.err.trim().slice(0, 400)}` };
+}
+
+/**
+ * Remove the agent's worktree and delete its branch only when the folder already has all of it; an
+ * unmerged branch is kept. A worktree with uncommitted changes (a commit that failed, the user's own
+ * edits) is kept whole: git refuses without --force, and this never forces.
+ */
+export async function removeWorktree({ folder, home, projectId, threadId, agent }) {
+  const root = await gitRoot(folder);
+  if (!root) throw new GitError(`${folder} is not a git repository with a commit`);
+  const wt = worktreePath({ home, projectId, threadId, agent });
+  if (fs.existsSync(wt)) {
+    const r = await git(root, ['worktree', 'remove', wt]);
+    if (r.code !== 0) return { removed: false, branchDeleted: false, reason: r.err.trim().slice(0, 400) };
+  }
+  const removed = !fs.existsSync(wt);
+  await git(root, ['worktree', 'prune']);
+  const branch = await branchOf({ folder, projectId, threadId, agent });
+  const branchDeleted = (await hasBranch(root, branch)) && (await git(root, ['branch', '-d', branch])).code === 0;
+  return { removed, branchDeleted };
 }

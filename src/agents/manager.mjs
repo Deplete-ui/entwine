@@ -17,6 +17,10 @@ import * as worktrees from './worktrees.mjs';
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const RUN_ENDED = 'the run ended';
 const APP_CLOSED = 'the app closed';
+const NO_BRANCH = {
+  'no-commit': 'This folder is a git repository with no commit yet, so the agents take turns in it directly. Make a first commit to give each agent its own branch.',
+  untracked: "Git doesn't track this project folder (it is new or ignored), so the agents take turns in it directly. Commit it to give each agent its own branch.",
+};
 const REASON_CAP = 500;
 const STEP_MAX = 140;
 const ACTIVITY_LIMIT = 50;
@@ -88,6 +92,7 @@ const sameFolder = (a, b) => {
 export class AgentManager extends EventEmitter {
   #runs = new Map(); // runKey (project/thread/agent) -> run
   #queue = []; // tasks waiting for their agent (one run per member at a time) or, outside git, for the folder
+  #cleaning = new Map(); // runKey -> a worktree removal in progress: that agent's next run waits for it
   #closing = false; // set by stopAll: the app is quitting, so no new run may start
   #transcripts = new Map(); // threadKey -> Transcript (this manager is the only writer)
   #billed = new Map(); // agent -> whether its latest run was billed (an API key) or on a plan
@@ -198,17 +203,29 @@ export class AgentManager extends EventEmitter {
   /** Where a queued task runs (its own worktree in a git repo, else the folder once it is free), then run it. */
   async #start(item) {
     const { projectId, threadId, agent } = item;
+    await this.#cleaning.get(item.key); // never reuse a worktree that is being removed
     const project = this.workspace.project(projectId);
     let cwd = project.folder; let branch = null;
     if (await this.git.gitRoot(project.folder)) ({ cwd, branch } = await this.git.ensureWorktree({ folder: project.folder, home: this.home, projectId, threadId, agent }));
+    else await this.#noticeNoBranch(projectId, threadId, project.folder);
     item.starting = false;
     if (!this.#queue.includes(item) || this.#closing) return; // stopped while its folder was being made
     if (!branch && [...this.#runs.values()].some((r) => sameFolder(r.cwd, cwd))) return; // waits for the folder: a run ending pumps again
     this.#queue.splice(this.#queue.indexOf(item), 1);
     const t = this.transcript(projectId, threadId);
     const since = t.events.slice(0, item.taskAt).findLastIndex((e) => taskFor(e, agent)) + 1;
-    const prompt = workPrompt({ task: item.task, from: item.from, diff: item.diff, peer: peerBlock(t.events, agent, { from: since }) });
+    const prompt = workPrompt({ task: item.task, from: item.from, diff: item.diff, peer: peerBlock(t.events, agent, { from: since }), folder: branch ? cwd : '' });
     this.#begin(t, { key: item.key, projectId, threadId, agent, cwd, branch, overCapOnce: item.overCapOnce, task: item.task, taskAt: item.taskAt, prompt });
+  }
+
+  /** Once per thread: why a git folder gives the agents no branches of their own (a folder outside git is the expected way to take turns). */
+  async #noticeNoBranch(projectId, threadId, folder) {
+    const why = await this.git.whyNoBranch?.(folder);
+    const text = NO_BRANCH[why];
+    if (!text) return;
+    const t = this.transcript(projectId, threadId);
+    if (t.events.some((e) => e.meta?.type === 'work:notice' && e.meta.reason === why)) return;
+    t.notice(text, { type: 'work:notice', reason: why });
   }
 
   /** A queued task that could not start: it leaves the queue with an error status, and the queue moves on. */
@@ -263,7 +280,7 @@ export class AgentManager extends EventEmitter {
     if (!this.#members(projectId, threadId).includes(agent)) throw new WorkspaceError(400, `${agent} is not a member of this thread`);
     const { folder } = this.workspace.project(projectId);
     if (!(await this.git.gitRoot(folder))) throw new WorkspaceError(409, 'this project folder is not a git repository with a commit: agents work in it directly, so there is no branch to review or merge');
-    return { folder, branch: `hub/${threadId}/${agent}` };
+    return { folder, branch: await this.git.branchOf({ folder, projectId, threadId, agent }) };
   }
 
   /** What `agent` changed on its branch since it forked, for the user to review. */
@@ -272,7 +289,7 @@ export class AgentManager extends EventEmitter {
     try {
       return { ...(await this.git.diffOf({ folder, branch })), branch };
     } catch (err) {
-      throw new WorkspaceError(409, `${memberLabel(agent)} has no work on its branch yet (${String(err.message).slice(0, 200)})`);
+      throw new WorkspaceError(409, `${memberLabel(agent)} has no work on its branch: nothing yet, or it was merged and cleaned up (${String(err.message).slice(0, 200)})`);
     }
   }
 
@@ -287,12 +304,26 @@ export class AgentManager extends EventEmitter {
       throw err;
     }
     this.transcript(projectId, threadId).append('user', '', { type: 'work:merged', agent, branch, sha: r.sha });
-    return { ok: true, sha: r.sha, branch };
+    return { ok: true, sha: r.sha, branch, cleaned: await this.#cleanUp(projectId, threadId, agent, folder) };
+  }
+
+  /** After a merge the folder has the agent's work: drop its worktree (and the merged branch) unless it is about to work again. */
+  async #cleanUp(projectId, threadId, agent, folder) {
+    const key = runKey(projectId, threadId, agent);
+    if (this.#runs.has(key) || this.#queue.some((q) => q.key === key) || this.#cleaning.has(key)) return false;
+    const removal = this.git.removeWorktree({ folder, home: this.home, projectId, threadId, agent })
+      .then((r) => r.removed, () => false) // a worktree that stays is reused by the next run
+      .finally(() => this.#cleaning.delete(key));
+    this.#cleaning.set(key, removal);
+    return removal;
   }
 
   /** Stop every run (the app is closing). Resolves once every process tree is gone. */
   async stopAll() {
     this.#closing = true; // before the snapshot, so a task sent while these stop can't slip past it
+    for (const q of new Map(this.#queue.map((q) => [q.key, q])).values()) {
+      if (!this.#runs.has(q.key)) this.transcript(q.projectId, q.threadId).append(q.agent, '', { type: 'agent:status', status: 'stopped', reason: APP_CLOSED });
+    }
     this.#queue = [];
     const runs = [...this.#runs.values()];
     for (const run of runs) {
@@ -523,16 +554,22 @@ export class AgentManager extends EventEmitter {
       if (!rule?.meta.to) return null;
       next = { to: rule.meta.to, request: rule.meta.request, auto: true };
     }
-    let diff = '';
-    if (run.branch) diff = (await this.git.diffOf({ folder: this.workspace.project(run.projectId).folder, branch: run.branch, maxChars: DIFF_FOR_PEER })).diff.trim();
-    return { from: run.agent, ...next, diff };
+    let diff = ''; let diffError = null;
+    if (run.branch) {
+      try {
+        diff = (await this.git.diffOf({ folder: this.workspace.project(run.projectId).folder, branch: run.branch, maxChars: DIFF_FOR_PEER })).diff.trim();
+      } catch (err) {
+        diffError = String(err.message).slice(0, REASON_CAP); // the teammate still gets the request, and the thread says why there's no diff
+      }
+    }
+    return { from: run.agent, ...next, diff, ...(diffError ? { diffError } : {}) };
   }
 
   /** Queue a hand-off, unless the limits (or the teammate's lane, or the cap) say the user must decide first. */
   /** `skipGuard`: the user let the chain go on; `overCapOnce`: the user answered a pause at the cap, so this one runs past it. */
   #handOff(run, t, next, { skipGuard = false, overCapOnce = false } = {}) {
     if (this.#closing) return;
-    const meta = { from: next.from, to: next.to, request: next.request, ...(next.auto ? { auto: true } : {}) };
+    const meta = { from: next.from, to: next.to, request: next.request, ...(next.auto ? { auto: true } : {}), ...(next.diffError ? { diffError: next.diffError } : {}) };
     let why = skipGuard ? null : handoffGuard(t.events);
     if (!why) { try { this.#lane(next.to); } catch (err) { why = err.message; } }
     const cap = !why && !overCapOnce && this.#overCap(t, next.to);
@@ -551,12 +588,12 @@ export class AgentManager extends EventEmitter {
     if (at < 0 || later) throw new WorkspaceError(409, 'there is no paused hand-off to continue');
     const { from, to, request, auto, cap } = t.events[at].meta;
     if (this.#runs.has(runKey(projectId, threadId, from))) throw new WorkspaceError(409, `${memberLabel(from)} is working again: wait for it`);
+    t.append('user', '', { type: 'handoff:continue', from, to, request }); // before any wait, so a second press finds it answered
     const folder = this.workspace.project(projectId).folder;
     let diff = '';
     if (await this.git.gitRoot(folder)) {
-      try { diff = (await this.git.diffOf({ folder, branch: `hub/${threadId}/${from}`, maxChars: DIFF_FOR_PEER })).diff.trim(); } catch { /* no branch yet */ }
+      try { diff = (await this.git.diffOf({ folder, branch: await this.git.branchOf({ folder, projectId, threadId, agent: from }), maxChars: DIFF_FOR_PEER })).diff.trim(); } catch { /* no branch yet */ }
     }
-    t.append('user', '', { type: 'handoff:continue', from, to, request });
     this.#handOff({ projectId, threadId }, t, { from, to, request, auto, diff }, { skipGuard: true, overCapOnce: cap === true }); // past the cap only when that was the pause
     await Promise.all(this.#pump());
     this.#emitStatus(projectId, threadId);

@@ -88,3 +88,19 @@ test('tandem: a diff in a prompt says it is the teammate\'s work on its own bran
   assert.match(p, /not in your folder/);
   assert.match(p, /review it from this diff/i);
 });
+
+test('handoffIn: a fence closes only with its own kind and length, and indented code never hands off', () => {
+  const M = ['claude', 'grok'];
+  assert.equal(handoffIn('```\ncode\n~~~\n@grok: go', 'claude', M), null, '~~~ does not close ```');
+  assert.equal(handoffIn('````\n```\nstill code\n@grok: go', 'claude', M), null, 'a shorter fence does not close a longer one');
+  assert.deepEqual(handoffIn('````\n```\n````\n@grok: go', 'claude', M), { to: 'grok', request: 'go' });
+  assert.equal(handoffIn('Example:\n\n    @grok: in indented code', 'claude', M), null);
+  assert.equal(handoffIn('Done.\n\t@grok: tab-indented code', 'claude', M), null);
+  assert.deepEqual(handoffIn('Done.\n   @grok: three spaces is fine', 'claude', M), { to: 'grok', request: 'three spaces is fine' });
+});
+
+test('workPrompt: an agent in its own worktree is told the folder to work in', () => {
+  const p = workPrompt({ task: 'write notes.md', folder: 'C:\\home\\worktrees\\app\\t\\claude' });
+  assert.match(p, /^You work in your own copy of the project, on your own git branch, at C:\\home\\worktrees\\app\\t\\claude\. Create and edit files only inside it/);
+  assert.match(p, /write notes\.md$/);
+});

@@ -669,7 +669,7 @@ test('server: diff and merge routes answer for an agent\'s worktree and refuse a
   const d = await get({ project: 'repo', thread, agent: 'claude' });
   assert.equal(d.status, 200);
   assert.match(JSON.parse(d.body).diff, /\+from claude/);
-  assert.equal(JSON.parse(d.body).branch, `hub/${thread}/claude`);
+  assert.equal(JSON.parse(d.body).branch, `hub/repo/${thread}/claude`);
   fs.writeFileSync(path.join(folder, 'dirty.txt'), 'x');
   const refused = await post('/api/thread/merge', { project: 'repo', thread, agent: 'claude' });
   assert.equal(refused.status, 409);
@@ -679,7 +679,7 @@ test('server: diff and merge routes answer for an agent\'s worktree and refuse a
   assert.equal(merged.status, 200);
   assert.equal(fs.readFileSync(path.join(folder, 'notes.md'), 'utf8').replace(/\r/g, ''), 'from claude\n');
   const ev = e.agents.transcript('repo', thread).events.findLast((x) => x.meta?.type === 'work:merged');
-  assert.deepEqual({ agent: ev.meta.agent, branch: ev.meta.branch, sha: ev.meta.sha }, { agent: 'claude', branch: `hub/${thread}/claude`, sha: JSON.parse(merged.body).sha });
+  assert.deepEqual({ agent: ev.meta.agent, branch: ev.meta.branch, sha: ev.meta.sha }, { agent: 'claude', branch: `hub/repo/${thread}/claude`, sha: JSON.parse(merged.body).sha });
   const plain = JSON.parse((await post('/api/thread/new-work', { project: 'site', agents: ['claude', 'grok'] })).body).thread;
   const notGit = await get({ project: 'site', thread: plain, agent: 'claude' });
   assert.equal(notGit.status, 409);

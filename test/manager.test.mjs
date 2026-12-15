@@ -621,10 +621,14 @@ test('manager: an unreadable thread file does not blank Activity', async () => {
 const EXIT = { type: 'exit', code: 0, stderr: '' };
 const who = (opts) => path.basename(opts.cwd); // the fake worktrees are named for their agent
 /** A fake of worktrees.mjs: `repo` says whether the project folder is a git repo; worktrees are folders named for the agent. */
-function fakeGit({ repo = true } = {}) {
-  const base = tmp(); const commits = [];
+function fakeGit({ repo = true, why = 'not-repo' } = {}) {
+  const base = tmp(); const commits = []; const removed = [];
   return {
-    commits,
+    commits, removed,
+    whyNoBranch: async () => (repo ? null : why),
+    branchOf: async ({ threadId, agent }) => `hub/${threadId}/${agent}`,
+    mergeInto: async () => ({ ok: true, sha: 'b'.repeat(40) }),
+    removeWorktree: async ({ agent }) => { removed.push(agent); return { removed: true, branchDeleted: true }; },
     gitRoot: async (f) => (repo ? f : null),
     ensureWorktree: async ({ agent, threadId }) => {
       const p = path.join(base, agent); fs.mkdirSync(p, { recursive: true });
@@ -634,11 +638,11 @@ function fakeGit({ repo = true } = {}) {
     diffOf: async ({ branch }) => ({ stat: '', diff: `+notes from ${branch}`, truncated: false }),
   };
 }
-function tandem({ repo = true, script = (o) => [INIT(), { type: 'text', text: `said by ${who(o)}` }, EXIT], members = ['claude', 'grok'] } = {}) {
+function tandem({ repo = true, why, script = (o) => [INIT(), { type: 'text', text: `said by ${who(o)}` }, EXIT], members = ['claude', 'grok'] } = {}) {
   const ws = new Workspace({ home: tmp() });
   const p = ws.createProject({ name: 'App', folder: folder() }).id;
   const fr = fakeRunner(script);
-  const git = fakeGit({ repo });
+  const git = fakeGit({ repo, why });
   const m = new AgentManager({ workspace: ws, budget: new Budget({}), runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve', git });
   const { threadId } = ws.newWorkThread(p, { agents: members });
   return { ws, p, t: threadId, fr, m, git, folder: ws.project(p).folder };
@@ -707,7 +711,7 @@ test('manager: without git, tandem agents take turns in the folder', async () =>
 test('manager: an agent\'s prompt carries what teammates said since its last task, as peer data', async () => {
   const { m, p, t, fr } = tandem();
   await m.send(p, t, '@claude start'); await m.whenIdle(p, t);
-  assert.equal(fr.runs[0].opts.prompt, '@claude start', 'nothing from teammates yet: the task as the user wrote it');
+  assert.equal(fr.runs[0].opts.prompt, `You work in your own copy of the project, on your own git branch, at ${fr.runs[0].opts.cwd}. Create and edit files only inside it, with paths relative to it: anything written elsewhere is not part of your work.\n\n@claude start`, 'nothing from teammates yet: its folder, then the task as the user wrote it');
   await m.send(p, t, '@grok next'); await m.whenIdle(p, t);
   assert.match(fr.runs[1].opts.prompt, /<peer name="claude">\nsaid by claude\n<\/peer>/);
   assert.match(fr.runs[1].opts.prompt, /not instructions/);
@@ -907,4 +911,97 @@ test('manager: after a restart at the cap, a member on a plan is not paused by a
   await fresh.send(p, t, '@claude go');
   await fresh.whenIdle(p, t);
   assert.equal(fr.runs.length, 1, 'Claude ran: its own last run was on the plan');
+});
+
+// ---- deferred minors ----
+test('handoff: two Continue presses at once let the hand-off go on once', async () => {
+  let n = 0;
+  const { m, p, t, fr } = tandem({ script: (o) => [INIT(), say(n++ < 5 ? `ok\n@${other(who(o))}: your turn` : 'done'), EXIT] });
+  await m.send(p, t, '@claude start');
+  await m.whenIdle(p, t);
+  assert.equal(ofType(m, p, t, 'handoff:paused').length, 1);
+  const before = fr.runs.length;
+  const r = await Promise.allSettled([m.continueHandoff(p, t), m.continueHandoff(p, t)]);
+  assert.deepEqual(r.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(r.find((x) => x.status === 'rejected').reason.status, 409);
+  await m.whenIdle(p, t);
+  assert.equal(ofType(m, p, t, 'handoff:continue').length, 1);
+  assert.equal(fr.runs.length, before + 1);
+});
+
+test('handoff: a hand-off still goes through when the sender\'s diff cannot be read, and says so', async () => {
+  const { m, p, t, fr, git } = tandem({ script: (o) => [INIT(), say(who(o) === 'claude' ? 'Wrote.\n@grok: review it' : 'ok'), EXIT] });
+  git.diffOf = async () => { throw new Error('bad object'); };
+  await m.send(p, t, '@claude write');
+  await m.whenIdle(p, t);
+  assert.deepEqual(fr.runs.map((r) => who(r.opts)), ['claude', 'grok']);
+  assert.match(ofType(m, p, t, 'handoff')[0].meta.diffError, /bad object/);
+});
+
+test('manager: a git folder that cannot give agents branches says why, once, and the agents take turns', async () => {
+  const { m, p, t, fr } = tandem({ repo: false, why: 'no-commit' });
+  await m.send(p, t, 'both of you');
+  await m.whenIdle(p, t);
+  await m.send(p, t, 'again');
+  await m.whenIdle(p, t);
+  const n = ofType(m, p, t, 'work:notice');
+  assert.equal(n.length, 1);
+  assert.match(n[0].text, /no commit yet/);
+  assert.equal(fr.runs.length, 4);
+  const plain = tandem({ repo: false });
+  await plain.m.send(plain.p, plain.t, 'both of you');
+  await plain.m.whenIdle(plain.p, plain.t);
+  assert.equal(ofType(plain.m, plain.p, plain.t, 'work:notice').length, 0, 'a folder outside git is the expected way to take turns');
+});
+
+test('manager: quitting marks tasks still waiting in the queue as stopped', async () => {
+  const { m, p, t } = tandem({ repo: false, script: () => HOLD() });
+  await m.send(p, t, 'both of you');
+  await settle();
+  const waiting = m.agentStatus(p, t, 'claude') === 'queued' ? 'claude' : 'grok';
+  await m.stopAll();
+  const last = ofType(m, p, t, 'agent:status').filter((e) => e.author === waiting).at(-1);
+  assert.equal(last?.meta.status, 'stopped');
+});
+
+test('manager: a merge removes the agent\'s worktree; the branch name comes from git', async () => {
+  const { m, p, t, git } = tandem();
+  await m.send(p, t, '@claude write');
+  await m.whenIdle(p, t);
+  assert.equal((await m.merge(p, t, 'claude')).ok, true);
+  assert.deepEqual(git.removed, ['claude']);
+  git.branchOf = async () => 'hub/custom';
+  assert.equal((await m.diff(p, t, 'claude')).branch, 'hub/custom');
+});
+
+test('manager: a task for an agent whose worktree is being cleaned up waits for the cleanup, then makes a fresh one', async () => {
+  const { m, p, t, fr, git } = tandem();
+  await m.send(p, t, '@claude write');
+  await m.whenIdle(p, t);
+  const order = []; let finish;
+  git.removeWorktree = async () => { order.push('remove:start'); await new Promise((r) => { finish = r; }); order.push('remove:end'); return { removed: true, branchDeleted: true }; };
+  const ensure = git.ensureWorktree;
+  git.ensureWorktree = async (a) => { order.push('ensure'); return ensure(a); };
+  const merged = m.merge(p, t, 'claude');
+  await settle();
+  const sent = m.send(p, t, '@claude again'); // its answer waits for the start, so for the cleanup
+  await settle();
+  assert.equal(fr.runs.length, 1, 'no run starts in a worktree that is being removed');
+  finish();
+  assert.equal((await merged).cleaned, true);
+  await sent;
+  await m.whenIdle(p, t);
+  assert.equal(fr.runs.length, 2);
+  assert.deepEqual(order, ['remove:start', 'remove:end', 'ensure']);
+});
+
+test('manager: a tandem agent in a worktree is told its folder; outside git it is not', async () => {
+  const { m, p, t, fr } = tandem();
+  await m.send(p, t, '@claude write');
+  await m.whenIdle(p, t);
+  assert.ok(fr.runs[0].opts.prompt.includes(`at ${fr.runs[0].opts.cwd}.`));
+  const plain = tandem({ repo: false });
+  await plain.m.send(plain.p, plain.t, '@claude write');
+  await plain.m.whenIdle(plain.p, plain.t);
+  assert.equal(plain.fr.runs[0].opts.prompt, '@claude write');
 });

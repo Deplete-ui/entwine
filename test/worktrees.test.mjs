@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { gitRoot, ensureWorktree, commitAll, diffOf, mergeInto } from '../src/agents/worktrees.mjs';
+import { gitRoot, ensureWorktree, commitAll, diffOf, mergeInto, removeWorktree, branchOf, whyNoBranch } from '../src/agents/worktrees.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'duet-wt-'));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -36,11 +36,11 @@ test('worktrees: gitRoot finds the repo from a subfolder and is null for a plain
   assert.equal(await gitRoot(repo({ commit: false })), null);
 });
 
-test('worktrees: ensureWorktree makes hub/<thread>/<agent> outside the project, cwd keeps the subfolder, and a second call reuses it', async () => {
+test('worktrees: ensureWorktree makes hub/<project>/<thread>/<agent> outside the project, cwd keeps the subfolder, and a second call reuses it', async () => {
   const r = repo();
   const home = tmp();
   const w = await ensureWorktree({ folder: path.join(r, 'app'), ...where(home), agent: 'grok' });
-  assert.equal(w.branch, 'hub/2026-12-15T10-00-00/grok');
+  assert.equal(w.branch, 'hub/proj/2026-12-15T10-00-00/grok');
   same(w.path, path.join(home, 'worktrees', 'proj', '2026-12-15T10-00-00', 'grok'));
   same(w.cwd, path.join(w.path, 'app'));
   assert.equal(fs.readFileSync(path.join(w.cwd, 'main.txt'), 'utf8').replace(/\r/g, ''), 'main\n');
@@ -151,4 +151,80 @@ test('worktrees: a diff has no colour codes or external diff tools, whatever the
   const d = await diffOf({ folder: r, branch: w.branch });
   assert.doesNotMatch(d.diff + d.stat, /\x1b\[/);
   assert.match(d.diff, /\+hi/);
+});
+
+// ---- deferred minors ----
+test('worktrees: merging a branch with nothing new says so instead of reporting a merge', async () => {
+  const r = repo(); const home = tmp();
+  const w = await ensureWorktree({ folder: r, ...where(home), agent: 'claude' });
+  fs.writeFileSync(path.join(w.cwd, 'notes.md'), 'n\n');
+  await commitAll(w.cwd, 'notes');
+  assert.equal((await mergeInto({ folder: r, branch: w.branch })).ok, true);
+  const again = await mergeInto({ folder: r, branch: w.branch });
+  assert.equal(again.ok, false);
+  assert.match(again.reason, /nothing new to merge/);
+});
+
+test('worktrees: removeWorktree deletes a merged worktree and its branch, and the next run makes a fresh one from HEAD', async () => {
+  const r = repo(); const home = tmp();
+  const args = { folder: r, ...where(home), agent: 'claude' };
+  const w = await ensureWorktree(args);
+  fs.writeFileSync(path.join(w.cwd, 'notes.md'), 'n\n');
+  await commitAll(w.cwd, 'notes');
+  await mergeInto({ folder: r, branch: w.branch });
+  assert.deepEqual(await removeWorktree(args), { removed: true, branchDeleted: true });
+  assert.equal(fs.existsSync(w.path), false);
+  assert.equal(git(r, 'branch', '--list', w.branch), '');
+  const again = await ensureWorktree(args);
+  assert.equal(fs.readFileSync(path.join(again.path, 'notes.md'), 'utf8').replace(/\r/g, ''), 'n\n', 'forked from the merged HEAD');
+});
+
+test('worktrees: removeWorktree keeps a branch that has unmerged work', async () => {
+  const r = repo(); const home = tmp();
+  const args = { folder: r, ...where(home), agent: 'grok' };
+  const w = await ensureWorktree(args);
+  fs.writeFileSync(path.join(w.cwd, 'draft.md'), 'd\n');
+  await commitAll(w.cwd, 'draft');
+  assert.deepEqual(await removeWorktree(args), { removed: true, branchDeleted: false });
+  assert.notEqual(git(r, 'branch', '--list', w.branch), '');
+});
+
+test('worktrees: branches carry the project, so two projects in one repo never share one; an older hub/<thread>/<agent> branch is still used', async () => {
+  const r = repo(); const home = tmp();
+  const a = await ensureWorktree({ folder: r, home, projectId: 'site', threadId: '2026-12-15T10-00-00', agent: 'claude' });
+  const b = await ensureWorktree({ folder: path.join(r, 'app'), home, projectId: 'app', threadId: '2026-12-15T10-00-00', agent: 'claude' });
+  assert.equal(a.branch, 'hub/site/2026-12-15T10-00-00/claude');
+  assert.equal(b.branch, 'hub/app/2026-12-15T10-00-00/claude');
+  git(r, 'branch', 'hub/2026-12-15T09-00-00/grok');
+  const old = await ensureWorktree({ folder: r, home, projectId: 'site', threadId: '2026-12-15T09-00-00', agent: 'grok' });
+  assert.equal(old.branch, 'hub/2026-12-15T09-00-00/grok');
+  assert.equal(await branchOf({ folder: r, projectId: 'site', threadId: '2026-12-15T09-00-00', agent: 'grok' }), 'hub/2026-12-15T09-00-00/grok');
+  assert.equal(await branchOf({ folder: r, projectId: 'site', threadId: '2026-12-15T11-00-00', agent: 'grok' }), 'hub/site/2026-12-15T11-00-00/grok');
+});
+
+test('worktrees: whyNoBranch says why a folder gets no worktrees', async () => {
+  const r = repo();
+  assert.equal(await whyNoBranch(r), null);
+  assert.equal(await whyNoBranch(tmp()), 'not-repo');
+  assert.equal(await whyNoBranch(repo({ commit: false })), 'no-commit');
+  fs.mkdirSync(path.join(r, 'loose'));
+  assert.equal(await whyNoBranch(path.join(r, 'loose')), 'untracked');
+});
+
+test('worktrees: merging a branch that does not exist is refused with a reason, not an exception', async () => {
+  const r = repo();
+  const out = await mergeInto({ folder: r, branch: 'hub/proj/none/claude' });
+  assert.equal(out.ok, false);
+  assert.match(out.reason, /git merge failed/);
+});
+
+test('worktrees: removeWorktree keeps a worktree that has uncommitted changes', async () => {
+  const r = repo(); const home = tmp();
+  const args = { folder: r, ...where(home), agent: 'claude' };
+  const w = await ensureWorktree(args);
+  fs.writeFileSync(path.join(w.cwd, 'unsaved.md'), 'u\n');
+  const out = await removeWorktree(args);
+  assert.equal(out.removed, false);
+  assert.equal(out.branchDeleted, false);
+  assert.equal(fs.readFileSync(path.join(w.cwd, 'unsaved.md'), 'utf8'), 'u\n');
 });
