@@ -296,3 +296,13 @@ test('agent run: inside Electron the bridge runs as Node (ELECTRON_RUN_AS_NODE),
   assert.equal(inElectron.env.HUB_APPROVE_TOKEN, approve.token);
   assert.equal((await configFor(false)).env.ELECTRON_RUN_AS_NODE, undefined);
 });
+
+test('ruleFor: read tools by name, Bash by exact command, nothing else', async () => {
+  const { ruleFor } = await import('../src/agents/manager.mjs');
+  assert.deepEqual(ruleFor('Read', { file_path: 'x' }), { tool: 'Read' });
+  assert.deepEqual(ruleFor('Grep', {}), { tool: 'Grep' });
+  assert.deepEqual(ruleFor('Bash', { command: 'npm test' }), { tool: 'Bash', command: 'npm test' });
+  for (const [tool, input] of [['Bash', { command: '  ' }], ['Bash', {}], ['Write', { file_path: 'x' }], ['Edit', {}], ['MultiEdit', {}], ['NotebookEdit', {}], ['WebFetch', { url: 'u' }], ['mcp__x__y', {}]]) {
+    assert.equal(ruleFor(tool, input), null, tool);
+  }
+});

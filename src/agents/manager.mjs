@@ -27,6 +27,19 @@ const stepText = (name, input = {}) => {
   return `${name} ${t.length > STEP_MAX ? `${t.slice(0, STEP_MAX)}…` : t}`.trim();
 };
 
+/** Tools that only read: "Always in this thread" may cover the whole tool. */
+export const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+
+/**
+ * The "Always in this thread" rule a request could get: a read tool by name, a Bash command by its
+ * exact text, and nothing else (never writes, edits, or other tools). Null when none is offered.
+ */
+export function ruleFor(tool, input = {}) {
+  if (READ_TOOLS.has(tool)) return { tool };
+  if (tool === 'Bash' && typeof input?.command === 'string' && input.command.trim()) return { tool: 'Bash', command: input.command };
+  return null;
+}
+
 const keyOf = (projectId, threadId) => `${projectId}/${threadId}`; // neither id can contain '/'
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
@@ -149,8 +162,30 @@ export class AgentManager extends EventEmitter {
     return this.approvals.pending().flatMap((i) => {
       const run = this.#runs.get(i.agentKey);
       if (!run) return [];
-      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, cwd: run.cwd, ts: i.ts, always: false }];
+      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, cwd: run.cwd, ts: i.ts, always: ruleFor(i.tool, i.input) !== null }];
     });
+  }
+
+  /**
+   * The user's answer to a pending approval: allow, deny, or always (allow, and allow this exact
+   * request in this thread from now on). False when it isn't pending, or always isn't offered for it.
+   */
+  answer(id, decision) {
+    const item = this.approvals.item(id);
+    if (!item) return false;
+    if (decision !== 'always') return this.approvals.answer(id, decision);
+    const rule = ruleFor(item.tool, item.input);
+    const run = this.#runs.get(item.agentKey);
+    if (!rule || !run) return false;
+    this.transcript(run.projectId, run.threadId).append(run.agent, '', { type: 'approval:rule', ...rule });
+    return this.approvals.answer(id, 'allow');
+  }
+
+  /** Forget the thread's "always" rules: later requests ask again. */
+  clearRules(projectId, threadId) {
+    const t = this.transcript(projectId, threadId);
+    t.append(t.events[0].meta.agent, '', { type: 'approval:rules-cleared' });
+    return true;
   }
 
   /** The run a bridge token belongs to, or null. Compares against every live token in constant time. */
@@ -171,8 +206,13 @@ export class AgentManager extends EventEmitter {
     if (!run) return { behavior: 'deny', message: RUN_ENDED };
     const tool = String(body?.tool_name ?? 'unknown');
     const input = body?.input && typeof body.input === 'object' ? body.input : {};
-    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId: body?.tool_use_id ?? null });
     const t = this.transcript(run.projectId, run.threadId);
+    const rule = this.#ruleMatch(t, tool, input);
+    if (rule) {
+      t.append(run.agent, '', { type: 'approval:auto', tool, input, rule }); // allowed by a rule, still in the thread
+      return { behavior: 'allow', updatedInput: input };
+    }
+    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId: body?.tool_use_id ?? null });
     const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
     t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input });
     this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd });
@@ -211,6 +251,17 @@ export class AgentManager extends EventEmitter {
       costUsd: ev.reduce((sum, e) => sum + (e.meta?.type === 'agent:end' ? Number(e.meta.costUsd) || 0 : 0), 0),
       pending: pending.length, mtime: th.mtime,
     };
+  }
+
+  /** The thread's rule covering this request (rules since the latest clear), or undefined. */
+  #ruleMatch(t, tool, input) {
+    const want = ruleFor(tool, input);
+    if (!want) return undefined;
+    const from = t.events.findLastIndex((e) => e.meta?.type === 'approval:rules-cleared');
+    return t.events.slice(from + 1)
+      .filter((e) => e.meta?.type === 'approval:rule')
+      .map((e) => ({ tool: e.meta.tool, ...(e.meta.command !== undefined ? { command: e.meta.command } : {}) }))
+      .find((r) => r.tool === want.tool && r.command === want.command);
   }
 
   /** The session this thread continues: the latest session:new, else the header's; resumed once a run in it got started. */

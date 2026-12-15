@@ -351,3 +351,67 @@ test('agents: pendingApprovals carries each request with its thread and folder',
   await m.stopAll();
   await held;
 });
+
+// ---- hub step 3: "Always in this thread" -----------------------------------------------------------
+
+async function heldRun(env, threadId) {
+  await env.m.send(env.p, threadId, 'go');
+  await settle();
+  const key = env.m.authorize(env.fr.runs.at(-1).opts.approve.token);
+  return (tool, input) => env.m.approve(key, { tool_name: tool, input, tool_use_id: 't' });
+}
+
+test('agents: always allows the exact same command later in that thread, and records it', async () => {
+  const env = setup({ script: HOLD });
+  const { threadId } = env.thread();
+  const ask = await heldRun(env, threadId);
+  const first = ask('Bash', { command: 'npm test' });
+  const [item] = env.m.pendingApprovals();
+  assert.equal(item.always, true);
+  assert.equal(env.m.answer(item.id, 'always'), true);
+  assert.equal((await first).behavior, 'allow');
+  assert.deepEqual(await ask('Bash', { command: 'npm test' }), { behavior: 'allow', updatedInput: { command: 'npm test' } });
+  assert.equal(env.m.pendingApprovals().length, 0, 'no card for a ruled command');
+  const auto = ofType(env.m, env.p, threadId, 'approval:auto');
+  assert.equal(auto.length, 1);
+  assert.deepEqual(auto[0].meta.input, { command: 'npm test' });
+  assert.equal(ofType(env.m, env.p, threadId, 'approval:rule').length, 1);
+  const chained = ask('Bash', { command: 'npm test && rm -rf x' });
+  assert.equal(env.m.pendingApprovals().length, 1, 'a different command still asks');
+  await env.m.stopAll();
+  await chained;
+});
+
+test('agents: always is refused for writes and unknown tools', async () => {
+  const env = setup({ script: HOLD });
+  const { threadId } = env.thread();
+  const ask = await heldRun(env, threadId);
+  const w = ask('Write', { file_path: 'x', content: 'y' });
+  const [item] = env.m.pendingApprovals();
+  assert.equal(item.always, false);
+  assert.equal(env.m.answer(item.id, 'always'), false);
+  assert.equal(env.m.pendingApprovals().length, 1, 'still waiting');
+  assert.equal(env.m.answer(item.id, 'allow'), true);
+  assert.equal((await w).behavior, 'allow');
+  await env.m.stopAll();
+});
+
+test('agents: rules survive a restart and clearRules forgets them', async () => {
+  const env = setup({ script: HOLD });
+  const { threadId } = env.thread();
+  let ask = await heldRun(env, threadId);
+  const first = ask('Read', { file_path: 'a.txt' });
+  env.m.answer(env.m.pendingApprovals()[0].id, 'always');
+  await first;
+  await env.m.stopAll();
+  const fr2 = fakeRunner(HOLD);
+  const m2 = new AgentManager({ workspace: env.ws, budget: env.budget, runTask: fr2.runTask, approveUrl: 'http://x' });
+  const env2 = { ...env, m: m2, fr: fr2 };
+  ask = await heldRun(env2, threadId);
+  assert.equal((await ask('Read', { file_path: 'other.txt' })).behavior, 'allow', 'a read rule covers the tool');
+  m2.clearRules(env.p, threadId);
+  const again = ask('Read', { file_path: 'a.txt' });
+  assert.equal(m2.pendingApprovals().length, 1);
+  await m2.stopAll();
+  await again;
+});

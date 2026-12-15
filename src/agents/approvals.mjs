@@ -36,6 +36,9 @@ export class Approvals extends EventEmitter {
     return true;
   }
 
+  /** The pending item with this id, or null. */
+  item(id) { return this.#open.get(id)?.item ?? null; }
+
   pending(agentKey) {
     return [...this.#open.values()].map((o) => o.item).filter((i) => agentKey === undefined || i.agentKey === agentKey);
   }
