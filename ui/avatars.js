@@ -1,5 +1,5 @@
 // Member avatars: one family of small animated bots, one creature per model.
-// Claude is an orange block critter (after the Claude Code mascot; kind "crab"), Grok a blue "void jellyfish"; any other member gets a blob in the same style.
+// Claude is an orange block critter (after the Claude Code mascot; kind "crab"), Grok a blue blocky "void jellyfish"; any other member gets a blob in the same style.
 // Pill eyes change shape with the state; idle eyes follow the pointer. Body motion lives in style.css
 // (classes .av.<kind>.<state>) and stops under prefers-reduced-motion. Built with createElementNS only:
 // no innerHTML and no inline style attributes, so it runs under the app's strict CSP.
@@ -81,15 +81,17 @@ function body(kind) {
     ];
   }
   if (kind === 'jelly') {
+    // Blocky like the Claude critter: a squared-off dome, stepped pixel tentacles, square orbs.
+    const tents = ['M32 62 v7 h-3 v7 h3 v6', 'M44 62 v8 h3 v7 h-3 v6', 'M56 62 v8 h-3 v7 h3 v6', 'M68 62 v7 h3 v7 h-3 v6'];
     return [
-      el('g', {}, ['M34 60 q-4 10 0 20', 'M44 62 q4 10 0 22', 'M56 62 q-4 10 0 22', 'M66 60 q4 10 0 20'].map((d, i) => el('path', { class: i === 0 ? 'tent t1' : 'tent', d }))),
+      el('g', {}, tents.map((d, i) => el('path', { class: i === 0 ? 'tent t1' : 'tent', d }))),
       el('g', { class: 'spin' }, [
         el('ellipse', { class: 'ring', cx: 50, cy: 46, rx: 40, ry: 12, transform: 'rotate(-14 50 46)' }),
-        el('circle', { class: 'orb', cx: 12, cy: 52, r: 3 }), el('circle', { class: 'orb', cx: 88, cy: 38, r: 2 }),
+        el('rect', { class: 'orb', x: 9, y: 49, width: 6, height: 6, rx: 1 }), el('rect', { class: 'orb', x: 86, y: 35, width: 4, height: 4, rx: 1 }),
       ]),
-      el('path', { class: 'dome glow', d: 'M22 60 Q22 20 50 18 Q78 20 78 60 Q64 66 50 60 Q36 66 22 60z' }),
-      el('ellipse', { class: 'core', cx: 50, cy: 44, rx: 18, ry: 14 }),
-      el('rect', { class: 'fx scan', x: 44, y: 86, width: 12, height: 3, rx: 1.5 }),
+      el('path', { class: 'dome glow', d: 'M23 62 V40 Q23 23 40 23 H60 Q77 23 77 40 V62 Z' }),
+      el('rect', { class: 'core', x: 33, y: 31, width: 34, height: 23, rx: 5 }),
+      el('rect', { class: 'fx scan', x: 44, y: 88, width: 12, height: 3, rx: 1 }),
     ];
   }
   return [el('rect', { class: 'shell glow', x: 18, y: 24, width: 64, height: 56, rx: 22 })];

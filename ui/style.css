@@ -136,8 +136,8 @@ dialog fieldset button{margin-top:8px;background:var(--panel)}
 .av.working .bodyg{animation:av-bob .3s ease-in-out infinite alternate}
 .av.waiting .bodyg{animation:av-hop 1.6s ease-in-out infinite}.av.crab.waiting .arm.l{animation:av-wave 1.3s ease-in-out infinite alternate}
 .av .dome{fill:#141b29;stroke:var(--c);stroke-width:2.5}.av .core{fill:var(--c);opacity:.16}
-.av .tent{stroke:var(--c);stroke-width:3.5;stroke-linecap:round;fill:none;transform-origin:top center}
-.av .ring{fill:none;stroke:var(--c);stroke-width:2;stroke-dasharray:3 7;opacity:.75}.av .orb{fill:var(--c)}.av .spin{transform-origin:center}
+.av .tent{stroke:var(--c);stroke-width:4;stroke-linecap:butt;stroke-linejoin:miter;fill:none;transform-origin:top center}
+.av .ring{fill:none;stroke:var(--c);stroke-width:2.5;stroke-dasharray:4 6;stroke-linecap:butt;opacity:.75}.av .orb{fill:var(--c)}.av .spin{transform-origin:center}
 .av .scan{fill:var(--c)}
 .av.jelly.idle .bodyg{animation:av-float 3.4s ease-in-out infinite}.av.jelly.idle .tent{animation:av-sway 3.4s ease-in-out infinite}
 .av.jelly .tent:nth-child(2n){animation-delay:-1.7s!important}
