@@ -68,9 +68,9 @@ const leg = (d) => el('path', { class: 'leg', d });
 const claw = (side) => {
   const r = side === 'r';
   return el('g', { class: `arm ${side}` }, [
-    leg(r ? 'M72 58 Q82 54 84 44' : 'M28 58 Q18 54 16 44'),
-    el('g', { class: 'pinch' }, [el('path', { class: 'shell', d: r ? 'M94 40 q-2 -14 -14 -10 q6 4 4 12 z' : 'M6 40 q2 -14 14 -10 q-6 4 -4 12 z' })]),
-    el('path', { class: 'shell', d: r ? 'M94 40 q-6 10 -14 2 q8 0 14 -2z' : 'M6 40 q6 10 14 2 q-8 0 -14 -2z' }),
+    leg(r ? 'M72 64 Q82 67 84 71' : 'M28 64 Q18 67 16 71'),
+    el('g', { class: 'pinch' }, [el('path', { class: 'shell', d: r ? 'M94 69 q-2 -14 -14 -10 q6 4 4 12 z' : 'M6 69 q2 -14 14 -10 q-6 4 -4 12 z' })]),
+    el('path', { class: 'shell', d: r ? 'M94 69 q-6 10 -14 2 q8 0 14 -2z' : 'M6 69 q6 10 14 2 q-8 0 -14 -2z' }),
   ]);
 };
 
