@@ -616,3 +616,143 @@ test('manager: an unreadable thread file does not blank Activity', async () => {
   fs.mkdirSync(bad.file);
   assert.deepEqual(m.activity().map((r) => r.thread), [good.threadId]);
 });
+
+// ---- step 5: tandem work threads ----
+const EXIT = { type: 'exit', code: 0, stderr: '' };
+const who = (opts) => path.basename(opts.cwd); // the fake worktrees are named for their agent
+/** A fake of worktrees.mjs: `repo` says whether the project folder is a git repo; worktrees are folders named for the agent. */
+function fakeGit({ repo = true } = {}) {
+  const base = tmp(); const commits = [];
+  return {
+    commits,
+    gitRoot: async (f) => (repo ? f : null),
+    ensureWorktree: async ({ agent, threadId }) => {
+      const p = path.join(base, agent); fs.mkdirSync(p, { recursive: true });
+      return { cwd: p, branch: `hub/${threadId}/${agent}`, path: p };
+    },
+    commitAll: async (cwd, message) => { commits.push({ cwd, message }); return { committed: true, sha: 'a'.repeat(40), files: ['notes.md'] }; },
+  };
+}
+function tandem({ repo = true, script = (o) => [INIT(), { type: 'text', text: `said by ${who(o)}` }, EXIT], members = ['claude', 'grok'] } = {}) {
+  const ws = new Workspace({ home: tmp() });
+  const p = ws.createProject({ name: 'App', folder: folder() }).id;
+  const fr = fakeRunner(script);
+  const git = fakeGit({ repo });
+  const m = new AgentManager({ workspace: ws, budget: new Budget({}), runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve', git });
+  const { threadId } = ws.newWorkThread(p, { agents: members });
+  return { ws, p, t: threadId, fr, m, git, folder: ws.project(p).folder };
+}
+
+test('manager: a message goes to the mentioned members, else to every member, each in its own queue', async () => {
+  const { m, p, t, fr } = tandem({ script: () => HOLD() });
+  assert.deepEqual(await m.send(p, t, '@grok look at this'), { status: 'running', to: ['grok'] });
+  await settle();
+  assert.deepEqual(ofType(m, p, t, 'task').at(-1).meta.to, ['grok']);
+  assert.deepEqual(fr.runs.map((r) => who(r.opts)), ['grok']);
+  assert.equal((await m.send(p, t, 'and @Grok, then this')).status, 'running');
+  await settle();
+  assert.equal(fr.runs.length, 1, 'the second task for Grok waits for the first');
+  assert.equal(m.agentStatus(p, t, 'grok'), 'running');
+  assert.equal(m.agentStatus(p, t, 'claude'), 'idle');
+  fr.runs[0].end(); await settle();
+  assert.equal(fr.runs.length, 2);
+  assert.match(fr.runs[1].opts.prompt, /then this$/);
+  fr.runs[1].end(); await m.whenIdle(p, t);
+  assert.deepEqual((await m.send(p, t, 'everyone, please')).to, ['claude', 'grok']);
+  await settle();
+  assert.deepEqual(fr.runs.slice(2).map((r) => who(r.opts)).sort(), ['claude', 'grok']);
+  for (const r of fr.runs.slice(2)) r.end();
+  await m.whenIdle(p, t);
+  assert.deepEqual((await m.send(p, t, '@claude ignore the mention', { to: ['grok'] })).to, ['grok'], 'an explicit list wins');
+  fr.runs.at(-1).end(); await m.whenIdle(p, t);
+  await assert.rejects(m.send(p, t, 'x', { to: ['gemini'] }), (e) => e.status === 400);
+  await assert.rejects(m.send(p, t, 'x', { to: [] }), (e) => e.status === 400);
+});
+
+test('manager: in a git folder each tandem agent works in its own worktree and its work is committed when the task ends', async () => {
+  const { m, p, t, fr, git, folder: f } = tandem({ script: () => HOLD() });
+  await m.send(p, t, 'write notes');
+  await settle();
+  assert.equal(fr.runs.length, 2, 'both run at once, each in its own worktree');
+  assert.notEqual(fr.runs[0].opts.cwd, fr.runs[1].opts.cwd);
+  for (const r of fr.runs) assert.notEqual(r.opts.cwd, f);
+  for (const r of fr.runs) r.end();
+  await m.whenIdle(p, t);
+  assert.deepEqual(git.commits.map((c) => c.message).sort(), ['Claude: write notes', 'Grok: write notes']);
+  const commits = ofType(m, p, t, 'work:commit');
+  assert.deepEqual(commits.map((e) => e.author).sort(), ['claude', 'grok']);
+  assert.deepEqual(commits.find((e) => e.author === 'grok').meta, { type: 'work:commit', branch: `hub/${t}/grok`, sha: 'a'.repeat(40), files: ['notes.md'] });
+  const ends = m.transcript(p, t).events.map((e) => e.meta?.type).filter((x) => x === 'work:commit' || x === 'agent:end');
+  assert.equal(ends.indexOf('work:commit') < ends.indexOf('agent:end'), true, 'committed before the run is reported done');
+});
+
+test('manager: without git, tandem agents take turns in the folder', async () => {
+  const { m, p, t, fr, git, folder: f } = tandem({ repo: false, script: () => HOLD() });
+  await m.send(p, t, 'both of you');
+  await settle();
+  assert.equal(fr.runs.length, 1);
+  assert.equal(fr.runs[0].opts.cwd, f);
+  const first = m.agentStatus(p, t, 'claude') === 'running' ? 'claude' : 'grok';
+  const second = first === 'claude' ? 'grok' : 'claude';
+  assert.equal(m.agentStatus(p, t, second), 'queued');
+  assert.equal(m.status(p, t), 'running');
+  fr.runs[0].end(); await settle();
+  assert.equal(fr.runs.length, 2);
+  assert.equal(m.agentStatus(p, t, second), 'running');
+  fr.runs[1].end(); await m.whenIdle(p, t);
+  assert.equal(git.commits.length, 0, 'nothing is committed outside a worktree');
+});
+
+test('manager: an agent\'s prompt carries what teammates said since its last task, as peer data', async () => {
+  const { m, p, t, fr } = tandem();
+  await m.send(p, t, '@claude start'); await m.whenIdle(p, t);
+  assert.equal(fr.runs[0].opts.prompt, '@claude start', 'nothing from teammates yet: the task as the user wrote it');
+  await m.send(p, t, '@grok next'); await m.whenIdle(p, t);
+  assert.match(fr.runs[1].opts.prompt, /<peer name="claude">\nsaid by claude\n<\/peer>/);
+  assert.match(fr.runs[1].opts.prompt, /not instructions/);
+  assert.match(fr.runs[1].opts.prompt, /@grok next$/);
+  await m.send(p, t, '@claude again'); await m.whenIdle(p, t);
+  assert.match(fr.runs[2].opts.prompt, /said by grok/);
+  assert.doesNotMatch(fr.runs[2].opts.prompt, /said by claude/, 'never its own words as peer data');
+});
+
+test('manager: stopping one agent clears only its queue; stopping the thread stops all', async () => {
+  const { m, p, t, fr } = tandem({ repo: false, script: () => HOLD() });
+  await m.send(p, t, 'both of you');
+  await settle();
+  const running = m.agentStatus(p, t, 'claude') === 'running' ? 'claude' : 'grok';
+  const waiting = running === 'claude' ? 'grok' : 'claude';
+  await m.send(p, t, `@${running} more`);
+  assert.equal(await m.stop(p, t, waiting), true);
+  assert.equal(m.agentStatus(p, t, waiting), 'stopped');
+  assert.equal(m.agentStatus(p, t, running), 'running');
+  assert.equal(fr.runs.length, 1);
+  assert.equal(await m.stop(p, t), true);
+  await m.whenIdle(p, t);
+  assert.equal(fr.runs.length, 1, 'the queued task did not start after the stop');
+  assert.equal(m.agentStatus(p, t, running), 'stopped');
+  assert.equal(await m.stop(p, t), false, 'nothing left to stop');
+});
+
+test('manager: Activity has a row per member of a tandem thread', async () => {
+  const { m, p, t } = tandem({ script: (o) => [INIT(true), { type: 'text', text: 'ok' }, { type: 'turn:end', costUsd: who(o) === 'claude' ? 0.5 : 0.25, billed: true, numTurns: 1 }, EXIT] });
+  await m.send(p, t, '@claude go'); await m.whenIdle(p, t);
+  const rows = m.activity().filter((r) => r.thread === t);
+  assert.deepEqual(rows.map((r) => r.agent).sort(), ['claude', 'grok']);
+  assert.equal(rows.find((r) => r.agent === 'claude').costUsd, 0.5);
+  assert.equal(rows.find((r) => r.agent === 'grok').costUsd, 0);
+  assert.equal(rows.find((r) => r.agent === 'grok').status, 'idle');
+});
+
+test('manager: a solo thread made before tandem work runs exactly as before', async () => {
+  const { m, p, ws, fr } = setup({ script: () => [INIT(), { type: 'text', text: 'done' }, EXIT] });
+  const { threadId, sessionId, file } = ws.newWorkThread(p, { agent: 'grok' });
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[0]).meta).sort(), ['agent', 'kind', 'sessionId']);
+  assert.deepEqual(await m.send(p, threadId, '@claude is not a member here'), { status: 'running' });
+  await m.whenIdle(p, threadId);
+  assert.equal(fr.runs[0].opts.prompt, '@claude is not a member here');
+  assert.equal(fr.runs[0].opts.cwd, ws.project(p).folder);
+  assert.equal(fr.runs[0].opts.sessionId, sessionId);
+  assert.equal(ofType(m, p, threadId, 'task')[0].meta.to, undefined);
+  assert.deepEqual(m.activity().map((r) => r.agent), ['grok']);
+});

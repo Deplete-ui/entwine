@@ -449,3 +449,15 @@ test('grok: one tool result the model gets is capped, with a note on how to read
   assert.ok(got.length <= 100_000 + 200, String(got.length));
   assert.match(got, /\[cut at 100000 characters of \d+: read on with offset\/limit or narrow the search\]$/);
 });
+
+test('history: tasks addressed to another member are not replayed', () => {
+  const ev = (author, type, text = '', meta = {}) => ({ author, text, meta: { type, ...meta } });
+  const events = [
+    ev('user', 'task', 'for claude', { to: ['claude'] }), ev('claude', 'agent:text', 'claude did it'),
+    ev('user', 'task', 'for grok', { to: ['grok'] }), ev('grok', 'agent:text', 'grok did it'),
+    ev('user', 'task', 'for both', { to: ['claude', 'grok'] }), ev('grok', 'agent:text', 'grok again'),
+    ev('user', 'task', 'old solo task'),
+  ];
+  const users = historyFrom(events, 'grok').filter((x) => x.role === 'user').map((x) => x.content);
+  assert.deepEqual(users, ['for grok', 'for both', 'old solo task']);
+});

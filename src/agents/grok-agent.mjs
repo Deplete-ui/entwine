@@ -118,6 +118,7 @@ function exchangesFrom(events, agent) {
   for (const e of events) {
     const type = e.meta?.type;
     if (type === 'task') {
+      if (Array.isArray(e.meta.to) && !e.meta.to.includes(agent)) continue; // a teammate's task, not this agent's history
       if (msgs) answerOpen();
       msgs = [{ role: 'user', content: String(e.text ?? '') }];
       exchanges.push(msgs); asst = null;

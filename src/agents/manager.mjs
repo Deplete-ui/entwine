@@ -10,7 +10,9 @@ import { Approvals } from './approvals.mjs';
 import { runAgentTask } from './claude-agent.mjs';
 import { historyFrom } from './grok-agent.mjs';
 import { Transcript } from '../transcript.mjs';
-import { WorkspaceError } from '../workspace.mjs';
+import { WorkspaceError, membersOf } from '../workspace.mjs';
+import { mentionsIn, peerBlock, workPrompt, memberLabel } from './tandem.mjs';
+import * as worktrees from './worktrees.mjs';
 
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const RUN_ENDED = 'the run ended';
@@ -18,7 +20,9 @@ const APP_CLOSED = 'the app closed';
 const REASON_CAP = 500;
 const STEP_MAX = 140;
 const ACTIVITY_LIMIT = 50;
-const LIVE_FIRST = { waiting: 0, running: 1 }; // then everything else, newest first
+const LIVE_FIRST = { waiting: 0, running: 1, queued: 2 }; // then everything else, newest first
+const BUSY_FIRST = ['waiting', 'running', 'queued']; // a tandem thread's status: its busiest member's
+const COMMIT_TITLE = 72;
 
 /** One line saying what a tool call touches (the Activity view's "current step"). */
 const stepText = (name, input = {}) => {
@@ -67,6 +71,11 @@ function inside(dir, p) {
 }
 
 const keyOf = (projectId, threadId) => `${projectId}/${threadId}`; // neither id can contain '/'
+const runKey = (projectId, threadId, agent) => `${keyOf(projectId, threadId)}/${agent}`; // one run per member of a thread
+/** Whether event `e` gives `agent` a task: a user task for it (or for everyone), or a teammate's hand-off to it. */
+const taskFor = (e, agent) => (e.meta?.type === 'task' && (!Array.isArray(e.meta.to) || e.meta.to.includes(agent)))
+  || (e.meta?.type === 'handoff' && e.meta.to === agent);
+const oneLine = (s, n) => { const t = String(s).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const sameFolder = (a, b) => {
@@ -75,15 +84,16 @@ const sameFolder = (a, b) => {
 };
 
 export class AgentManager extends EventEmitter {
-  #runs = new Map(); // threadKey -> run
+  #runs = new Map(); // runKey (project/thread/agent) -> run
+  #queue = []; // tasks waiting for their agent (one run per member at a time) or, outside git, for the folder
   #closing = false; // set by stopAll: the app is quitting, so no new run may start
   #transcripts = new Map(); // threadKey -> Transcript (this manager is the only writer)
   #billed = new Map(); // agent -> whether its latest run was billed (an API key) or on a plan
 
   /** `lanes`: the agent registry (lanes.mjs). Without one, `runTask` runs every thread's agent. */
-  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, lanes = null, approveUrl }) {
+  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, lanes = null, approveUrl, home = workspace?.home, git = worktrees }) {
     super();
-    Object.assign(this, { workspace, budget, approvals, runTask, lanes, approveUrl });
+    Object.assign(this, { workspace, budget, approvals, runTask, lanes, approveUrl, home, git });
   }
 
   /** The lane that runs `agent`; 409 when it isn't registered or can't run now. */
@@ -118,19 +128,21 @@ export class AgentManager extends EventEmitter {
    * Start a task. Refused (409) while this thread or another thread in the same folder is working.
    * A billed agent over the spending cap is paused instead, unless `overCapOnce`.
    */
-  async send(projectId, threadId, text, { overCapOnce = false } = {}) {
+  async send(projectId, threadId, text, { overCapOnce = false, to } = {}) {
     const task = String(text ?? '').trim();
     if (!task) throw new WorkspaceError(400, 'a task needs some text');
     if (this.#closing) throw new WorkspaceError(503, 'the app is closing: send the task again after it restarts');
-    const key = keyOf(projectId, threadId);
     const t = this.transcript(projectId, threadId);
+    const members = membersOf(t.events[0]);
+    if (members.length > 1) return this.#sendTandem(projectId, threadId, t, task, { overCapOnce, to, members });
+    const agent = members[0];
+    const key = runKey(projectId, threadId, agent);
     if (this.#runs.has(key)) throw new WorkspaceError(409, 'this thread is already working: wait for it or stop it');
     const project = this.workspace.project(projectId);
     if (!isDir(project.folder)) throw new WorkspaceError(409, `this project's folder is missing (${project.folder})`);
     if ([...this.#runs.values()].some((r) => sameFolder(r.cwd, project.folder))) {
       throw new WorkspaceError(409, 'another thread is already working in this project folder: one task per folder at a time');
     }
-    const agent = t.events[0].meta.agent;
     this.#lane(agent);
     if (!overCapOnce && this.#overCap(t, agent)) {
       const cap = this.budget.maxUsd.toFixed(2);
@@ -139,27 +151,110 @@ export class AgentManager extends EventEmitter {
       return { status: 'paused' };
     }
     t.append('user', task, { type: 'task' });
-    const run = { key, projectId, threadId, agent, cwd: project.folder, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, overCapOnce, task, taskAt: t.events.length - 1 };
-    this.#runs.set(key, run);
-    run.done = this.#drive(run, t, { task, ...this.#session(t) });
-    this.#emitStatus(projectId, threadId);
+    this.#begin(t, { key, projectId, threadId, agent, cwd: project.folder, branch: null, overCapOnce, task, taskAt: t.events.length - 1, prompt: task });
     return { status: 'running' };
   }
 
-  /** Stop one thread's run: its pending approvals are denied and its process tree killed. */
-  async stop(projectId, threadId) {
-    const run = this.#runs.get(keyOf(projectId, threadId));
-    if (!run) return false;
-    run.stopReason ??= 'user';
-    this.approvals.denyAll(run.key, RUN_ENDED);
-    await run.handle?.stop();
-    await run.done;
-    return true;
+  /** A task in a tandem thread: for the members it names (`to`, else its @mentions, else everyone), each queued behind its own runs. */
+  async #sendTandem(projectId, threadId, t, task, { overCapOnce, to, members }) {
+    const mentioned = mentionsIn(task, members);
+    const targets = to ?? (mentioned.length ? mentioned : members);
+    if (!Array.isArray(targets) || !targets.length || targets.some((a) => !members.includes(a)) || new Set(targets).size !== targets.length) {
+      throw new WorkspaceError(400, `send a task to members of this thread: ${members.join(', ')}`);
+    }
+    const project = this.workspace.project(projectId);
+    if (!isDir(project.folder)) throw new WorkspaceError(409, `this project's folder is missing (${project.folder})`);
+    for (const a of targets) this.#lane(a);
+    t.append('user', task, { type: 'task', to: targets });
+    const taskAt = t.events.length - 1;
+    for (const agent of targets) {
+      if (!overCapOnce && this.#overCap(t, agent)) {
+        const cap = this.budget.maxUsd.toFixed(2);
+        t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${cap} spending cap is reached: raise the cap, or run this task anyway once`, task, to: [agent] });
+        continue;
+      }
+      this.#queue.push({ key: runKey(projectId, threadId, agent), projectId, threadId, agent, task, taskAt, overCapOnce });
+    }
+    await Promise.all(this.#pump()); // so the answer says what is running, not what is still being set up
+    this.#emitStatus(projectId, threadId);
+    return { status: this.status(projectId, threadId), to: targets };
+  }
+
+  /** Start every queued task whose agent is free (in order, one run per member); outside git, one run per folder. Settles when each start has. */
+  #pump() {
+    const starts = [];
+    for (const item of [...this.#queue]) {
+      if (this.#closing) break;
+      if (item.starting || this.#runs.has(item.key)) continue;
+      if (this.#queue.find((q) => q.key === item.key) !== item) continue; // an agent's tasks start in the order they came
+      item.starting = true;
+      starts.push(this.#start(item).catch((err) => { item.starting = false; this.#drop(item, err.message); }));
+    }
+    return starts;
+  }
+
+  /** Where a queued task runs (its own worktree in a git repo, else the folder once it is free), then run it. */
+  async #start(item) {
+    const { projectId, threadId, agent } = item;
+    const project = this.workspace.project(projectId);
+    let cwd = project.folder; let branch = null;
+    if (await this.git.gitRoot(project.folder)) ({ cwd, branch } = await this.git.ensureWorktree({ folder: project.folder, home: this.home, projectId, threadId, agent }));
+    item.starting = false;
+    if (!this.#queue.includes(item) || this.#closing) return; // stopped while its folder was being made
+    if (!branch && [...this.#runs.values()].some((r) => sameFolder(r.cwd, cwd))) return; // waits for the folder: a run ending pumps again
+    this.#queue.splice(this.#queue.indexOf(item), 1);
+    const t = this.transcript(projectId, threadId);
+    const since = t.events.slice(0, item.taskAt).findLastIndex((e) => taskFor(e, agent)) + 1;
+    const prompt = workPrompt({ task: item.task, from: item.from, diff: item.diff, peer: peerBlock(t.events, agent, { from: since }) });
+    this.#begin(t, { key: item.key, projectId, threadId, agent, cwd, branch, overCapOnce: item.overCapOnce, task: item.task, taskAt: item.taskAt, prompt });
+  }
+
+  /** A queued task that could not start: it leaves the queue with an error status, and the queue moves on. */
+  #drop(item, reason) {
+    const i = this.#queue.indexOf(item);
+    if (i < 0) return;
+    this.#queue.splice(i, 1);
+    this.transcript(item.projectId, item.threadId).append(item.agent, '', { type: 'agent:status', status: 'error', reason: String(reason).slice(0, REASON_CAP) });
+    this.#emitStatus(item.projectId, item.threadId);
+    this.#pump();
+  }
+
+  #begin(t, fields) {
+    const run = { ...fields, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null };
+    this.#runs.set(run.key, run);
+    run.done = this.#drive(run, t, { task: run.task, ...this.#session(t, run.agent) });
+    this.#emitStatus(run.projectId, run.threadId);
+    return run;
+  }
+
+  /**
+   * Stop one member's run and clear its queued tasks, or, without `agent`, every member's. Pending
+   * approvals are denied and process trees killed. False when there was nothing to stop.
+   */
+  async stop(projectId, threadId, agent) {
+    const keys = agent ? [runKey(projectId, threadId, agent)] : this.#members(projectId, threadId).map((a) => runKey(projectId, threadId, a));
+    const dropped = this.#queue.filter((q) => keys.includes(q.key));
+    this.#queue = this.#queue.filter((q) => !keys.includes(q.key));
+    const runs = keys.map((k) => this.#runs.get(k)).filter(Boolean);
+    const t = dropped.length ? this.transcript(projectId, threadId) : null;
+    for (const a of new Set(dropped.map((q) => q.agent))) {
+      if (!this.#runs.has(runKey(projectId, threadId, a))) t.append(a, '', { type: 'agent:status', status: 'stopped', reason: 'you stopped it before it started' });
+    }
+    for (const run of runs) { run.stopReason ??= 'user'; this.approvals.denyAll(run.key, RUN_ENDED); }
+    if (dropped.length) this.#emitStatus(projectId, threadId);
+    await Promise.all(runs.map((r) => r.handle?.stop()));
+    await Promise.all(runs.map((r) => r.done));
+    return runs.length > 0 || dropped.length > 0;
+  }
+
+  #members(projectId, threadId) {
+    return membersOf(this.transcript(projectId, threadId).events[0]);
   }
 
   /** Stop every run (the app is closing). Resolves once every process tree is gone. */
   async stopAll() {
     this.#closing = true; // before the snapshot, so a task sent while these stop can't slip past it
+    this.#queue = [];
     const runs = [...this.#runs.values()];
     for (const run of runs) {
       run.stopReason = 'app';
@@ -169,16 +264,31 @@ export class AgentManager extends EventEmitter {
     await Promise.all(runs.map((r) => r.done));
   }
 
-  /** Resolves when the thread has no run (never rejects). */
-  whenIdle(projectId, threadId) {
-    return this.#runs.get(keyOf(projectId, threadId))?.done ?? Promise.resolve();
+  /** Resolves when the thread has no run and nothing queued (never rejects). */
+  async whenIdle(projectId, threadId) {
+    const mine = (k) => k.startsWith(`${keyOf(projectId, threadId)}/`);
+    for (;;) {
+      const live = [...this.#runs.values()].filter((r) => mine(r.key));
+      if (live.length) { await Promise.all(live.map((r) => r.done)); continue; }
+      if (!this.#queue.some((q) => mine(q.key))) return;
+      await new Promise((r) => setTimeout(r, 10)); // a queued task is being started, or waits for its folder
+    }
   }
 
+  /** The thread's status: its busiest member's (waiting, running, queued), else the latest a run reported. */
   status(projectId, threadId) {
-    const key = keyOf(projectId, threadId);
+    const each = this.#members(projectId, threadId).map((a) => this.agentStatus(projectId, threadId, a));
+    const busy = BUSY_FIRST.find((s) => each.includes(s));
+    if (busy) return busy;
+    return this.transcript(projectId, threadId).events.findLast((e) => e.meta?.type === 'agent:status')?.meta.status ?? 'idle';
+  }
+
+  /** One member's status: waiting, running, queued, else the latest its runs reported. */
+  agentStatus(projectId, threadId, agent) {
+    const key = runKey(projectId, threadId, agent);
     if (this.#runs.has(key)) return this.approvals.pending(key).length ? 'waiting' : 'running';
-    const last = this.transcript(projectId, threadId).events.findLast((e) => e.meta?.type === 'agent:status');
-    return last?.meta.status ?? 'idle';
+    if (this.#queue.some((q) => q.key === key)) return 'queued';
+    return this.transcript(projectId, threadId).events.findLast((e) => e.author === agent && e.meta?.type === 'agent:status')?.meta.status ?? 'idle';
   }
 
   /**
@@ -190,8 +300,12 @@ export class AgentManager extends EventEmitter {
     for (const project of this.workspace.listProjects()) {
       for (const th of this.workspace.listThreads(project.id)) {
         if (th.kind !== 'work') continue;
-        const row = this.#row(project, th);
-        if (row) rows.push(row);
+        let members;
+        try { members = this.#members(project.id, th.id); } catch { continue; }
+        for (const agent of members) {
+          const row = this.#row(project, th, agent);
+          if (row) rows.push(row);
+        }
       }
     }
     rows.sort((a, b) => (LIVE_FIRST[a.status] ?? 2) - (LIVE_FIRST[b.status] ?? 2) || b.mtime - a.mtime);
@@ -271,15 +385,16 @@ export class AgentManager extends EventEmitter {
     return d;
   }
 
-  #row(project, th) {
+  #row(project, th, agent) {
     let t;
     try { t = this.transcript(project.id, th.id); } catch { return null; }
-    const ev = t.events;
-    const from = ev.findLastIndex((e) => e.meta?.type === 'task');
+    const ev = t.events.filter((e, i) => i === 0 || e.author === agent || taskFor(e, agent)); // this member's part of the thread
+    const from = ev.findLastIndex((e) => taskFor(e, agent));
     const since = from >= 0 ? ev.slice(from) : ev;
-    const status = this.status(project.id, th.id);
-    const live = this.#runs.has(keyOf(project.id, th.id));
-    const pending = this.approvals.pending(keyOf(project.id, th.id));
+    const key = runKey(project.id, th.id, agent);
+    const status = this.agentStatus(project.id, th.id, agent);
+    const live = this.#runs.has(key);
+    const pending = this.approvals.pending(key);
     let step = '';
     if (status === 'waiting') step = `approve ${pending[0].tool}`;
     else if (status === 'running') {
@@ -288,7 +403,7 @@ export class AgentManager extends EventEmitter {
     }
     const reason = live ? undefined : ev.findLast((e) => e.meta?.type === 'agent:status')?.meta.reason;
     return {
-      project: project.id, projectName: project.name, thread: th.id, title: th.title, agent: ev[0].meta.agent,
+      project: project.id, projectName: project.name, thread: th.id, title: th.title, agent,
       status, ...(reason ? { reason } : {}), step,
       files: [...new Set(since.filter((e) => e.meta?.type === 'file:change').map((e) => e.meta.path))],
       costUsd: ev.reduce((sum, e) => sum + (e.meta?.type === 'agent:end' ? Number(e.meta.costUsd) || 0 : 0), 0),
@@ -309,11 +424,12 @@ export class AgentManager extends EventEmitter {
       .find((r) => (want.tool === 'Bash' ? r.command === want.command : typeof r.under === 'string' && inside(r.under, want.under)));
   }
 
-  /** The session this thread continues: the latest session:new, else the header's; resumed once a run in it got started. */
-  #session(t) {
-    let sessionId = t.events[0].meta.sessionId; let from = 0;
-    t.events.forEach((e, i) => { if (e.meta?.type === 'session:new') { sessionId = e.meta.sessionId; from = i; } });
-    const resume = t.events.slice(from).some((e) => e.meta?.type === 'agent:end' && e.meta.started);
+  /** The session `agent` continues here: its latest session:new, else the header's; resumed once a run of it got started. */
+  #session(t, agent) {
+    const header = t.events[0].meta;
+    let sessionId = header.sessions?.[agent] ?? header.sessionId; let from = 0;
+    t.events.forEach((e, i) => { if (e.author === agent && e.meta?.type === 'session:new') { sessionId = e.meta.sessionId; from = i; } });
+    const resume = t.events.slice(from).some((e) => e.author === agent && e.meta?.type === 'agent:end' && e.meta.started);
     return { sessionId, resume };
   }
 
@@ -336,7 +452,18 @@ export class AgentManager extends EventEmitter {
     } catch (err) {
       out = { ...out, error: err.message };
     } finally {
+      if (run.branch) await this.#commit(run, t);
       this.#finish(run, t, out);
+    }
+  }
+
+  /** Commit what the run changed in its worktree, on its own branch. */
+  async #commit(run, t) {
+    try {
+      const c = await this.git.commitAll(run.cwd, `${memberLabel(run.agent)}: ${oneLine(run.task, COMMIT_TITLE)}`);
+      if (c.committed) t.append(run.agent, '', { type: 'work:commit', branch: run.branch, sha: c.sha, files: c.files });
+    } catch (err) {
+      t.append(run.agent, '', { type: 'work:commit', branch: run.branch, error: String(err.message).slice(0, REASON_CAP) });
     }
   }
 
@@ -344,7 +471,7 @@ export class AgentManager extends EventEmitter {
   async #once(run, t, { task, sessionId, resume }) {
     const capped = Number.isFinite(this.budget.maxUsd) && !run.overCapOnce; // "run this task anyway once" spends past the cap
     run.handle = this.#lane(run.agent).runTask({
-      cwd: run.cwd, sessionId, resume, model: null, prompt: task,
+      cwd: run.cwd, sessionId, resume, model: null, prompt: run.prompt ?? task,
       approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
       ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
       budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped },
@@ -390,9 +517,11 @@ export class AgentManager extends EventEmitter {
     const resend = status === 'paused' ? { task: run.task } : {}; // "Run anyway once" sends it again
     t.append(run.agent, '', { type: 'agent:status', status, ...(reason ? { reason } : {}), ...resend });
     this.#emitStatus(run.projectId, run.threadId);
+    this.#pump(); // the agent, or outside git the folder, is free for what waits
   }
 
   #emitStatus(projectId, threadId) {
-    this.emit('status', { project: projectId, thread: threadId, status: this.status(projectId, threadId) });
+    const agents = Object.fromEntries(this.#members(projectId, threadId).map((a) => [a, this.agentStatus(projectId, threadId, a)]));
+    this.emit('status', { project: projectId, thread: threadId, status: this.status(projectId, threadId), agents });
   }
 }
