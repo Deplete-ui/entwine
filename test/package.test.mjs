@@ -104,7 +104,10 @@ test('release workflow: secrets reach only the electron-builder step, never npm 
 
 test('release workflow: the Mac certificate goes to the Mac build only (Windows would sign with it)', () => {
   const publish = buildJob().split(/^      - /m).find((s) => /--publish always/.test(s));
-  for (const v of ['CSC_LINK', 'CSC_KEY_PASSWORD']) assert.match(publish, new RegExp(`${v}: \\$\\{\\{ runner\\.os == 'macOS' && secrets\\.${v} \\|\\| '' \\}\\}`));
+  for (const v of ['CSC_LINK', 'CSC_KEY_PASSWORD']) assert.match(publish, new RegExp(`MAC_${v}: \\$\\{\\{ runner\\.os == 'macOS' && secrets\\.${v} \\|\\| '' \\}\\}`));
+  // An empty CSC_LINK is read as a path (the current folder) and fails the mac build: set it only when there is one.
+  assert.doesNotMatch(publish, /^\s+CSC_LINK:/m);
+  assert.match(publish, /if \[ -n "\$MAC_CSC_LINK" \]; then export CSC_LINK="\$MAC_CSC_LINK" CSC_KEY_PASSWORD="\$MAC_CSC_KEY_PASSWORD"; fi/);
 });
 
 test('ci: the macOS keychain round-trip runs for real on a Mac runner', () => {
