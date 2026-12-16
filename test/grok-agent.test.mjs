@@ -422,7 +422,11 @@ test('grok: once trimmed, the context of a run drops well below its budget, so t
 
 test('xai: a price lookup that hangs gives up after its timeout', async () => {
   const { XaiProvider } = await import('../src/providers/xai.mjs');
-  const fetchFn = (_url, { signal } = {}) => new Promise((_r, reject) => signal?.addEventListener('abort', () => reject(signal.reason))); // hangs unless aborted
+  // Hangs unless aborted, holding a handle open as a real request's socket does (AbortSignal.timeout's timer alone doesn't keep Node 22 alive).
+  const fetchFn = (_url, { signal } = {}) => new Promise((_r, reject) => {
+    const socket = setInterval(() => {}, 1000);
+    signal?.addEventListener('abort', () => { clearInterval(socket); reject(signal.reason); });
+  });
   const p = new XaiProvider({ apiKey: KEY, model: MODEL, fetchFn });
   const t0 = Date.now();
   assert.equal(await p.pricing({ timeoutMs: 50 }), null);

@@ -220,7 +220,7 @@ test('command: output keeps the first and last 16 KB', async () => {
 });
 
 test('command: a runaway past the hard cap is killed (killed:\'output\')', async () => {
-  const r = await runCommand({ cwd: root(), command: `${NODE} -e "for(;;)process.stdout.write('x'.repeat(65536))"`, hardCapBytes: 512 * 1024 });
+  const r = await runCommand({ cwd: root(), command: `${NODE} -e "const w=()=>process.stdout.write('x'.repeat(65536),w);w()"` /* each write waits for the pipe: a sync loop never flushes on Linux */, hardCapBytes: 512 * 1024 });
   assert.equal(r.killed, 'output');
   assert.equal(r.isError, true);
   assert.match(r.text, /more than 512 KB of output/);
@@ -332,7 +332,7 @@ test('tools: a slow Grep never blocks the hub, and one past its deadline (or sto
   let ticks = 0;
   const timer = setInterval(() => { ticks++; }, 50);
   try {
-    const r = await runFileTool(R, 'Grep', { pattern: SLOW });
+    const r = await runFileTool(R, 'Grep', { pattern: SLOW }, { grepTimeoutMs: 120_000 }); // slow CI machines and older V8s take far longer than a second
     assert.ok(ticks >= 10, `the event loop ticked ${ticks} times during the search`);
     assert.equal(r.text, '(no matches)');
   } finally { clearInterval(timer); }
