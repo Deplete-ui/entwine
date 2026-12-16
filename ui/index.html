@@ -9,6 +9,7 @@
 <link rel="modulepreload" href="/cards.js">
 <link rel="modulepreload" href="/theme.js">
 <link rel="modulepreload" href="/activity.js">
+<link rel="modulepreload" href="/setup.js">
 <link rel="preload" href="/fonts/Geist.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
@@ -31,6 +32,7 @@
     </div>
     <div id="spend"></div>
   </header>
+  <div id="setupBanner"></div>
   <div id="scroll">
     <div class="line" id="line" hidden><div class="track" id="track"></div></div>
     <div id="empty">
@@ -43,6 +45,7 @@
   </div>
   <section id="activity" aria-label="Activity"></section>
   <form id="composer" autocomplete="off">
+    <div id="soloNotice"></div>
     <div class="opts">
       <div class="seg" id="mode" role="group" aria-label="Mode">
         <button type="button" data-v="ask" aria-pressed="true">Ask</button>
@@ -100,6 +103,7 @@
     <div class="actions"><span class="grow"></span><button type="button" id="cancelProject" class="ghost">Cancel</button><button type="submit" id="createProject" class="send">Create</button></div>
   </form>
 </dialog>
+<section id="setup" hidden></section>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="/app.js"></script>
 </body>

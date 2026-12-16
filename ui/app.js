@@ -2,7 +2,8 @@
 // both teammates live side by side, and sends commands. Everything model-written is text: it is
 // escaped before any markup is built.
 import { createAvatar } from '/avatars.js';
-import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml, chipsHtml } from '/cards.js';
+import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml, chipsHtml, chatAvailability, soloNoticeHtml, memberNoticeHtml } from '/cards.js';
+import { setupHtml, setupBannerHtml } from '/setup.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 import { activityHtml } from '/activity.js';
 
@@ -392,15 +393,44 @@ import { activityHtml } from '/activity.js';
     if (b) $(`ev-${b.dataset.to}`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   });
 
+  /** One agent set up: steer the composer to it and say what needs the other (Task 8). */
+  function applyAvailability() {
+    const work = S.kind === 'work';
+    const av = chatAvailability(S.lanes);
+    $('soloNotice').innerHTML = work ? memberNoticeHtml(workMembers(), S.agents) : soloNoticeHtml(av);
+    if (work) return;
+    const both = !av.missing.length;
+    const whyBoth = both ? '' : `Needs both Claude and Grok. ${av.missing.map((m) => m.why).join(' ')}`;
+    if (av.only && (S.to === 'both' || !av.ready.includes(S.to))) S.to = av.only;
+    if (!both && S.mode === 'collab') S.mode = 'ask';
+    for (const b of $('to').querySelectorAll('button')) {
+      const off = !both && (b.dataset.v === 'both' || !av.ready.includes(b.dataset.v));
+      b.disabled = off; b.title = off ? (b.dataset.v === 'both' ? whyBoth : av.missing.find((m) => m.id === b.dataset.v)?.why ?? '') : '';
+      b.setAttribute('aria-pressed', String(b.dataset.v === S.to));
+    }
+    for (const b of $('mode').querySelectorAll('button')) {
+      const off = !both && b.dataset.v === 'collab';
+      b.disabled = off; b.title = off ? whyBoth : '';
+      b.setAttribute('aria-pressed', String(b.dataset.v === S.mode));
+    }
+    for (const id of ['synth', 'judge', 'review']) { if (!both) $(id).disabled = true; $(id).title = whyBoth; }
+    const empty = $('empty');
+    empty.dataset.both ??= empty.querySelector('p').innerHTML; // the two-agent text, kept to restore
+    empty.querySelector('h2').textContent = av.only ? `Ask ${NAME[av.only]}` : 'Ask both teammates at once';
+    if (av.only) empty.querySelector('p').textContent = `Send a message and ${NAME[av.only]} answers. Add a key for ${NAME[av.missing[0].id]} in Settings to ask both side by side, or to let them collaborate.`;
+    else empty.querySelector('p').innerHTML = empty.dataset.both;
+  }
+
   function renderBusy() {
     const work = S.kind === 'work';
     $('composer').classList.toggle('work', work);
     $('stop').hidden = work ? !agentLive() : !S.busy;
     $('send').disabled = S.busy || !S.ready || agentLive();
-    syncComposer();
     for (const id of ['synth', 'judge', 'review', 'trim', 'new']) $(id).disabled = S.busy;
     const answered = S.events.some((e) => AGENTS.includes(e.author));
     for (const id of ['synth', 'judge', 'review', 'export', 'copy']) if (!S.busy) $(id).disabled = !answered;
+    applyAvailability();
+    syncComposer();
     renderChips();
   }
 
@@ -579,6 +609,7 @@ import { activityHtml } from '/activity.js';
   });
 
   // ---- settings ------------------------------------------------------------------------------
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-open-settings]')) $('settingsBtn').click(); });
   $('copyDiagnostics').addEventListener('click', async () => {
     try {
       const { text } = await api('/api/diagnostics');
@@ -619,6 +650,49 @@ import { activityHtml } from '/activity.js';
     if (r) $('settings').close();
   });
 
+  // ---- first-run setup (Task 7) -------------------------------------------------------------
+  let setup = null; let setupOpen = false; let setupTimer = null;
+  function renderSetup() {
+    $('setup').hidden = !setupOpen;
+    if (setupOpen) $('setup').innerHTML = setupHtml(setup, { canPickFolder: setup.canPickFolder });
+    $('setupBanner').innerHTML = setupOpen ? '' : setupBannerHtml(setup);
+  }
+  /** Re-read setup; `redraw` re-renders the open screen too (not on background refreshes: it would wipe what's being typed). */
+  async function loadSetup({ fresh = false, redraw = true } = {}) {
+    try { setup = await api(`/api/setup${fresh ? '?fresh=1' : ''}`); } catch { return; }
+    if (redraw || !setupOpen) renderSetup(); else $('setupBanner').innerHTML = '';
+  }
+  on('state', () => { clearTimeout(setupTimer); setupTimer = setTimeout(() => loadSetup({ redraw: false }), 400); });
+  $('setupBanner').addEventListener('click', (e) => { if (e.target.closest('[data-open-setup]')) { setupOpen = true; loadSetup(); } });
+  $('setup').addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (b.dataset.key) {
+      const input = $(`setup-${b.dataset.key}-key`);
+      b.disabled = true;
+      const r = await act('/api/key', { provider: b.dataset.key, value: input.value }, (x) => x.warning || `Key saved to ${x.stored}`);
+      b.disabled = false;
+      if (r) await loadSetup();
+      return;
+    }
+    if (b.id === 'setupSaveCap') { if (await act('/api/settings', { maxUsd: $('setupCap').value }, 'Spending cap set')) await loadSetup(); return; }
+    if (b.id === 'pickFolder') {
+      const r = await act('/api/pick-folder', {});
+      if (r?.folder) { $('setupProjFolder').value = r.folder; if (!$('setupProjName').value.trim()) $('setupProjName').value = r.folder.split(/[\\/]/).filter(Boolean).pop() ?? ''; }
+      return;
+    }
+    if (b.id === 'setupCreateProject') {
+      const folder = $('setupProjFolder').value.trim();
+      const name = $('setupProjName').value.trim() || folder.split(/[\\/]/).filter(Boolean).pop() || '';
+      try { await api('/api/projects', { name, folder }); loadSessions(); await loadSetup(); } catch (err) { $('setupProjErr').textContent = err.message; }
+      return;
+    }
+    if (b.id === 'setupCheck') { b.disabled = true; await loadSetup({ fresh: true }); return; }
+    if (b.id === 'setupDone') { if (await act('/api/setup/done', {}, 'You\'re set up')) { setupOpen = false; await loadSetup(); } return; }
+    if (b.id === 'setupLater') { setupOpen = false; renderSetup(); }
+  });
+
   syncComposer();
   loadSessions();
+  api('/api/setup').then((s) => { setup = s; setupOpen = s.show; renderSetup(); }).catch(() => {});
 }

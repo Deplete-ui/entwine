@@ -18,6 +18,9 @@ import { Workspace } from './workspace.mjs';
 import { AgentManager } from './agents/manager.mjs';
 import { runAgentTask } from './agents/claude-agent.mjs';
 import { agentLanes } from './agents/lanes.mjs';
+import { whyNoBranch } from './agents/worktrees.mjs';
+import { evaluateSetup, probeTools as probeInstalledTools } from './setup.mjs';
+import { resolveClaude } from './providers/claude-bin.mjs';
 
 const THEMES = ['system', 'light', 'dark'];
 
@@ -37,7 +40,7 @@ const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(path.
 legacyEnv(); // before any setting is read
 
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch, log = null } = {}) {
+  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch, log = null, probeTools = null } = {}) {
     super();
     this.log = log ?? new Log({ dir: path.join(home, 'logs') }); // local only, secrets redacted
     this.log.info('entwine started', { platform: process.platform, node: process.version, electron: process.versions.electron ?? null });
@@ -46,12 +49,14 @@ export class Engine extends EventEmitter {
     this.sessionsDir = path.join(home, 'sessions');
     this.configFile = path.join(home, 'config.json');
     this.keychain = keychain;
+    this.existingUser = fs.existsSync(this.configFile); // used entwine before setup existed: no setup screen, the banner covers gaps
     this.config = this.#readConfig();
     this.providers = providers ?? (mock
       ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
       : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic', { keychain }).value ?? null }), grok: new XaiProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined }) });
     if (this.config.claudeModel) this.providers.claude.model = this.config.claudeModel;
     if (this.config.grokModel) this.providers.grok.model = this.config.grokModel;
+    this.probeTools = probeTools ?? (() => probeInstalledTools({ launch: this.providers.claude?.launch })); // git and the Claude CLI, for setup; injectable for tests
     this.budget = new Budget({ maxUsd: this.config.maxUsd ?? Number(process.env.ENTWINE_MAX_USD || Infinity) });
     this.task = null; // the running command, if any
     this.workspace = new Workspace({ home });
@@ -249,10 +254,18 @@ export class Engine extends EventEmitter {
 
   // --- commands (one at a time) ---------------------------------------------------------------
 
+  /** Refuse a command one chat lane can't take part in, with that lane's reason (one agent set up). */
+  #needLanes(what, lanes = AGENTS) {
+    const down = lanes.map((a) => this.providers[a].check()).filter(Boolean);
+    if (!down.length) return;
+    throw new HttpError(409, lanes.length > 1 ? `${what} needs both Claude and Grok. ${down.join(' ')}` : down[0]);
+  }
+
   ask(text, to = 'both') {
     const targets = to === 'both' ? [...AGENTS] : AGENTS.includes(to) ? [to] : null;
     if (!targets) throw new HttpError(400, 'to must be claude, grok or both');
     if (!text?.trim()) throw new HttpError(400, 'empty message');
+    this.#needLanes('Both', targets);
     return this.#run('ask', () => this.orch.say(text.trim(), targets));
   }
 
@@ -260,12 +273,17 @@ export class Engine extends EventEmitter {
     if (!topic?.trim()) throw new HttpError(400, 'empty topic');
     const n = Number(rounds);
     if (!Number.isInteger(n) || n < 1 || n > 6) throw new HttpError(400, 'rounds must be 1 to 6');
+    this.#needLanes('Collaborate');
     return this.#run('collab', () => this.orch.collab(topic.trim(), n));
   }
 
-  synth({ judge = false } = {}) { return this.#run(judge ? 'judge' : 'synth', () => (judge ? this.orch.judge() : this.orch.jointSynthesis())); }
+  synth({ judge = false } = {}) {
+    this.#needLanes(judge ? 'Blind judge' : 'Joint answer');
+    return this.#run(judge ? 'judge' : 'synth', () => (judge ? this.orch.judge() : this.orch.jointSynthesis()));
+  }
 
   review(target) {
+    this.#needLanes('Review');
     const who = AGENTS.includes(target) ? target : otherOf(this.transcript.events.findLast((e) => AGENTS.includes(e.author))?.author || 'grok');
     return this.#run('review', () => this.orch.critique(who));
   }
@@ -276,6 +294,43 @@ export class Engine extends EventEmitter {
     if (!this.busy) return false;
     this.orch.abort();
     return true;
+  }
+
+  // --- first-run setup ------------------------------------------------------------------------
+
+  /** What setup checks: tools, keys, the cap and the first project (see setup.mjs). `show` until setup was finished once. */
+  async setupState({ fresh = false } = {}) {
+    if (fresh) this.#findClaudeAgain();
+    if (fresh || !this.tools) this.tools = this.probeTools(); // one probe per launch (each starts processes); Check again re-probes
+    const tools = await this.tools.catch(() => { this.tools = null; return { git: { ok: false, version: null }, claude: { found: false, version: null, help: '' } }; });
+    const p = this.workspace.listProjects().find((x) => !x.builtin && !x.folderMissing) ?? null;
+    return evaluateSetup({
+      tools,
+      claudeKeyProblem: this.providers.claude.check(),
+      grokKeyProblem: this.providers.grok.check(),
+      maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null, // Settings or ENTWINE_MAX_USD
+      project: p ? { name: p.name, folder: p.folder, why: await whyNoBranch(p.folder) } : null,
+      done: this.config.setupDone === true || this.existingUser,
+    });
+  }
+
+  /** Claude Code installed after launch: look again, so Check again finds it without a restart. */
+  #findClaudeAgain() {
+    const p = this.providers.claude;
+    if (!(p instanceof ClaudeCodeProvider) || !p.launch?.missing) return;
+    const found = resolveClaude();
+    if (found.missing) return;
+    p.launch = found;
+    p.bin = found.path;
+  }
+
+  /** Setup's Done: only once entwine is ready. Later problems show as a banner, not setup again. */
+  async finishSetup() {
+    const s = await this.setupState();
+    if (!s.ready) throw new HttpError(409, 'entwine is not ready yet: finish the steps marked with a cross first');
+    this.config.setupDone = true;
+    this.#writeConfig();
+    return { ...s, show: false };
   }
 
   // --- settings, keys, export -----------------------------------------------------------------

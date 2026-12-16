@@ -269,3 +269,36 @@ body.activity #top,body.activity #scroll,body.activity #composer{display:none}
 .rules{margin-top:12px;display:flex;flex-wrap:wrap;gap:6px}
 .rules button[aria-pressed="true"]{background:color-mix(in srgb,var(--d) 22%,transparent)}
 #sessions .dot.queued,.astep .dot.queued{background:color-mix(in srgb,var(--d) 50%,transparent)}
+/* ---- first-run setup and the one-agent notices ---- */
+#setup{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:24px;overflow:auto;background:color-mix(in srgb,var(--bg) 72%,transparent);backdrop-filter:blur(10px)}
+#setup[hidden]{display:none}
+.setup-card{width:min(680px,100%);background:var(--bg);border:1px solid var(--rule);border-radius:22px;padding:30px 32px 22px;box-shadow:0 1px 2px rgb(0 0 0/.06),0 24px 64px -12px rgb(0 0 0/.35)}
+.setup-card h2{font-size:30px;line-height:1.1;font-weight:650;letter-spacing:-.035em;margin:0 0 6px}
+.setup-card .lede{color:var(--soft);margin:0 0 20px}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.step{display:grid;grid-template-columns:30px 1fr;gap:14px;padding:14px 0;border-top:1px solid var(--rule)}
+.step h3{font-size:16px;margin:2px 0 4px;letter-spacing:-.01em}.step h3 small{font-weight:400;color:var(--soft);font-size:12px;margin-left:6px}
+.step p{margin:0 0 8px;color:var(--soft);font-size:14px}
+.step.done p{color:var(--ink)}
+.step code{font:13px var(--mono);background:var(--panel);padding:1px 6px;border-radius:5px}
+.step .note{color:var(--ink);background:color-mix(in srgb,var(--d) 16%,var(--bg));border-radius:10px;padding:8px 12px}
+.step .fix a,.step p a{color:var(--g);font-weight:600}
+.mark{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font-size:14px;font-weight:700}
+.mark.ok{background:color-mix(in srgb,var(--ok) 18%,var(--bg));color:var(--ok)}
+.mark.no{background:color-mix(in srgb,var(--c) 12%,var(--bg));color:var(--c)}
+.step .mark .mark,.step p .mark{display:inline-grid;width:18px;height:18px;font-size:11px;vertical-align:-3px}
+.step .row{display:flex;gap:8px;align-items:center;margin:0 0 8px}
+.step .row input{flex:1;min-height:36px;border:1px solid var(--rule);border-radius:10px;background:var(--panel);padding:6px 10px}
+.step .row button:not(.ghost){background:var(--ink);color:var(--bg);font-weight:600}
+.step .row .dollar{color:var(--soft);font-weight:600}
+.step .row #setupCap{flex:0 0 120px}
+.setup-card .actions{display:flex;gap:8px;align-items:center;border-top:1px solid var(--rule);padding-top:16px;margin-top:2px}
+.setup-card .grow{flex:1}
+.setup-banner,.solo-notice{display:flex;align-items:center;gap:12px;font-size:14px;border-radius:12px;padding:8px 12px;background:color-mix(in srgb,var(--d) 16%,var(--bg))}
+.setup-banner{margin:10px 24px 0}
+.setup-banner span,.solo-notice span{flex:1}
+.solo-notice{margin:0 0 8px}
+.solo-notice small{display:block;color:var(--soft);font-size:12px}
+.linkish{background:none;border:0;padding:4px 6px;min-height:0;color:var(--g);font-weight:600}
+.linkish:hover{text-decoration:underline}
+#soloNotice:empty,#setupBanner:empty{display:none}

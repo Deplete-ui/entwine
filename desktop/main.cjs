@@ -31,7 +31,12 @@ async function boot() {
   const { defaultHome } = await load('home.mjs');
   const home = defaultHome();
   log = new Log({ dir: path.join(home, 'logs') });
-  srv = await startServer({ engine: new Engine({ home, log }) });
+  // Setup's "Choose…": the native folder picker, attached to the window. Only the desktop app has one.
+  const pickFolder = async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a project folder', properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled ? null : r.filePaths[0] ?? null;
+  };
+  srv = await startServer({ engine: new Engine({ home, log }), pickFolder });
 
   // Nothing in the page needs a device or a notification. Clipboard write is for "Copy as Markdown".
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'clipboard-sanitized-write'));

@@ -97,3 +97,31 @@ export function handoffRulesHtml(members = [], rules = {}) {
   const pairs = members.flatMap((a) => members.filter((b) => b !== a).map((b) => [a, b]));
   return `<div class="rules small dim">${pairs.map(([a, b]) => `<button type="button" class="ghost mini" data-rule-after="${esc(a)}" data-rule-to="${esc(b)}" aria-pressed="${rules[a] === b}">When ${esc(name(a))} finishes, ${esc(name(b))} reviews</button>`).join(' ')}</div>`;
 }
+
+// ---- one agent set up: what can still run, and how to add the other --------------------------
+const CHAT_PAIR = ['claude', 'grok'];
+const KEY_NAME = { claude: 'an Anthropic key', grok: 'an xAI key' };
+
+/** The chat pair from state().lanes: who can answer, the only one (if one), and why the others can't. */
+export function chatAvailability(lanes = {}) {
+  const missing = CHAT_PAIR.filter((a) => lanes[a]?.problem).map((a) => ({ id: a, why: String(lanes[a].problem) }));
+  const ready = CHAT_PAIR.filter((a) => !lanes[a]?.problem);
+  return { ready, only: ready.length === 1 ? ready[0] : null, none: ready.length === 0, missing };
+}
+
+/** Above the composer in a chat when not both can answer; nothing when both can. */
+export function soloNoticeHtml(av) {
+  if (!av.missing.length) return '';
+  const add = av.missing.map((m) => `<button type="button" class="linkish" data-open-settings="${esc(m.id)}">Add ${esc(KEY_NAME[m.id] ?? 'a key')}</button>`).join(' ');
+  const why = av.missing.map((m) => `${name(m.id)}: ${esc(m.why)}`).join(' · ');
+  const head = av.none ? 'Neither Claude nor Grok is set up yet.'
+    : `Only ${name(av.only)} is set up. Both, Collaborate, Joint answer, Blind judge and Review need ${name(av.missing[0].id)} too.`;
+  return `<div class="solo-notice" role="note"><span>${head} <small>${why}</small></span>${add}</div>`;
+}
+
+/** In a work thread: members that can't run right now, said before the user sends them a task. */
+export function memberNoticeHtml(members = [], agents = []) {
+  const down = members.map((m) => agents.find((a) => a.id === m)).filter((a) => a && !a.available);
+  if (!down.length) return '';
+  return `<div class="solo-notice" role="note"><span>${down.map((a) => `${esc(a.label)} can't run in this thread: ${esc(a.why ?? 'not available')}.`).join(' ')}</span><button type="button" class="linkish" data-open-settings="${esc(down[0].id)}">Open Settings</button></div>`;
+}
