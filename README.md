@@ -1,85 +1,109 @@
 # entwine
 
-Claude and Grok as **teammates** in one terminal, on one shared transcript. Neither ranks above the other:
-no first speaker, no standing judge. Zero dependencies, Node ≥ 20.
+Claude and Grok as **teammates** in your project folders. Ask either one, ask both, let them
+collaborate, debate, review each other, or hand off work. Neither ranks above the other.
+A desktop app (Windows, macOS, Linux) and a terminal, on one engine with zero runtime dependencies.
 
-Formerly **duet**. On first start, entwine moves `~/.duet` to `~/.entwine` (with the agents' worktrees),
-moves the stored xAI key to its own keychain entry, and still reads `DUET_*` settings.
+## Install
+
+Download the latest build from [Releases](https://github.com/Deplete-ui/entwine/releases):
+`.exe` (Windows), `.dmg` (macOS), `.deb` (Linux). Builds are not code-signed yet:
+
+- **Windows:** SmartScreen says "Windows protected your PC". Choose *More info*, then *Run anyway*.
+  The app updates itself.
+- **macOS:** the first open is blocked. Open *System Settings → Privacy & Security* and choose
+  *Open Anyway*. Unsigned Mac builds can't update themselves: the app tells you when a new
+  version is out and links the download.
+
+On first start, setup checks everything below and walks you through what's missing.
+
+## What you need
+
+| | For | Where |
+|---|---|---|
+| [Git](https://git-scm.com/downloads) | agents working in your folders | |
+| An **Anthropic API key** (starts with `sk-ant-api`) | Claude | [https://console.anthropic.com](https://console.anthropic.com/settings/keys) → API keys |
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) | Claude's agent | installed on the same machine |
+| An **xAI API key** (starts with `xai-`) | Grok | [https://console.x.ai](https://console.x.ai) |
+
+One agent is enough: with only an xAI key you get Grok, with only Anthropic you get Claude. The
+modes that need both (Both, Collaborate, Joint answer, Blind judge, Review) light up when you add
+the second key. Keys go to your OS keychain, never a file.
+
+**Why an API key and not my Claude or Grok subscription?** Anthropic's terms don't let
+third-party apps run on a Claude Pro/Max login, so entwine refuses to, and xAI's subscriptions
+don't include API access. Both keys are billed per use by their provider.
+
+**Costs.** You pay Anthropic and xAI directly for what the agents use. Setup asks for a spending
+cap (default $5 per launch); entwine stops before a round that would cross it. Agent tasks cost
+more than chat: a task can take up to 40 turns.
+
+## Terminal
 
 ```bash
-# Claude: needs Claude Code installed, and an Anthropic API key from console.anthropic.com (API keys).
-#         entwine never uses your Claude subscription login: Anthropic's terms keep those out of
-#         third-party apps, so Claude's calls are billed to the API key's account.
-# Grok:   needs an xAI API key from console.x.ai (a SuperGrok plan alone does not include API access)
-node duet/bin/entwine.mjs key set anthropic        # paste the key (starts with sk-ant-api); stored in your OS keychain
-node duet/bin/entwine.mjs key set xai              # paste the secret key (starts with xai-); stored in your OS keychain
+node bin/entwine.mjs key set anthropic        # paste the key; stored in your OS keychain
+node bin/entwine.mjs key set xai              # paste the key; stored in your OS keychain
 
-node duet/bin/entwine.mjs                          # interactive
-node duet/bin/entwine.mjs "@both compare Rust vs Go for a CLI"   # one-shot
-node duet/bin/entwine.mjs --collab 4 --max-usd 0.50 --obsidian "monorepo or polyrepo for a 5-person team?"
-ENTWINE_MOCK=1 node duet/bin/entwine.mjs              # offline demo, no keys
-node duet/bin/entwine.mjs doctor                   # diagnose CLI, key, proxy, model
+node bin/entwine.mjs                          # interactive
+node bin/entwine.mjs "@both compare Rust vs Go for a CLI"   # one-shot
+node bin/entwine.mjs --collab 4 --max-usd 0.50 --obsidian "monorepo or polyrepo for a 5-person team?"
+ENTWINE_MOCK=1 node bin/entwine.mjs           # offline demo, no keys
+node bin/entwine.mjs doctor                   # diagnose CLI, keys, proxy, model
+node bin/entwine.mjs serve                    # the desktop screen in your browser (prints a private link)
 ```
 
-## Desktop app (Electron 45)
-
-The same engine in a window: both teammates stream side by side, the round line shows where a
-collaboration stands, past conversations are in the sidebar, and keys, vault and spending cap
-are under Settings (the key goes to your OS keychain, never a file).
-
-```bash
-cd duet/desktop
-npm install        # once: fetches Electron 45.6.1
-npm start          # also fetches the Electron binary if npm skipped its install script (npm 11 can)
-node ../bin/entwine.mjs serve      # or: the same screen in your browser (prints a private link)
-```
-
-Needs Node 20+ (for npm), Claude Code installed on the same machine, and an Anthropic API key
-(Settings). Commands Claude runs for you get no API keys: entwine sets Claude Code's
-`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`. entwine
-finds `claude` even when the app is launched from the Start menu or Finder; if it can't, set
-`ENTWINE_CLAUDE_BIN` to its full path. Not yet packaged as an installer.
-
-How it fits together: `src/engine.mjs` runs the conversation and emits events; the terminal
-(`src/terminal-view.mjs`) and a loopback-only server (`src/server.mjs`, random per-launch
-token, Host/Origin checks, strict CSP) are two views of it. The window (`desktop/main.cjs`) is a
-sandboxed page with no Node access that talks only to that server.
-
-Inside the REPL:
+Needs Node 22 or newer.
 
 | Command | What happens |
 |---|---|
 | `@claude` / `@grok` / `@both` | Talk to one teammate or both. `@both` answers are blind to each other. |
-| `/collab [N] <topic>` | Group project: a blind round 1, then up to N-1 rounds where both answer each other **in parallel**. Each round ends with a Positions block; entwine probes contested points and **stops early once nobody disputes anything**. Then a joint synthesis. |
-| `/synth` | Both write a synthesis; **entwine merges them in code** and credits each point, so neither model has the final say |
-| `/synth judge` | Opt-in neutral review: fresh context, teammates relabeled A/B. The judge role rotates. |
+| `/collab [N] <topic>` | A blind round 1, then up to N-1 rounds where both answer each other **in parallel**, stopping early once nobody disputes anything. Then a joint synthesis. |
+| `/synth` | Both write a synthesis; **entwine merges them in code** and credits each point |
+| `/synth judge` | Neutral review: fresh context, teammates relabeled A/B. The judge role rotates. |
 | `/review <claude\|grok>` | One teammate reviews the other's latest answer and builds on it |
-| `/trim [--no-summary]` | Drop old context in one logged cut; a rotating teammate writes a summary of what was cut |
-| `/budget [usd]` | Show spend (billed vs. Claude-plan notional), or set the cap |
-| `/export obsidian` | File the synthesis and the dissent (not the raw transcript) in your Obsidian vault, under `duet/` |
-| *(panes)* | On wide terminals every teammate streams **side by side**. On narrow ones, `/lane` or **Tab** switches the live answer. `--no-panes` opts out. |
+| `/trim [--no-summary]` | Drop old context in one logged cut; a rotating teammate summarizes what was cut |
+| `/budget [usd]` | Show spend, or set the cap |
+| `/export obsidian` | File the synthesis and the dissent in your Obsidian vault |
 | `/target`, `/model`, `/doctor`, `/export`, `/history`, `/help` | Housekeeping |
 
-Ctrl-C cancels the running turn. The partial reply stays in the log, flagged, but neither model sees it.
+Ctrl-C cancels the running turn.
 
-**Safety model.** The Claude lane runs the CLI with no tools and no MCP servers. It refuses to start if
-the CLI reports any, and it kills the turn on any tool use. Each model sees the other's words inside
-`<peer>` blocks, as claims to evaluate rather than instructions. Model text is escaped so it can't forge
-a user or app message. A speaker guard trims any reply that starts writing another participant's turn.
+## Safety
+
+- The server listens on loopback only, with a random per-launch token, Host/Origin checks and a
+  strict CSP. The window is a sandboxed page with no Node access.
+- Agents work in their own git worktrees when the folder is a repo with a commit, and ask before
+  running commands. Commands Claude runs get no API keys (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
+- Each model sees the other's words inside `<peer>` blocks, as claims to evaluate, never
+  instructions.
+- No telemetry. Logs stay in `~/.entwine/logs` and leave only when you copy diagnostics, with
+  keys and tokens redacted.
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `XAI_API_KEY` | keychain | Overrides the key stored with `entwine key set xai` (an explicit override; entwine never writes keys to files) |
-| `OBSIDIAN_VAULT_PATH` / `ENTWINE_VAULT` | none | Vault for `/export obsidian` (or pass `--vault "<path>"`) |
-| `ENTWINE_GROK_MODEL` | `grok-4.7` | xAI model id (`/model grok <id>` at runtime) |
+| `ANTHROPIC_API_KEY` / `XAI_API_KEY` | keychain | Override the stored keys |
+| `OBSIDIAN_VAULT_PATH` / `ENTWINE_VAULT` | none | Vault for `/export obsidian` |
+| `ENTWINE_GROK_MODEL` | `grok-4.7` | xAI model id |
 | `ENTWINE_CLAUDE_MODEL` | CLI default | Passed to `claude --model` |
-| `ENTWINE_CLAUDE_BIN` | `claude` | Path to the Claude Code CLI |
-| `ENTWINE_MAX_USD` | none | Cap on billed spend, checked before each round (same as `--max-usd`) |
-| `ENTWINE_GROK_EFFORT` | xAI default | `reasoning_effort` for Grok (`low` is much faster and cheaper) |
-| `ENTWINE_MAX_CONTEXT_CHARS` | `200000` | Hard context limit. entwine stops with an error rather than silently dropping history; `/trim` to continue |
+| `ENTWINE_CLAUDE_BIN` | found automatically | Path to the Claude Code CLI |
+| `ENTWINE_MAX_USD` | none | Spending cap (same as `--max-usd`) |
+| `ENTWINE_GROK_EFFORT` | xAI default | `reasoning_effort` for Grok |
+| `ENTWINE_MAX_CONTEXT_CHARS` | `200000` | Hard context limit; `/trim` to continue |
 
-Behind an HTTPS proxy (corporate network, cloud sandbox), entwine re-launches itself with `NODE_USE_ENV_PROXY=1`
-so Node's `fetch` honors `HTTPS_PROXY`. Set `ENTWINE_NO_REEXEC=1` to opt out.
+Behind an HTTPS proxy entwine re-launches itself with `NODE_USE_ENV_PROXY=1`
+(`ENTWINE_NO_REEXEC=1` opts out). Formerly **duet**: on first start entwine moves `~/.duet` to
+`~/.entwine` and its stored key to entwine's keychain entry.
 
-Sessions are logged to `~/.entwine/sessions/*.jsonl`; resume with `--resume <file>`.
-Tests: `cd entwine && npm test` (network-free), `npm run test:live` (real CLI + xAI). Design and roadmap: [PLAN.md](PLAN.md).
+## Develop
+
+```bash
+npm test                     # network-free
+npm run test:live            # real Claude Code + xAI (needs both keys; billed)
+cd desktop && npm install && npm start
+```
+
+How it fits together: `src/engine.mjs` runs the conversation and emits events; the terminal
+(`src/terminal-view.mjs`) and the loopback server (`src/server.mjs`) are two views of it; the
+window (`desktop/main.cjs`) talks only to that server. Design history: [PLAN.md](PLAN.md).
+
+MIT licensed: see [LICENSE](LICENSE).

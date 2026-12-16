@@ -1,13 +1,13 @@
 {
   "name": "entwine",
   "version": "0.1.0",
-  "description": "One terminal, two models: chat with Claude (via Claude Code and an Anthropic API key) and Grok (via the xAI API) in a shared transcript.",
+  "description": "Claude and Grok as teammates in your project folders: a desktop app and a terminal.",
   "type": "module",
   "bin": {
     "entwine": "bin/entwine.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "test": "node --test",
