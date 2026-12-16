@@ -16,7 +16,7 @@ import { killTree } from './command.mjs';
 export const MAX_TURNS = 40;
 export const TOOL_RESULT_CAP = 4000;
 const MCP_TOOL_TIMEOUT_MS = '86400000'; // an approval may wait as long as the user is away (a day)
-const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'approve-mcp.mjs');
+export const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'approve-mcp.mjs');
 
 /** The CLI arguments for one task. The prompt is not here: it goes over stdin. */
 export function agentArgs({ sessionId, resume, model = null, mcpConfigFile }) {

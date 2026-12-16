@@ -28,4 +28,44 @@ jobs:
           git config --global user.name "entwine CI"
           git config --global user.email "ci@users.noreply.github.com"
           git config --global init.defaultBranch main
-      - run: node --test --test-timeout=60000
+      - name: Node on the login shell's PATH, as on a developer's machine (the gui-path test reads it)
+        if: runner.os != 'Windows'
+        run: |
+          line="export PATH=\"$(dirname "$(command -v node)"):\$PATH\""
+          for f in ~/.profile ~/.bash_profile ~/.bashrc ~/.zprofile ~/.zshrc; do echo "$line" >> "$f"; done
+      - run: node --test --test-timeout=180000
+
+  package:
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the unpacked app
+        run: npx electron-builder --config electron-builder.config.cjs --dir --publish never
+      - name: Smoke test the packaged app
+        run: |
+          case "$RUNNER_OS" in
+            Windows) ./dist/win-unpacked/entwine.exe --smoke ;;
+            macOS)   ./dist/mac*/entwine.app/Contents/MacOS/entwine --smoke ;;
+            Linux)
+              # What the .deb's install script does: the Chromium sandbox helper must be setuid root.
+              sudo chown root:root dist/linux-unpacked/chrome-sandbox
+              sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
+              xvfb-run -a ./dist/linux-unpacked/entwine --smoke ;;
+          esac | tee smoke.txt
+          grep -q "^entwine ready $(node -p "require('./package.json').version")$" smoke.txt

@@ -7,7 +7,10 @@ const { app, BrowserWindow, Menu, dialog, nativeTheme, session, shell } = requir
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const ROOT = path.join(__dirname, '..');
+const { rootFor } = require('./paths.cjs');
+
+const ROOT = rootFor({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, dirname: __dirname });
+const SMOKE = process.argv.includes('--smoke');
 let win = null;
 let srv = null;
 let log = null; // the engine's log once loaded (<home>/logs/entwine.log); errors before that reach only the dialog
@@ -18,7 +21,8 @@ process.on('uncaughtException', (err) => {
 });
 process.on('unhandledRejection', (err) => { log?.error('unhandled rejection', err); });
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// `--smoke` checks a build without opening a window or touching the user's data, so it may run beside the app.
+if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
 
 async function boot() {
   const load = (f) => import(pathToFileURL(path.join(ROOT, 'src', f)).href);
@@ -85,7 +89,12 @@ app.on('before-quit', (e) => {
 
 Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
 
-app.whenReady().then(boot).catch((err) => {
+async function smoke() {
+  const { runSmoke } = require('./smoke.cjs');
+  app.exit(await runSmoke({ root: ROOT, version: app.getVersion() }));
+}
+
+app.whenReady().then(SMOKE ? smoke : boot).catch((err) => {
   log?.error('boot failed', err);
   dialog.showErrorBox('entwine could not start', String(err?.stack || err));
   app.quit();

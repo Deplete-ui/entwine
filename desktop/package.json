@@ -7,10 +7,13 @@
   "main": "main.cjs",
   "scripts": {
     "prestart": "node -e \"require('fs').existsSync('node_modules/electron/path.txt') || require('child_process').execFileSync(process.execPath, ['node_modules/electron/install.js'], { stdio: 'inherit' })\"",
-    "start": "electron ."
+    "start": "electron .",
+    "pack": "electron-builder --config electron-builder.config.cjs --dir",
+    "dist": "electron-builder --config electron-builder.config.cjs"
   },
   "devDependencies": {
-    "electron": "45.6.1"
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
   },
   "license": "MIT"
 }
