@@ -79,6 +79,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --test live/keychain.live.mjs
+      - name: An unlocked keychain (a runner's login keychain is locked, so security would wait on a password prompt)
+        run: |
+          security create-keychain -p ci entwine-ci.keychain-db
+          security set-keychain-settings entwine-ci.keychain-db
+          security unlock-keychain -p ci entwine-ci.keychain-db
+          security list-keychains -d user -s entwine-ci.keychain-db
+          security default-keychain -s entwine-ci.keychain-db
+      - run: node --test --test-timeout=60000 live/keychain.live.mjs
         env:
           ENTWINE_LIVE_KEYCHAIN: '1'
