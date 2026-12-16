@@ -110,7 +110,7 @@ test('release workflow: the Mac certificate goes to the Mac build only (Windows 
 test('ci: the macOS keychain round-trip runs for real on a Mac runner', () => {
   const ci = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /ENTWINE_LIVE_KEYCHAIN: '1'/);
-  assert.match(ci, /node --test live\/keychain\.live\.mjs/);
+  assert.match(ci, /node --test [^\n]*live\/keychain\.live\.mjs/);
   assert.ok(fs.existsSync(path.join(ROOT, 'live', 'keychain.live.mjs')));
 });
 
