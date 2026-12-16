@@ -4,6 +4,7 @@
 import { createAvatar } from '/avatars.js';
 import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml, chipsHtml, chatAvailability, soloNoticeHtml, memberNoticeHtml } from '/cards.js';
 import { setupHtml, setupBannerHtml } from '/setup.js';
+import { updateBannerHtml } from '/update.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 import { activityHtml } from '/activity.js';
 
@@ -649,6 +650,18 @@ import { activityHtml } from '/activity.js';
     const r = await act('/api/settings', { vault: $('vault').value.trim(), maxUsd: $('cap').value === '' ? null : $('cap').value, claudeModel: $('claudeModel').value.trim(), grokModel: $('grokModel').value.trim() }, 'Settings saved');
     if (r) $('settings').close();
   });
+
+  // ---- in-app updates (desktop only; the CLI server says "off") ---------------------------------
+  const UPDATE_POLL_MS = 5 * 60 * 1000;
+  async function loadUpdate() {
+    try { $('updateBanner').innerHTML = updateBannerHtml(await api('/api/update')); } catch { /* not fatal: no banner */ }
+  }
+  $('updateBanner').addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-update-restart]')) return;
+    try { $('updateBanner').innerHTML = updateBannerHtml(await api('/api/update/restart', {})); } catch { /* the banner stays */ }
+  });
+  loadUpdate();
+  setInterval(loadUpdate, UPDATE_POLL_MS);
 
   // ---- first-run setup (Task 7) -------------------------------------------------------------
   let setup = null; let setupOpen = false; let setupTimer = null;

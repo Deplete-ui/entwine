@@ -77,6 +77,8 @@ export class Engine extends EventEmitter {
   }
 
   get busy() { return this.task !== null; }
+  /** No chat turn, agent run, queued task or approval: safe to restart (updates wait for this). */
+  get idle() { return !this.busy && !this.agents.live; }
 
   #onAppend = (ev) => this.#send('append', ev);
 

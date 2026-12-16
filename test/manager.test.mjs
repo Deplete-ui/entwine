@@ -1028,3 +1028,15 @@ test('agents: after a run refused at init, the next task starts a fresh session 
   assert.notEqual(fr.runs[1].opts.sessionId, sessionId);
   assert.equal(fr.runs[1].opts.resume, false);
 });
+
+test('agents: live while a run is going, not before it starts or after it ends (updates wait on this)', async () => {
+  const env = setup({ script: HOLD });
+  const { threadId } = env.thread();
+  assert.equal(env.m.live, false);
+  await env.m.send(env.p, threadId, 'go');
+  await settle();
+  assert.equal(env.m.live, true);
+  env.fr.runs.at(-1).end();
+  await settle();
+  assert.equal(env.m.live, false);
+});

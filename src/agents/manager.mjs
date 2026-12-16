@@ -319,6 +319,9 @@ export class AgentManager extends EventEmitter {
   }
 
   /** Stop every run (the app is closing). Resolves once every process tree is gone. */
+  /** Whether any agent run is going or queued (an approval waits inside a run). */
+  get live() { return this.#runs.size > 0 || this.#queue.length > 0; }
+
   async stopAll() {
     this.#closing = true; // before the snapshot, so a task sent while these stop can't slip past it
     for (const q of new Map(this.#queue.map((q) => [q.key, q])).values()) {

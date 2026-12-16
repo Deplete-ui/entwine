@@ -11,8 +11,12 @@ const { rootFor } = require('./paths.cjs');
 
 const ROOT = rootFor({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, dirname: __dirname });
 const SMOKE = process.argv.includes('--smoke');
+const RELEASES_URL = 'https://github.com/Deplete-ui/entwine/releases';
+// Unsigned Mac builds can't replace themselves: they link the release page instead. Flip once builds are Developer ID signed.
+const MAC_SIGNED = false;
 let win = null;
 let srv = null;
+let updates = null;
 let log = null; // the engine's log once loaded (<home>/logs/entwine.log); errors before that reach only the dialog
 
 process.on('uncaughtException', (err) => {
@@ -40,7 +44,9 @@ async function boot() {
     const r = await dialog.showOpenDialog(win, { title: 'Choose a project folder', properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0] ?? null;
   };
-  srv = await startServer({ engine: new Engine({ home, log }), pickFolder });
+  const engine = new Engine({ home, log });
+  updates = makeUpdates(engine);
+  srv = await startServer({ engine, pickFolder, updates });
 
   // Nothing in the page needs a device or a notification. Clipboard write is for "Copy as Markdown".
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'clipboard-sanitized-write'));
@@ -65,6 +71,22 @@ async function boot() {
   win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
   win.on('closed', () => { win = null; });
   await win.loadURL(srv.url);
+  updates.start().catch((err) => log?.error('update check failed', err));
+}
+
+/** In-app updates. From source there is nothing to update, so electron-updater isn't even loaded. */
+function makeUpdates(engine) {
+  const { createUpdates } = require('./updates.cjs');
+  const updater = app.isPackaged ? require('electron-updater').autoUpdater : new (require('node:events').EventEmitter)();
+  if (app.isPackaged) updater.logger = null; // failures reach our log through updates.cjs, redacted
+  return createUpdates({ updater, packaged: app.isPackaged, platform: process.platform, macSigned: MAC_SIGNED, isIdle: () => engine.idle, quitAndInstall: () => installUpdate(updater), log, releasesUrl: RELEASES_URL });
+}
+
+/** Stop the server (and with it every agent) first, then quit through the updater; `closing` keeps before-quit from running again. */
+async function installUpdate(updater) {
+  closing = true;
+  await srv?.close().catch((err) => log?.error('closing before the update failed', err));
+  updater.quitAndInstall(false, true);
 }
 
 function openExternal(url) {

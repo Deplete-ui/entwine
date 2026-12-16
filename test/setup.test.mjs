@@ -11,6 +11,7 @@ import { Engine } from '../src/engine.mjs';
 import { startServer } from '../src/server.mjs';
 import { MockProvider } from '../src/providers/mock.mjs';
 import { setupHtml, setupBannerHtml } from '../ui/setup.js';
+import { updateBannerHtml } from '../ui/update.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-setup-'));
 const fakeKeychain = () => ({ backend: 'fake', v: null, unavailable: () => null, set(_n, v) { this.v = v; }, get() { return this.v; } });
@@ -216,4 +217,31 @@ test('setup: Check again looks for the Claude CLI afresh, so one installed after
     assert.equal(seen.at(-1).command, 'claude-installed-just-now');
     assert.equal(claude.launch.missing, undefined, 'the provider runs the CLI it found');
   } finally { if (prev === undefined) delete process.env.ENTWINE_CLAUDE_BIN; else process.env.ENTWINE_CLAUDE_BIN = prev; }
+});
+
+test('update: /api/update is "off" without the desktop hook; with it, state and restart go through the hook', async () => {
+  const plain = await startServer({ engine: engine() });
+  try {
+    assert.deepEqual((await call(plain.port, plain.token, 'GET', '/api/update')).body, { status: 'off' });
+    assert.equal((await call(plain.port, plain.token, 'POST', '/api/update/restart', {})).status, 404);
+  } finally { await plain.close(); }
+  let restarts = 0;
+  const updates = { state: () => ({ status: 'ready', version: '0.2.0' }), restart: () => { restarts++; } };
+  const desk = await startServer({ engine: engine(), updates });
+  try {
+    assert.deepEqual((await call(desk.port, desk.token, 'GET', '/api/update')).body, { status: 'ready', version: '0.2.0' });
+    assert.equal((await call(desk.port, desk.token, 'POST', '/api/update/restart', {})).status, 200);
+    assert.equal(restarts, 1);
+  } finally { await desk.close(); }
+});
+
+test('update: the banner offers a restart when ready, says it waits for the agents, and links a manual download (https only)', () => {
+  for (const status of ['off', 'idle', 'downloading']) assert.equal(updateBannerHtml({ status }), '');
+  assert.match(updateBannerHtml({ status: 'ready', version: '0.2.0' }), /0\.2\.0[\s\S]*data-update-restart[^>]*>Restart to update</);
+  assert.match(updateBannerHtml({ status: 'waiting', version: '0.2.0' }), /when the agents finish/);
+  assert.doesNotMatch(updateBannerHtml({ status: 'waiting', version: '0.2.0' }), /data-update-restart/);
+  const manual = updateBannerHtml({ status: 'manual', version: '0.2.0', url: 'https://github.com/Deplete-ui/entwine/releases/tag/v0.2.0' });
+  assert.match(manual, /New version 0\.2\.0[\s\S]*href="https:\/\/github\.com\/Deplete-ui\/entwine\/releases\/tag\/v0\.2\.0"[^>]*>Download</);
+  assert.doesNotMatch(updateBannerHtml({ status: 'manual', version: '1', url: 'javascript:alert(1)' }), /javascript:/);
+  assert.doesNotMatch(updateBannerHtml({ status: 'ready', version: '<img src=x>' }), /<img/);
 });

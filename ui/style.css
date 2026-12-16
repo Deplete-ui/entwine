@@ -301,4 +301,4 @@ body.activity #top,body.activity #scroll,body.activity #composer{display:none}
 .solo-notice small{display:block;color:var(--soft);font-size:12px}
 .linkish{background:none;border:0;padding:4px 6px;min-height:0;color:var(--g);font-weight:600}
 .linkish:hover{text-decoration:underline}
-#soloNotice:empty,#setupBanner:empty{display:none}
+#soloNotice:empty,#setupBanner:empty,#updateBanner:empty{display:none}
