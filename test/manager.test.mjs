@@ -1015,3 +1015,16 @@ test('agents: a Claude run refused at init (a subscription login) ends as an err
   assert.equal(st.status, 'error');
   assert.match(st.reason, /Anthropic API key/);
 });
+
+test('agents: after a run refused at init, the next task starts a fresh session (the refused one may be taken)', async () => {
+  let n = 0;
+  const { m, p, thread, fr } = setup({ script: () => (n++ === 0 ? [{ type: 'auth:refused', reason: 'subscription login' }, { type: 'exit', code: null, stderr: '' }] : fixtureEvents('allow')) });
+  const { threadId, sessionId } = thread();
+  await m.send(p, threadId, 'first');
+  await m.whenIdle(p, threadId);
+  assert.equal(ofType(m, p, threadId, 'session:new').filter((e) => e.author === 'claude').length, 1);
+  await m.send(p, threadId, 'second');
+  await m.whenIdle(p, threadId);
+  assert.notEqual(fr.runs[1].opts.sessionId, sessionId);
+  assert.equal(fr.runs[1].opts.resume, false);
+});

@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 
 export const MARK = '__ENTWINE_PATH__'; // login shells print banners: the PATH is what sits between two marks
-const TIMEOUT_MS = 3000;
+const TIMEOUT_MS = 3000; // with SIGKILL: an interactive shell (-i) ignores SIGTERM, and a hung rc file must not stop the app opening
 
 /** The PATH to use: on macOS/Linux the login shell's folders first, then any others we had. */
 export function guiPath({ platform = process.platform, env = process.env, run = spawnSync, timeoutMs = TIMEOUT_MS } = {}) {
@@ -15,7 +15,7 @@ export function guiPath({ platform = process.platform, env = process.env, run = 
   const shell = env.SHELL || (platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
   let r;
   try {
-    r = run(shell, ['-ilc', `printf '%s%s%s' '${MARK}' "$PATH" '${MARK}'`], { env, encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'] });
+    r = run(shell, ['-ilc', `printf '%s%s%s' '${MARK}' "$PATH" '${MARK}'`], { env, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return current;
   }

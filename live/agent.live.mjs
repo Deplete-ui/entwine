@@ -1,5 +1,6 @@
 // Live contract for the Claude agent lane (hub step 2): the real `claude` CLI, the real approval
-// bridge, and a stand-in hub. Not part of `npm test`; needs a signed-in `claude`. Run: npm run test:live
+// bridge, and a stand-in hub. Not part of `npm test`; needs an Anthropic API key (entwine key set anthropic, or ANTHROPIC_API_KEY)
+// and bills it. Run: npm run test:live
 // Each test is one `claude -p` process, as the hub runs them. Raw stream-json lines are saved
 // (sanitised) to test/fixtures/claude-agent/ so the parser is tested against what the CLI really sends.
 // ENTWINE_LIVE_CLAUDE_MODEL picks the model (default: sonnet).
@@ -14,7 +15,8 @@ import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveClaude } from '../src/providers/claude-bin.mjs';
-import { childEnv } from '../src/providers/claude-code.mjs';
+import { childEnv, KEY_SOURCE } from '../src/providers/claude-code.mjs';
+import { resolveKey } from '../src/keychain.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRIDGE = path.join(ROOT, 'src', 'agents', 'approve-mcp.mjs');
@@ -22,12 +24,8 @@ const FIXTURES = path.join(ROOT, 'test', 'fixtures', 'claude-agent');
 const MODEL = process.env.ENTWINE_LIVE_CLAUDE_MODEL || 'sonnet';
 const T = { timeout: 300_000 };
 
-const loggedIn = (() => {
-  const launch = resolveClaude();
-  const r = spawnSync(launch.command, [...launch.prefix, 'auth', 'status'], { encoding: 'utf8', env: { ...childEnv(), ...launch.env }, windowsHide: true });
-  try { return JSON.parse(r.stdout).loggedIn === true; } catch { return false; }
-})();
-const skip = loggedIn ? false : 'claude is not signed in: run `claude auth login`, then npm run test:live';
+const apiKey = resolveKey('anthropic').value;
+const skip = apiKey ? false : 'no Anthropic API key: run `entwine key set anthropic` (or set ANTHROPIC_API_KEY), then npm run test:live';
 
 const sessionId = crypto.randomUUID();
 let cwd; let hub;
@@ -66,7 +64,7 @@ async function runClaude({ resume, prompt, onLine = () => {}, session = sessionI
   const launch = resolveClaude();
   const args = ['-p', '--output-format', 'stream-json', '--verbose', ...(resume ? ['--resume', session] : ['--session-id', session]),
     '--mcp-config', config, '--permission-prompt-tool', 'mcp__hub__approve', '--permission-mode', 'default', '--max-turns', '40', '--model', MODEL];
-  const child = spawn(launch.command, [...launch.prefix, ...args], { cwd, env: { ...childEnv(), ...launch.env, MCP_TOOL_TIMEOUT: '86400000' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(launch.command, [...launch.prefix, ...args], { cwd, env: { ...childEnv(process.env, { apiKey }), ...launch.env, MCP_TOOL_TIMEOUT: '86400000' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
   const exited = new Promise((r) => child.on('close', (code) => r(code)));
@@ -106,6 +104,8 @@ function redactLine(raw) {
 
 /** Save raw lines with the session id, paths, user name and private setup replaced, so fixtures hold nothing personal. */
 function saveFixture(name, lines, extra = null) {
+  // Never pin a run that wasn't on the key: those fixtures would teach the parser a login.
+  for (const l of lines) { let j; try { j = JSON.parse(l); } catch { continue; } if (j.type === 'system' && j.subtype === 'init') assert.equal(j.apiKeySource, KEY_SOURCE, 'this run was not authenticated by the API key'); }
   fs.mkdirSync(FIXTURES, { recursive: true });
   const home = os.homedir();
   const swaps = [[sessionId, 'SESSION'], [cwd, 'CWD'], [home, 'HOME'], [os.tmpdir(), 'TMP'], [os.userInfo().username, 'USER']];

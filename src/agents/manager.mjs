@@ -519,6 +519,8 @@ export class AgentManager extends EventEmitter {
         t.append(run.agent, '', { type: 'session:new', sessionId: fresh, reason: out.reason.slice(0, REASON_CAP) });
         out = await this.#once(run, t, { task, sessionId: fresh, resume: false });
       }
+      // The CLI may have saved the refused run's session before it was stopped: the next task starts a new one.
+      if (out.authRefused) t.append(run.agent, '', { type: 'session:new', sessionId: crypto.randomUUID(), reason: 'the last run was refused at sign-in' });
     } catch (err) {
       out = { ...out, error: err.message };
     } finally {
@@ -655,7 +657,7 @@ export class AgentManager extends EventEmitter {
         out.end = e;
         if (!e.recorded) this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed });
       } else if (e.type === 'resume:failed') { out.resumeFailed = true; out.reason = e.stderr; }
-      else if (e.type === 'auth:refused') out.error = String(e.reason).slice(0, REASON_CAP);
+      else if (e.type === 'auth:refused') { out.error = String(e.reason).slice(0, REASON_CAP); out.authRefused = true; }
       else if (e.type === 'exit') out.exit = e;
     }
     return out;

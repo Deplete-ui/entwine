@@ -103,3 +103,13 @@ test('diagnostics: versions, OS, checks, agents and the last 50 log lines; no tr
     for (const secret of ['my private plan text', 'STOREDKEY12345', 'TOKEN-abcdef-123']) assert.ok(!text.includes(secret), secret);
   } finally { await srv.close(); }
 });
+
+test('diagnostics: the home folder shows as ~ even inside JSON-escaped log lines', () => {
+  const home = tmp();
+  const e = new Engine({ home, providers: { claude: new MockProvider('claude'), grok: new MockProvider('grok') } });
+  e.log.error('failed', null, { file: path.join(os.homedir(), 'project', 'a.txt') });
+  const { text } = e.diagnostics();
+  assert.ok(!text.includes(os.homedir()), 'raw home');
+  assert.ok(!text.includes(JSON.stringify(os.homedir()).slice(1, -1)), 'JSON-escaped home');
+  assert.match(text, /~/);
+});

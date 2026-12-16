@@ -348,7 +348,8 @@ export class Engine extends EventEmitter {
       `last ${DIAGNOSTIC_LOG_LINES} log lines:`,
       ...this.log.tail(DIAGNOSTIC_LOG_LINES),
     ].join('\n');
-    return { text: redact(text).split(os.homedir()).join('~') };
+    const home = os.homedir();
+    return { text: redact(text).split(home).join('~').split(JSON.stringify(home).slice(1, -1)).join('~') }; // log lines hold JSON-escaped paths
   }
 
   /** GET /v1/models costs nothing. A rejected key throws; a check that can't run is only a warning. */

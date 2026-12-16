@@ -56,3 +56,9 @@ test('gui-path: the desktop shell merges PATH before the engine (and claude) loa
   assert.ok(merge > 0, 'main.cjs sets PATH from guiPath()');
   assert.ok(merge < main.indexOf("load('engine.mjs')"));
 });
+
+test('gui-path: the shell is killed with SIGKILL at the timeout (an interactive shell ignores SIGTERM)', () => {
+  const { run, calls } = shellSays(`${MARK}/a${MARK}`);
+  guiPath({ platform: 'darwin', env: { PATH: '/usr/bin', SHELL: '/bin/zsh' }, run });
+  assert.equal(calls[0].opts.killSignal, 'SIGKILL');
+});
