@@ -113,3 +113,7 @@ test('ci: the macOS keychain round-trip runs for real on a Mac runner', () => {
   assert.match(ci, /node --test live\/keychain\.live\.mjs/);
   assert.ok(fs.existsSync(path.join(ROOT, 'live', 'keychain.live.mjs')));
 });
+
+test('package: on Linux the program is called entwine (not the npm package name)', () => {
+  assert.equal(configFor({}).linux.executableName, 'entwine');
+});
