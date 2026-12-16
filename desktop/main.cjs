@@ -10,6 +10,13 @@ const { pathToFileURL } = require('node:url');
 const ROOT = path.join(__dirname, '..');
 let win = null;
 let srv = null;
+let log = null; // the engine's log once loaded (<home>/logs/entwine.log); errors before that reach only the dialog
+
+process.on('uncaughtException', (err) => {
+  log?.error('uncaught exception', err);
+  dialog.showErrorBox('entwine hit an error', String(err?.stack || err));
+});
+process.on('unhandledRejection', (err) => { log?.error('unhandled rejection', err); });
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -17,7 +24,11 @@ async function boot() {
   const load = (f) => import(pathToFileURL(path.join(ROOT, 'src', f)).href);
   const { Engine } = await load('engine.mjs');
   const { startServer } = await load('server.mjs');
-  srv = await startServer({ engine: new Engine() });
+  const { Log } = await load('log.mjs');
+  const { defaultHome } = await load('home.mjs');
+  const home = defaultHome();
+  log = new Log({ dir: path.join(home, 'logs') });
+  srv = await startServer({ engine: new Engine({ home, log }) });
 
   // Nothing in the page needs a device or a notification. Clipboard write is for "Copy as Markdown".
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'clipboard-sanitized-write'));
@@ -67,6 +78,7 @@ app.on('before-quit', (e) => {
 Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
 
 app.whenReady().then(boot).catch((err) => {
+  log?.error('boot failed', err);
   dialog.showErrorBox('entwine could not start', String(err?.stack || err));
   app.quit();
 });

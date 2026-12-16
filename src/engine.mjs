@@ -9,6 +9,7 @@ import { ClaudeCodeProvider } from './providers/claude-code.mjs';
 import { XaiProvider } from './providers/xai.mjs';
 import { MockProvider } from './providers/mock.mjs';
 import { Keychain, resolveKey, validateKey } from './keychain.mjs';
+import { Log } from './log.mjs';
 import { exportToVault, resolveVault } from './obsidian.mjs';
 import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
@@ -32,8 +33,10 @@ const KEY_CHECK_MS = 10_000;
 legacyEnv(); // before any setting is read
 
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch } = {}) {
+  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch, log = null } = {}) {
     super();
+    this.log = log ?? new Log({ dir: path.join(home, 'logs') }); // local only, secrets redacted
+    this.log.info('entwine started', { platform: process.platform, node: process.version, electron: process.versions.electron ?? null });
     this.fetchFn = fetchFn; // checks a pasted Anthropic key; injectable for tests
     this.home = home;
     this.sessionsDir = path.join(home, 'sessions');
@@ -59,6 +62,7 @@ export class Engine extends EventEmitter {
     // Activity's current step and changed files: any work thread, open or not
     this.agents.on('thread-event', ({ project, thread, event }) => {
       if (event.meta?.type === 'tool:call' || event.meta?.type === 'file:change') this.#send('agent-activity', { project, thread });
+      if (event.meta?.type === 'agent:status' && event.meta.status === 'error') this.log.error('agent run failed', null, { agent: event.author, reason: event.meta.reason });
     });
     this.open(null);
   }
@@ -358,6 +362,7 @@ export class Engine extends EventEmitter {
   }
 
   #send(type, data) {
+    if (type === 'failure' || type === 'lane:error') this.log.error(type, null, data);
     try { this.emit('event', type, data); } catch { /* a broken view must not break a run */ }
   }
 

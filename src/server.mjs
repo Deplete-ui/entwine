@@ -28,6 +28,7 @@ function themed(pathname, text, theme) {
 
 export function startServer({ engine, host = '127.0.0.1', port = 0, token = crypto.randomBytes(32).toString('base64url'), uiDir = UI_DIR } = {}) {
   const clients = new Set();
+  engine.log?.addSecret(token); // never in the log, even inside a logged URL
   const tokenBuf = Buffer.from(token);
   const authed = (req) => {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
