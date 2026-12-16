@@ -22,6 +22,9 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 async function boot() {
   const load = (f) => import(pathToFileURL(path.join(ROOT, 'src', f)).href);
+  // From the Dock or a launcher the app has a minimal PATH: take the login shell's (PATH only) before claude is looked up.
+  const { guiPath } = await load('gui-path.mjs');
+  process.env.PATH = guiPath();
   const { Engine } = await load('engine.mjs');
   const { startServer } = await load('server.mjs');
   const { Log } = await load('log.mjs');
