@@ -96,6 +96,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/state') return send(200, engine.state());
+      if (req.method === 'GET' && url.pathname === '/api/diagnostics') return send(200, engine.diagnostics());
       if (req.method === 'GET' && url.pathname === '/api/activity') return send(200, engine.activity());
       if (req.method === 'GET' && url.pathname === '/api/sessions') return send(200, engine.sessions());
       if (req.method === 'GET' && url.pathname === '/api/markdown') return send(200, { markdown: engine.markdown() });

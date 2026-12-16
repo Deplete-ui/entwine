@@ -579,6 +579,13 @@ import { activityHtml } from '/activity.js';
   });
 
   // ---- settings ------------------------------------------------------------------------------
+  $('copyDiagnostics').addEventListener('click', async () => {
+    try {
+      const { text } = await api('/api/diagnostics');
+      await navigator.clipboard.writeText(text);
+      toast('Copied diagnostics: versions, checks and recent log lines (no keys or conversation text)');
+    } catch (e) { toast(`Couldn't copy: ${e.message}`, true); }
+  });
   $('themeBtn').textContent = themeLabel(document.documentElement.dataset.theme ?? 'system'); // the server stamped it
   $('themeBtn').addEventListener('click', async () => {
     const theme = nextTheme(S.settings.theme);

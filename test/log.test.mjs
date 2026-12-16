@@ -76,3 +76,30 @@ test('log: the desktop shell logs uncaught errors and boot failures', () => {
   assert.match(main, /process\.on\('unhandledRejection'/);
   assert.match(main, /log\?\.error\('boot failed'/);
 });
+
+// ---- Task 9: copy diagnostics ------------------------------------------------------------------
+import { startServer } from '../src/server.mjs';
+
+test('diagnostics: versions, OS, checks, agents and the last 50 log lines; no transcript text, file contents, keys or token', async () => {
+  const home = tmp();
+  const store = new Map([['xai', 'xai-STOREDKEY12345']]);
+  const keychain = { backend: 'fake', unavailable: () => null, get: (n) => store.get(n) ?? null, set: (n, v) => store.set(n, v), delete: () => true };
+  const e = new Engine({ home, keychain, providers: { claude: new MockProvider('claude'), grok: Object.assign(new MockProvider('grok'), { apiKey: 'xai-STOREDKEY12345' }) } });
+  e.transcript.append('user', 'my private plan text');
+  for (let i = 0; i < 60; i++) e.log.info(`line ${i}`);
+  const srv = await startServer({ engine: e, token: 'TOKEN-abcdef-123' });
+  try {
+    const r = await fetch(`${srv.origin}/api/diagnostics`, { headers: { authorization: 'Bearer TOKEN-abcdef-123' } });
+    assert.equal(r.status, 200);
+    const { text } = await r.json();
+    assert.match(text, /^entwine \d+\.\d+\.\d+/);
+    assert.match(text, new RegExp(`${process.platform} ${process.arch}`));
+    assert.match(text, /node v\d+/);
+    assert.match(text, /keychain: fake/);
+    assert.match(text, /keys: anthropic (set|not set), xai set/);
+    assert.match(text, /agents: claude /);
+    assert.match(text, /line 59/);
+    assert.ok(!/line 9\b/.test(text), 'only the last 50 log lines');
+    for (const secret of ['my private plan text', 'STOREDKEY12345', 'TOKEN-abcdef-123']) assert.ok(!text.includes(secret), secret);
+  } finally { await srv.close(); }
+});

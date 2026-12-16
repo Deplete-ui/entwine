@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { defaultHome, legacyEnv } from './home.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -9,7 +11,7 @@ import { ClaudeCodeProvider } from './providers/claude-code.mjs';
 import { XaiProvider } from './providers/xai.mjs';
 import { MockProvider } from './providers/mock.mjs';
 import { Keychain, resolveKey, validateKey } from './keychain.mjs';
-import { Log } from './log.mjs';
+import { Log, redact } from './log.mjs';
 import { exportToVault, resolveVault } from './obsidian.mjs';
 import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
@@ -23,6 +25,8 @@ const THEMES = ['system', 'light', 'dark'];
 export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
 const SESSION_FILE = /^[\w.-]+\.jsonl$/;
 const KEY_CHECK_MS = 10_000;
+const DIAGNOSTIC_LOG_LINES = 50;
+const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version; } catch { return 'unknown'; } })();
 
 /**
  * entwine without a terminal: one engine for any view (the desktop app, a browser tab).
@@ -321,6 +325,30 @@ export class Engine extends EventEmitter {
     if (provider === 'anthropic' && this.providers.claude instanceof ClaudeCodeProvider) this.providers.claude.apiKey = v;
     this.#send('state', this.state());
     return { stored: this.keychain.backend, warning };
+  }
+
+  /**
+   * What to paste into a bug report: versions, OS, the checks, the agents and the last log lines.
+   * Never a key, the UI token, transcript text or file contents; the home folder shows as ~.
+   */
+  diagnostics() {
+    const has = (name) => (resolveKey(name, { keychain: this.keychain }).value ? 'set' : 'not set');
+    const kc = this.keychain.unavailable();
+    const launch = this.providers.claude?.launch;
+    const e = process.versions.electron;
+    const text = [
+      `entwine ${VERSION}`,
+      `${process.platform} ${process.arch} ${os.release()}; node ${process.version}${e ? `; electron ${e}` : ''}`,
+      `keychain: ${this.keychain.backend}${kc ? ` (unavailable: ${kc})` : ''}`,
+      `keys: anthropic ${has('anthropic')}, xai ${has('xai')}`,
+      `claude CLI: ${launch ? (launch.missing ? 'not found' : `${launch.path} (${launch.source})`) : 'stand-in'}`,
+      `agents: ${[...this.lanes.values()].map((l) => { const why = l.available(); return `${l.id} ${why ? `unavailable (${why})` : 'available'}`; }).join('; ')}`,
+      `spending cap: ${Number.isFinite(this.budget.maxUsd) ? `$${this.budget.maxUsd}` : 'none'}`,
+      '',
+      `last ${DIAGNOSTIC_LOG_LINES} log lines:`,
+      ...this.log.tail(DIAGNOSTIC_LOG_LINES),
+    ].join('\n');
+    return { text: redact(text).split(os.homedir()).join('~') };
   }
 
   /** GET /v1/models costs nothing. A rejected key throws; a check that can't run is only a warning. */
