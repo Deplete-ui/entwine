@@ -38,7 +38,7 @@ function fakeSpawn(lines, calls = []) {
     return child;
   };
 }
-const init = (extra = {}) => ({ type: 'system', subtype: 'init', tools: [], mcp_servers: [], claude_code_version: '9.9.9', ...extra });
+const init = (extra = {}) => ({ type: 'system', subtype: 'init', tools: [], mcp_servers: [], claude_code_version: '9.9.9', apiKeySource: 'ANTHROPIC_API_KEY', ...extra });
 const delta = (text) => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
 const result = { type: 'result', is_error: false, result: 'x', usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0.001 };
 async function drain(it) { const out = []; for await (const d of it) out.push(d); return out; }
@@ -191,7 +191,7 @@ test('orchestrator applies the guard on every lane before committing', async () 
 
 test('claude lane: prompt goes over stdin (never argv), tool-less pinned flags, scrubbed env', async () => {
   const calls = [];
-  const p = new ClaudeCodeProvider({ spawnFn: fakeSpawn([init(), delta('hi'), result], calls) });
+  const p = new ClaudeCodeProvider({ apiKey: 'sk-ant-api03-test', spawnFn: fakeSpawn([init(), delta('hi'), result], calls) });
   const big = 'Z'.repeat(200 * 1024);
   const t = new Transcript();
   t.append('user', big);
@@ -213,7 +213,7 @@ test('claude lane: prompt goes over stdin (never argv), tool-less pinned flags, 
 test('claude lane: any tool_use event aborts the turn and kills the process', async () => {
   const calls = [];
   const spawnFn = fakeSpawn([init(), { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'Bash' } } }, delta('should not appear'), result], calls);
-  const p = new ClaudeCodeProvider({ spawnFn });
+  const p = new ClaudeCodeProvider({ apiKey: 'sk-ant-api03-test', spawnFn });
   const seen = [];
   await assert.rejects(async () => { for await (const d of p.stream([])) seen.push(d); }, ToolUseError);
   assert.ok(!seen.some((d) => d.type === 'text'));
@@ -221,14 +221,14 @@ test('claude lane: any tool_use event aborts the turn and kills the process', as
 
 test('claude lane: refuses to start if the CLI reports tools or MCP servers', async () => {
   for (const bad of [{ tools: ['Bash'] }, { mcp_servers: [{ name: 'github' }] }]) {
-    const p = new ClaudeCodeProvider({ spawnFn: fakeSpawn([init(bad), delta('nope'), result]) });
+    const p = new ClaudeCodeProvider({ apiKey: 'sk-ant-api03-test', spawnFn: fakeSpawn([init(bad), delta('nope'), result]) });
     await assert.rejects(drain(p.stream([])), /tools enabled/);
   }
 });
 
 test('claude CLI version is logged once per session, then only when it changes', async () => {
   const t = new Transcript();
-  const claude = new ClaudeCodeProvider({ spawnFn: fakeSpawn([init(), delta('a'), result]) });
+  const claude = new ClaudeCodeProvider({ apiKey: 'sk-ant-api03-test', spawnFn: fakeSpawn([init(), delta('a'), result]) });
   const o = new Orchestrator({ providers: { claude, grok: new MockProvider('grok') }, transcript: t, out: sink() });
   await o.say('1', ['claude']);
   await o.say('2', ['claude']);
@@ -239,7 +239,7 @@ test('claude CLI version is logged once per session, then only when it changes',
 
 test('claude child env never carries the xAI key', () => {
   const env = childEnv({ PATH: '/bin', XAI_API_KEY: 'xai-secret', ENTWINE_GROK_MODEL: 'x', HOME: '/h' });
-  assert.deepEqual(env, { PATH: '/bin', HOME: '/h' });
+  assert.deepEqual(env, { PATH: '/bin', HOME: '/h', CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' });
 });
 
 // --- Rendering, concurrency, abort -----------------------------------------------------------

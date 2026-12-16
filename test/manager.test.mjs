@@ -82,7 +82,7 @@ test('agents: a task\'s tool calls and results land in the thread file in order,
   assert.equal(fr.runs[0].opts.resume, false);
   assert.equal(fr.runs[0].opts.sessionId, sessionId);
   assert.equal(fr.runs[0].opts.prompt, 'make made.txt');
-  assert.ok(budget.notional.claude > 0, 'a plan run is recorded as notional cost');
+  assert.ok(budget.billed.claude > 0, 'an API-key run is recorded as billed cost');
   assert.equal(Transcript.open(file).events.length, m.transcript(p, threadId).events.length, 'the file holds what the manager holds');
 });
 
@@ -1004,4 +1004,14 @@ test('manager: a tandem agent in a worktree is told its folder; outside git it i
   await plain.m.send(plain.p, plain.t, '@claude write');
   await plain.m.whenIdle(plain.p, plain.t);
   assert.equal(plain.fr.runs[0].opts.prompt, '@claude write');
+});
+
+test('agents: a Claude run refused at init (a subscription login) ends as an error that says to add an API key', async () => {
+  const { m, p, thread } = setup({ script: () => [{ type: 'auth:refused', reason: 'Claude answered on a subscription login; entwine needs an Anthropic API key (Settings).' }, { type: 'exit', code: null, stderr: '' }] });
+  const { threadId } = thread();
+  await m.send(p, threadId, 'do it');
+  await m.whenIdle(p, threadId);
+  const st = ofType(m, p, threadId, 'agent:status').at(-1).meta;
+  assert.equal(st.status, 'error');
+  assert.match(st.reason, /Anthropic API key/);
 });

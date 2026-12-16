@@ -10,7 +10,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolveClaude } from '../providers/claude-bin.mjs';
-import { childEnv } from '../providers/claude-code.mjs';
+import { childEnv, KEY_SOURCE, NO_KEY, refusalFor, claudeErrorText } from '../providers/claude-code.mjs';
 import { killTree } from './command.mjs';
 
 export const MAX_TURNS = 40;
@@ -41,9 +41,10 @@ const resultText = (content) => (typeof content === 'string' ? content
  */
 export function parseAgentLine(j, state) {
   if (j?.type === 'system' && j.subtype === 'init') {
+    if (j.apiKeySource !== KEY_SOURCE) { state.refused = true; return [{ type: 'auth:refused', reason: refusalFor(j.apiKeySource) }]; }
     state.sawInit = true;
-    state.billed = j.apiKeySource !== undefined ? j.apiKeySource !== 'none' : null;
-    return [{ type: 'init', sessionId: j.session_id, model: j.model, tools: j.tools ?? [], mcpServers: j.mcp_servers ?? [], billed: state.billed ?? true }];
+    state.billed = true; // an API key: every call is billed
+    return [{ type: 'init', sessionId: j.session_id, model: j.model, tools: j.tools ?? [], mcpServers: j.mcp_servers ?? [], billed: true }];
   }
   if (j?.type === 'system' && j.subtype === 'hook_response') {
     return [{ type: 'hook', name: j.hook_name, event: j.hook_event, outcome: j.outcome ?? (j.exit_code === 0 ? 'success' : 'error') }];
@@ -61,7 +62,7 @@ export function parseAgentLine(j, state) {
   }
   if (j?.type === 'result') {
     if (!state.sawInit) return []; // the run never started (e.g. a session that can't be resumed): not a finished turn
-    return [{ type: 'turn:end', costUsd: j.total_cost_usd ?? 0, billed: state.billed ?? true, numTurns: j.num_turns ?? 0, isError: Boolean(j.is_error), result: j.result ?? '' }];
+    return [{ type: 'turn:end', costUsd: j.total_cost_usd ?? 0, billed: state.billed ?? true, numTurns: j.num_turns ?? 0, isError: Boolean(j.is_error), result: j.is_error ? claudeErrorText(j.result ?? '') : (j.result ?? '') }];
   }
   return [];
 }
@@ -70,7 +71,8 @@ export function parseAgentLine(j, state) {
  * Run one task. `events` yields parsed events and always ends with
  * `{ type: 'exit', code, stderr }`; `stop()` kills the whole process tree and resolves once it is gone.
  */
-export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
+export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, apiKey = null, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
+  if (!apiKey) return { events: (async function* noKey() { yield { type: 'auth:refused', reason: NO_KEY }; yield { type: 'exit', code: null, stderr: '' }; })(), stop: async () => {} };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-agent-'));
   const mcpConfigFile = path.join(dir, 'mcp.json');
   // In the desktop app process.execPath is electron.exe: it runs the bridge as plain Node only with ELECTRON_RUN_AS_NODE.
@@ -80,7 +82,7 @@ export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, app
 
   const child = spawnFn(launch.command, [...launch.prefix, ...agentArgs({ sessionId, resume, model, mcpConfigFile })], {
     cwd,
-    env: { ...childEnv(), ...launch.env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS },
+    env: { ...childEnv(process.env, { apiKey }), ...launch.env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -99,7 +101,11 @@ export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, app
       for await (const line of readline.createInterface({ input: child.stdout })) {
         let j;
         try { j = JSON.parse(line); } catch { continue; }
-        yield* parseAgentLine(j, state);
+        if (state.refused) continue; // stopped at init: nothing after it is the user's work
+        for (const e of parseAgentLine(j, state)) {
+          yield e;
+          if (e.type === 'auth:refused') stop();
+        }
       }
       const code = await closed;
       const err = stderr.trim();

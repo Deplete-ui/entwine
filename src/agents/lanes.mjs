@@ -1,6 +1,7 @@
 // The agents a work thread can run, by id. Everything that starts, lists or offers agents reads
 // this registry, so another model is one more entry here, not a new branch elsewhere.
 import { runAgentTask } from './claude-agent.mjs';
+import { NO_KEY } from '../providers/claude-code.mjs';
 import { runGrokTask } from './grok-agent.mjs';
 
 /**
@@ -8,7 +9,7 @@ import { runGrokTask } from './grok-agent.mjs';
  * settings the agents share. Each lane: { id, label, available(): null | why not, runTask }.
  */
 export function agentLanes({ keyFor, providers = {}, runClaude = runAgentTask, runGrok = runGrokTask } = {}) {
-  const claude = { id: 'claude', label: 'Claude', available: () => null, runTask: runClaude };
+  const claude = { id: 'claude', label: 'Claude', available: () => (keyFor('anthropic') ? null : NO_KEY), runTask: (opts) => runClaude({ ...opts, apiKey: keyFor('anthropic') }) };
   const grok = {
     id: 'grok',
     label: 'Grok',

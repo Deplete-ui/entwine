@@ -186,7 +186,7 @@ import { activityHtml } from '/activity.js';
       if (m.costUsd == null) continue;
       sessionCost[m.billed ? 'billed' : 'notional'] += m.costUsd;
     }
-    $('spend').innerHTML = `<b>${money(sessionCost.billed)}${sessionCost.unknown ? UNKNOWN : ''}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}<br>Claude ${money(sessionCost.notional)} on your plan (not billed)`;
+    $('spend').innerHTML = `<b>${money(sessionCost.billed)}${sessionCost.unknown ? UNKNOWN : ''}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}${sessionCost.notional ? `<br>Claude ${money(sessionCost.notional)} on your plan (not billed)` : ''}`;
   }
 
   function dirLabel(e) {
@@ -590,6 +590,7 @@ import { activityHtml } from '/activity.js';
   });
   $('settingsBtn').addEventListener('click', () => {
     const k = S.keychain ?? {};
+    $('anthropicHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set ANTHROPIC_API_KEY in your environment instead.` : `An Anthropic Console API key (console.anthropic.com, API keys). Claude's calls are billed to that account. ${S.lanes.claude?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
     $('keyHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set XAI_API_KEY in your environment instead.` : `Stored in ${k.backend}, never in a file. ${S.lanes.grok?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
     $('key').value = '';
     $('vault').value = S.settings.vault ?? '';
@@ -599,8 +600,12 @@ import { activityHtml } from '/activity.js';
     $('settings').showModal();
   });
   $('saveKey').addEventListener('click', async () => {
-    const r = await act('/api/key', { value: $('key').value }, (x) => x.warning || `Key saved to ${x.stored}`);
+    const r = await act('/api/key', { provider: 'xai', value: $('key').value }, (x) => x.warning || `Key saved to ${x.stored}`);
     if (r) $('key').value = '';
+  });
+  $('saveAnthropicKey').addEventListener('click', async () => {
+    const r = await act('/api/key', { provider: 'anthropic', value: $('anthropicKey').value }, (x) => x.warning || `Key saved to ${x.stored}`);
+    if (r) $('anthropicKey').value = '';
   });
   $('saveSettings').addEventListener('click', async () => {
     const r = await act('/api/settings', { vault: $('vault').value.trim(), maxUsd: $('cap').value === '' ? null : $('cap').value, claudeModel: $('claudeModel').value.trim(), grokModel: $('grokModel').value.trim() }, 'Settings saved');

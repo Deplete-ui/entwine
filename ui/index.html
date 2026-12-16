@@ -73,6 +73,12 @@
   <form method="dialog" id="settingsForm">
     <h2>Settings</h2>
     <fieldset>
+      <legend>Claude API key</legend>
+      <p class="hint" id="anthropicHint"></p>
+      <input id="anthropicKey" type="password" placeholder="sk-ant-api…" autocomplete="off" spellcheck="false">
+      <button type="button" id="saveAnthropicKey">Save key to keychain</button>
+    </fieldset>
+    <fieldset>
       <legend>Grok API key</legend>
       <p class="hint" id="keyHint"></p>
       <input id="key" type="password" placeholder="xai-…" autocomplete="off" spellcheck="false">

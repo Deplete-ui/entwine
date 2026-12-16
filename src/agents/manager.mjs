@@ -655,6 +655,7 @@ export class AgentManager extends EventEmitter {
         out.end = e;
         if (!e.recorded) this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed });
       } else if (e.type === 'resume:failed') { out.resumeFailed = true; out.reason = e.stderr; }
+      else if (e.type === 'auth:refused') out.error = String(e.reason).slice(0, REASON_CAP);
       else if (e.type === 'exit') out.exit = e;
     }
     return out;

@@ -129,7 +129,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/approval': () => engine.answerApproval(body.id, body.decision),
         '/api/approval/rules/clear': () => engine.clearApprovalRules({ project: body.project, thread: body.thread }),
         '/api/settings': () => engine.setSettings(body),
-        '/api/key': () => engine.setKey(body.value),
+        '/api/key': () => engine.setKey({ provider: body.provider, value: body.value }),
         '/api/export': () => engine.exportObsidian(),
       };
       const route = routes[url.pathname];

@@ -7,8 +7,11 @@ Formerly **duet**. On first start, entwine moves `~/.duet` to `~/.entwine` (with
 moves the stored xAI key to its own keychain entry, and still reads `DUET_*` settings.
 
 ```bash
-# Claude: uses your existing `claude` CLI login (Claude Code must be installed and signed in)
+# Claude: needs Claude Code installed, and an Anthropic API key from console.anthropic.com (API keys).
+#         entwine never uses your Claude subscription login: Anthropic's terms keep those out of
+#         third-party apps, so Claude's calls are billed to the API key's account.
 # Grok:   needs an xAI API key from console.x.ai (a SuperGrok plan alone does not include API access)
+node duet/bin/entwine.mjs key set anthropic        # paste the key (starts with sk-ant-api); stored in your OS keychain
 node duet/bin/entwine.mjs key set xai              # paste the secret key (starts with xai-); stored in your OS keychain
 
 node duet/bin/entwine.mjs                          # interactive
@@ -31,7 +34,9 @@ npm start          # also fetches the Electron binary if npm skipped its install
 node ../bin/entwine.mjs serve      # or: the same screen in your browser (prints a private link)
 ```
 
-Needs Node 20+ (for npm), and Claude Code installed and signed in on the same machine. entwine
+Needs Node 20+ (for npm), Claude Code installed on the same machine, and an Anthropic API key
+(Settings). Commands Claude runs for you get no API keys: entwine sets Claude Code's
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`. entwine
 finds `claude` even when the app is launched from the Start menu or Finder; if it can't, set
 `ENTWINE_CLAUDE_BIN` to its full path. Not yet packaged as an installer.
 

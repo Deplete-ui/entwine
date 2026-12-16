@@ -95,16 +95,16 @@ test('engine: sessions list, reopen by name, and refuse paths outside the sessio
   assert.throws(() => e.open('nope.jsonl'), (err) => err.status === 404);
 });
 
-test('engine: keys go to the keychain only; key IDs and keychain-less machines are refused', () => {
+test('engine: keys go to the keychain only; key IDs and keychain-less machines are refused', async () => {
   const kc = fakeKeychain();
   const e = engine({ keychain: kc });
-  assert.throws(() => e.setKey('1b2c3d4e-0000-4000-8000-123456789abc'), /key ID/);
+  await assert.rejects(e.setKey({ value: '1b2c3d4e-0000-4000-8000-123456789abc' }), /key ID/);
   assert.equal(kc.v, null);
-  assert.equal(e.setKey('xai-secret').stored, 'fake');
+  assert.equal((await e.setKey({ value: 'xai-secret' })).stored, 'fake');
   assert.equal(kc.v, 'xai-secret');
   assert.ok(!fs.existsSync(e.configFile) || !fs.readFileSync(e.configFile, 'utf8').includes('xai-secret'), 'never written to a file');
   const e2 = engine({ keychain: fakeKeychain('no secret service') });
-  assert.throws(() => e2.setKey('xai-secret'), (err) => err.status === 503 && /plaintext/.test(err.message));
+  await assert.rejects(e2.setKey({ value: 'xai-secret' }), (err) => err.status === 503 && /plaintext/.test(err.message));
 });
 
 test('engine: settings persist to config.json (no secrets) and apply to the budget and models', () => {

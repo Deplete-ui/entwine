@@ -334,15 +334,15 @@ test('claude lane reports its model from the CLI init event', async () => {
   const spawnFn = () => {
     const c = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, kill() {} });
     c.stdin.on('finish', () => {
-      for (const l of [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'claude-test-1', claude_code_version: '1.0', apiKeySource: 'none' }, { type: 'result', result: 'ok', usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0.001 }]) c.stdout.write(JSON.stringify(l) + '\n');
+      for (const l of [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'claude-test-1', claude_code_version: '1.0', apiKeySource: 'ANTHROPIC_API_KEY' }, { type: 'result', result: 'ok', usage: { input_tokens: 1, output_tokens: 1 }, total_cost_usd: 0.001 }]) c.stdout.write(JSON.stringify(l) + '\n');
       c.stdout.end(); c.exitCode = 0; setImmediate(() => c.emit('close', 0));
     });
     c.stdin.resume();
     return c;
   };
   const t = new Transcript();
-  const o = new Orchestrator({ providers: { claude: new ClaudeCodeProvider({ spawnFn }), grok: new MockProvider('grok') }, transcript: t, out: sink() });
+  const o = new Orchestrator({ providers: { claude: new ClaudeCodeProvider({ spawnFn, apiKey: 'sk-ant-api03-test' }), grok: new MockProvider('grok') }, transcript: t, out: sink() });
   await o.say('hi', ['claude']);
   assert.equal(t.lastBy('claude').meta.model, 'claude-test-1');
-  assert.equal(t.lastBy('claude').meta.billed, false, 'plan login detected: notional cost');
+  assert.equal(t.lastBy('claude').meta.billed, true, 'an API key: billed');
 });

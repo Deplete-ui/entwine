@@ -169,6 +169,7 @@ function fakeSpawn({ lines = [], code = 0, stderr = '', hold = false } = {}) {
   return { spawnFn, calls };
 }
 const launch = { command: 'claude', prefix: [], env: {} };
+const TEST_KEY = 'sk-ant-api03-test';
 const approve = { url: 'http://127.0.0.1:9/agent/approve', token: 'agent-token' };
 async function collect(run) { const out = []; for await (const e of run.events) out.push(e); return out; }
 
@@ -201,7 +202,7 @@ test('agent run: the fixtures parse into init, hook, text, tool:call, tool:resul
   assert.deepEqual([...order].sort((x, y) => x - y), order, 'in stream order');
   const init = ev.find((e) => e.type === 'init');
   assert.equal(init.sessionId, 'SESSION');
-  assert.equal(init.billed, false, "apiKeySource 'none' is a plan, not billed");
+  assert.equal(init.billed, true, 'an API key: billed');
   assert.ok(init.mcpServers.some((s) => s.name === 'hub' && s.status === 'connected'));
   const call = ev.find((e) => e.type === 'tool:call');
   assert.equal(call.name, 'Write');
@@ -211,7 +212,7 @@ test('agent run: the fixtures parse into init, hook, text, tool:call, tool:resul
   assert.equal(res.isError, false);
   const end = ev.at(-1);
   assert.equal(end.type, 'turn:end');
-  assert.equal(end.billed, false);
+  assert.equal(end.billed, true);
   assert.ok(end.costUsd > 0 && end.numTurns >= 1);
   assert.ok(parseAll(fixtureLines('deny')).some((e) => e.type === 'tool:result' && e.isError), 'a denied call is an error result');
 });
@@ -233,7 +234,7 @@ test('agent run: the child gets a scrubbed env with MCP_TOOL_TIMEOUT, runs in cw
   process.env.XAI_API_KEY = 'xai-should-not-leak';
   t.after(() => { delete process.env.XAI_API_KEY; });
   let config = null;
-  const run = runAgentTask({ cwd, sessionId: 'S', resume: false, prompt: 'make it', approve, spawnFn, launch });
+  const run = runAgentTask({ cwd, sessionId: 'S', resume: false, prompt: 'make it', approve, apiKey: TEST_KEY, spawnFn, launch });
   const c = calls[0];
   const file = c.args[c.args.indexOf('--mcp-config') + 1];
   config = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -252,7 +253,7 @@ test('agent run: the child gets a scrubbed env with MCP_TOOL_TIMEOUT, runs in cw
 test('agent run: stop() kills the whole tree (taskkill /T /F on Windows, SIGTERM elsewhere)', async () => {
   for (const platform of ['win32', 'linux']) {
     const { spawnFn, calls } = fakeSpawn({ hold: true });
-    const run = runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: true, prompt: 'p', approve, spawnFn, launch, platform });
+    const run = runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: true, prompt: 'p', approve, apiKey: TEST_KEY, spawnFn, launch, platform });
     const done = collect(run);
     await run.stop();
     const events = await done;
@@ -268,14 +269,14 @@ test('agent run: stop() kills the whole tree (taskkill /T /F on Windows, SIGTERM
 
 test('agent run: a non-zero exit with no turn:end ends with an exit event carrying the code and stderr', async () => {
   const { spawnFn } = fakeSpawn({ code: 2, stderr: 'boom' });
-  const ev = await collect(runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: false, prompt: 'p', approve, spawnFn, launch }));
+  const ev = await collect(runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: false, prompt: 'p', approve, apiKey: TEST_KEY, spawnFn, launch }));
   assert.deepEqual(ev.at(-1), { type: 'exit', code: 2, stderr: 'boom' });
 });
 
 test('agent run: a --resume that fails before init emits resume:failed', async () => {
   const extra = JSON.parse(fs.readFileSync(path.join(FIX, 'resume-failed.extra.json'), 'utf8'));
   const { spawnFn } = fakeSpawn({ lines: fixtureLines('resume-failed'), code: extra.code, stderr: extra.stderr });
-  const ev = await collect(runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: true, prompt: 'p', approve, spawnFn, launch }));
+  const ev = await collect(runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: true, prompt: 'p', approve, apiKey: TEST_KEY, spawnFn, launch }));
   const types = ev.map((e) => e.type);
   assert.ok(types.includes('resume:failed'), types.join(','));
   assert.ok(!types.includes('turn:end'), 'the error result is not reported as a finished turn');
@@ -285,7 +286,7 @@ test('agent run: a --resume that fails before init emits resume:failed', async (
 test('agent run: inside Electron the bridge runs as Node (ELECTRON_RUN_AS_NODE), and under Node it does not', async () => {
   const configFor = async (electron) => {
     const { spawnFn, calls } = fakeSpawn({ lines: fixtureLines('init') });
-    const run = runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: false, prompt: 'p', approve, spawnFn, launch, electron });
+    const run = runAgentTask({ cwd: os.tmpdir(), sessionId: 'S', resume: false, prompt: 'p', approve, apiKey: TEST_KEY, spawnFn, launch, electron });
     const c = calls[0];
     const config = JSON.parse(fs.readFileSync(c.args[c.args.indexOf('--mcp-config') + 1], 'utf8'));
     await collect(run);

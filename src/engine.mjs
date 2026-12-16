@@ -8,7 +8,7 @@ import { Budget } from './budget.mjs';
 import { ClaudeCodeProvider } from './providers/claude-code.mjs';
 import { XaiProvider } from './providers/xai.mjs';
 import { MockProvider } from './providers/mock.mjs';
-import { Keychain, resolveKey } from './keychain.mjs';
+import { Keychain, resolveKey, validateKey } from './keychain.mjs';
 import { exportToVault, resolveVault } from './obsidian.mjs';
 import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
@@ -21,7 +21,7 @@ const THEMES = ['system', 'light', 'dark'];
 /** Events a view needs, forwarded from the orchestrator. */
 export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
 const SESSION_FILE = /^[\w.-]+\.jsonl$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const KEY_CHECK_MS = 10_000;
 
 /**
  * entwine without a terminal: one engine for any view (the desktop app, a browser tab).
@@ -32,8 +32,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 legacyEnv(); // before any setting is read
 
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null } = {}) {
+  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch } = {}) {
     super();
+    this.fetchFn = fetchFn; // checks a pasted Anthropic key; injectable for tests
     this.home = home;
     this.sessionsDir = path.join(home, 'sessions');
     this.configFile = path.join(home, 'config.json');
@@ -41,7 +42,7 @@ export class Engine extends EventEmitter {
     this.config = this.#readConfig();
     this.providers = providers ?? (mock
       ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
-      : { claude: new ClaudeCodeProvider(), grok: new XaiProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined }) });
+      : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic', { keychain }).value ?? null }), grok: new XaiProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined }) });
     if (this.config.claudeModel) this.providers.claude.model = this.config.claudeModel;
     if (this.config.grokModel) this.providers.grok.model = this.config.grokModel;
     this.budget = new Budget({ maxUsd: this.config.maxUsd ?? Number(process.env.ENTWINE_MAX_USD || Infinity) });
@@ -49,8 +50,8 @@ export class Engine extends EventEmitter {
     this.workspace = new Workspace({ home });
     this.project = 'chats';
     // Agents work in project folders; the server tells them where to ask for approvals once it listens.
-    // The agents a work thread can run; Grok's key is read live, so setting it in Settings enables Grok at once.
-    this.lanes = lanes ?? agentLanes({ keyFor: (name) => (name === 'xai' ? this.providers.grok?.apiKey ?? null : null), providers: this.providers, runClaude: runTask });
+    // The agents a work thread can run; keys are read live, so saving one in Settings enables its agent at once.
+    this.lanes = lanes ?? agentLanes({ keyFor: (name) => this.#keyFor(name), providers: this.providers, runClaude: runTask });
     this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, lanes: this.lanes, approveUrl: null });
     // The open thread's events reach the view as 'append' (see openThread); other threads report status only.
     this.agents.on('status', (d) => this.#send('agent-status', d));
@@ -294,16 +295,40 @@ export class Engine extends EventEmitter {
     return this.state();
   }
 
-  setKey(value) {
-    const v = String(value ?? '').trim();
-    if (UUID.test(v)) throw new HttpError(400, 'That is a key ID, not the secret key. The secret starts with "xai-" and is shown once, when you create the key at console.x.ai.');
-    if (!v) throw new HttpError(400, 'empty key');
+  /**
+   * A stored key, read live. With a stand-in Claude (mock mode, tests) Claude is not gated on a key:
+   * nothing reaches Anthropic there.
+   */
+  #keyFor(name) {
+    if (name === 'xai') return this.providers.grok?.apiKey ?? null;
+    if (name === 'anthropic') return this.providers.claude instanceof ClaudeCodeProvider ? this.providers.claude.apiKey ?? null : 'stand-in';
+    return null;
+  }
+
+  /** Store a pasted key ({ provider: 'xai' | 'anthropic', value }). An Anthropic key is checked with Anthropic first. */
+  async setKey({ provider = 'xai', value } = {}) {
+    const { value: v, error, warning: kindWarning } = validateKey(provider, value);
+    if (error) throw new HttpError(400, error);
     const problem = this.keychain.unavailable();
     if (problem) throw new HttpError(503, `No usable keychain (${problem}). entwine will not write keys to a plaintext file.`);
-    this.keychain.set('xai', v);
-    if (this.providers.grok instanceof XaiProvider) this.providers.grok.apiKey = v;
+    const warning = provider === 'anthropic' ? await this.#checkAnthropicKey(v) : kindWarning ?? null;
+    this.keychain.set(provider, v);
+    if (provider === 'xai' && this.providers.grok instanceof XaiProvider) this.providers.grok.apiKey = v;
+    if (provider === 'anthropic' && this.providers.claude instanceof ClaudeCodeProvider) this.providers.claude.apiKey = v;
     this.#send('state', this.state());
-    return { stored: this.keychain.backend, warning: v.startsWith('xai-') ? null : 'xAI secret keys start with "xai-"; stored it anyway.' };
+    return { stored: this.keychain.backend, warning };
+  }
+
+  /** GET /v1/models costs nothing. A rejected key throws; a check that can't run is only a warning. */
+  async #checkAnthropicKey(key) {
+    let r;
+    try {
+      r = await this.fetchFn('https://api.anthropic.com/v1/models', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(KEY_CHECK_MS) });
+    } catch {
+      return 'Saved, but entwine could not check it with Anthropic (no connection).';
+    }
+    if (r.status === 401 || r.status === 403) throw new HttpError(400, 'Anthropic says this key is not valid (mistyped, or revoked). Nothing was stored.');
+    return r.ok ? null : `Saved, but entwine could not check it with Anthropic (HTTP ${r.status}).`;
   }
 
   exportObsidian() {

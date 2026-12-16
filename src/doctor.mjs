@@ -44,15 +44,18 @@ export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = proce
   const v = spawnSync(claude.command, [...claude.prefix, '--version'], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, ...claude.env }, windowsHide: true });
   const cliOk = v.status === 0;
   const where = claude.missing ? 'not found on PATH or in the usual install locations' : `${claude.via ?? claude.path} (${claude.source}${claude.via ? `, runs ${claude.prefix[0] ?? claude.command}` : ''})`;
-  say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()} at ${where}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}); ${where}. Install Claude Code and sign in, or set ENTWINE_CLAUDE_BIN to its full path.`);
+  say(cliOk, cliOk ? `claude CLI: ${v.stdout.trim()} at ${where}` : `claude CLI not runnable (${v.error?.code ?? v.stderr?.trim() ?? 'unknown'}); ${where}. Install Claude Code, or set ENTWINE_CLAUDE_BIN to its full path.`);
   healthy &&= cliOk;
 
   const kcProblem = keychain.unavailable();
   say(kcProblem ? null : true, `keychain: ${keychain.backend}${kcProblem ? ` unavailable: ${kcProblem}` : ''}`);
+  const anthropic = resolveKey('anthropic', { keychain });
+  say(Boolean(anthropic.value), anthropic.value ? `Anthropic API key: set (from ${anthropic.source === 'env' ? 'the ANTHROPIC_API_KEY env var' : 'the OS keychain'})` : 'Anthropic API key: not set. Claude needs one: entwine key set anthropic (create it at console.anthropic.com, API keys).');
+  healthy &&= Boolean(anthropic.value);
   const resolved = resolveKey('xai', { keychain });
   const key = describeKey(resolved.value ?? undefined);
   say(key.ok, `${key.line}${resolved.source ? ` (from ${resolved.source === 'env' ? 'the XAI_API_KEY env var, an explicit override' : 'the OS keychain'})` : ' (store one with: entwine key set xai)'}`);
-  for (const f of findPlaintextKeys()) say(false, `plaintext xAI key found in ${f}. Move it with \`entwine key set xai\`, then delete that line.`);
+  for (const f of findPlaintextKeys()) say(false, `plaintext API key found in ${f}. Move it with \`entwine key set xai\` or \`entwine key set anthropic\`, then delete that line.`);
 
   const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   const routes = hasProxy ? [['direct', false], ['via proxy', true]] : [['direct', false]];

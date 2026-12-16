@@ -43,7 +43,9 @@ Prior art the user named: T3 Code, a desktop GUI that hosts coding agents workin
 ## 3. Constraints
 
 - Windows 11 first; it must also keep working on Linux and macOS, where it was built.
-- Claude runs through the user's installed Claude Code and its existing login. Claude Code is the
+- Claude runs through the user's installed Claude Code, authenticated by an Anthropic Console API
+  key entwine passes it (step 7: Anthropic's terms keep subscription logins out of third-party
+  products, so entwine never runs on one). Claude Code is the
   only agent CLI installed on this PC (no Codex, Gemini, or Grok CLI).
 - Grok runs through the xAI API, with the key in the OS keychain.
 - Keep what exists: the engine/view split, the loopback-only server (per-launch token, Host and

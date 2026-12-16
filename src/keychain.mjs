@@ -15,7 +15,29 @@ import path from 'node:path';
  */
 export const SERVICE = 'entwine';
 const LEGACY_SERVICE = 'duet'; // LEGACY: where duet stored keys; moved to SERVICE when found
-export const KEYS = { xai: 'XAI_API_KEY' };
+export const KEYS = { xai: 'XAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A pasted key, trimmed (and unquoted), checked for being the right kind for `name`.
+ * Returns { value, warning? } or { error } with what to do instead.
+ */
+export function validateKey(name, raw) {
+  if (!KEYS[name]) return { error: `unknown key "${name}" (known: ${Object.keys(KEYS).join(', ')})` };
+  const value = String(raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!value) return { error: 'empty key' };
+  if (name === 'anthropic') {
+    if (value.startsWith('xai-')) return { error: 'That is an xAI key: paste it in the Grok key field.' };
+    if (/^sk-ant-oat/.test(value)) return { error: 'That is a Claude subscription token (from `claude setup-token`); entwine needs a Console API key: create one at console.anthropic.com, API keys.' };
+    if (/^sk-ant-admin/.test(value)) return { error: 'That is an Anthropic admin key, which cannot run Claude; create a regular API key at console.anthropic.com, API keys.' };
+    if (!/^sk-ant-api/.test(value)) return { error: 'Anthropic API keys start with "sk-ant-api"; create one at console.anthropic.com, API keys.' };
+    return { value };
+  }
+  if (value.startsWith('sk-ant-')) return { error: 'That is an Anthropic key: paste it in the Claude key field.' };
+  if (UUID.test(value)) return { error: 'That is a key ID, not the secret key. The secret starts with "xai-" and is shown once, when you create the key at console.x.ai.' };
+  if (!value.startsWith('xai-')) return { value, warning: 'xAI secret keys start with "xai-"; stored it anyway.' };
+  return { value };
+}
 
 const WIN_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -185,7 +207,7 @@ export function findPlaintextKeys({ home = os.homedir(), cwd = process.cwd() } =
   const hits = [];
   for (const f of candidates) {
     try {
-      if (/^\s*(export\s+)?XAI_API_KEY\s*=\s*['"]?xai-/m.test(fs.readFileSync(f, 'utf8'))) hits.push(f);
+      if (/^\s*(export\s+)?(XAI_API_KEY\s*=\s*['"]?xai-|ANTHROPIC_API_KEY\s*=\s*['"]?sk-ant-)/m.test(fs.readFileSync(f, 'utf8'))) hits.push(f);
     } catch { /* not there */ }
   }
   return hits;

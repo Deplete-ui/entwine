@@ -11,7 +11,7 @@ import { MockProvider } from '../src/providers/mock.mjs';
 import { color } from '../src/render.mjs';
 import { runDoctor } from '../src/doctor.mjs';
 import { Budget } from '../src/budget.mjs';
-import { Keychain, resolveKey, KEYS } from '../src/keychain.mjs';
+import { Keychain, resolveKey, KEYS, validateKey } from '../src/keychain.mjs';
 import { exportToVault, resolveVault } from '../src/obsidian.mjs';
 import { legacyEnv } from '../src/home.mjs';
 
@@ -59,14 +59,14 @@ entwine — Claude and Grok as teammates in one terminal
 
   One-shot:  entwine "question"                 (asks both, prints, exits)
              entwine --collab 2 "topic"         (runs a collaboration non-interactively)
-  Options:   --max-usd <n>   cap billed spend (xAI; Claude too if it uses an API key)
+  Options:   --max-usd <n>   cap billed spend (Claude and Grok)
              --obsidian [--vault <path>]   after a one-shot run, export to the vault
                              (vault: --vault, ENTWINE_VAULT or OBSIDIAN_VAULT_PATH)
              --no-panes      status line + Tab instead of side-by-side panes
              --resume <session.jsonl>   --out <file.jsonl>   --to <claude|grok|both>
   App:       entwine serve [--port N]     the desktop app's screen, in your browser
-  Keys:      entwine key set xai | entwine key status | entwine key delete xai
-             (stored in the OS keychain; XAI_API_KEY in the environment overrides it)
+  Keys:      entwine key set xai|anthropic | entwine key status | entwine key delete xai|anthropic
+             (stored in the OS keychain; XAI_API_KEY / ANTHROPIC_API_KEY in the environment override them)
   Diagnose:  entwine doctor
 `;
 
@@ -111,18 +111,15 @@ async function keyCommand([op, name = 'xai']) {
   }
   if (problem) { process.stderr.write(`no usable keychain: ${problem}.\nentwine will not write keys to a plaintext file. Set ${KEYS[name]} in your environment instead.\n`); return 1; }
   if (op === 'set') {
-    const v = await readSecret(`Paste your ${name} API key (input hidden): `);
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) {
-      process.stderr.write('that is a key ID (a UUID), not the secret key. Nothing was stored. The secret starts with "xai-" and is shown once, when you create the key at console.x.ai.\n');
-      return 1;
-    }
-    if (name === 'xai' && !v.startsWith('xai-')) process.stderr.write('warning: xAI secret keys start with "xai-"; storing it anyway\n');
+    const { value: v, error, warning } = validateKey(name, await readSecret(`Paste your ${name} API key (input hidden): `));
+    if (error) { process.stderr.write(`${error} Nothing was stored.\n`); return 1; }
+    if (warning) process.stderr.write(`warning: ${warning}\n`);
     kc.set(name, v);
     process.stdout.write(`stored in ${kc.backend} as service "entwine", account "${name}"\n`);
     return 0;
   }
   if (op === 'delete') { process.stdout.write(kc.delete(name) ? 'deleted\n' : 'nothing to delete\n'); return 0; }
-  process.stderr.write('usage: entwine key set|status|delete [xai]\n');
+  process.stderr.write('usage: entwine key set|status|delete [xai|anthropic]\n');
   return 2;
 }
 
@@ -164,7 +161,7 @@ if (argv.positional[0] === 'doctor' && argv.positional.length === 1) {
 
 const providers = process.env.ENTWINE_MOCK
   ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
-  : { claude: new ClaudeCodeProvider(), grok: new XaiProvider({ apiKey: resolveKey('xai').value ?? undefined }) };
+  : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic').value ?? null }), grok: new XaiProvider({ apiKey: resolveKey('xai').value ?? undefined }) };
 
 const transcript = argv.resume ? Transcript.open(argv.resume) : new Transcript({ file: argv.out || Transcript.defaultFile() });
 const budget = new Budget({ maxUsd: Number.isFinite(argv.maxUsd) ? argv.maxUsd : Number(process.env.ENTWINE_MAX_USD || Infinity) });
