@@ -1,6 +1,7 @@
 // In-app updates around electron-updater. Checks at start and every 6 hours, downloads in the
 // background, and installs only when the person says so and no agent is running or waiting for an
-// approval. An unsigned Mac build can't replace itself, so it links the release page instead.
+// approval. An unsigned Mac build can't replace itself, and a .deb needs a root password to install
+// (pkexec, which electron-updater would also run on every quit), so those link the release page instead.
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const IDLE_POLL_MS = 5000;
 
@@ -12,7 +13,7 @@ const IDLE_POLL_MS = 5000;
  * @param {() => void} o.quitAndInstall
  */
 function createUpdates({ updater, packaged, platform, macSigned, isIdle, quitAndInstall, log, releasesUrl, timers = globalThis }) {
-  const manualOnly = platform === 'darwin' && !macSigned;
+  const manualOnly = (platform === 'darwin' && !macSigned) || platform === 'linux';
   let current = { status: packaged ? 'idle' : 'off' };
   let lastError = null;
   let installing = false;
@@ -55,6 +56,7 @@ function createUpdates({ updater, packaged, platform, macSigned, isIdle, quitAnd
     async start() {
       if (!packaged) return;
       updater.autoDownload = !manualOnly;
+      updater.autoInstallOnAppQuit = !manualOnly;
       await check();
     },
     /** "Restart to update": now if idle, else as soon as the agents are done. */

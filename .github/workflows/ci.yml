@@ -61,7 +61,7 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Windows) ./dist/win-unpacked/entwine.exe --smoke ;;
-            macOS)   ./dist/mac*/entwine.app/Contents/MacOS/entwine --smoke ;;
+            macOS)   ./dist/mac-arm64/entwine.app/Contents/MacOS/entwine --smoke ;;
             Linux)
               # What the .deb's install script does: the Chromium sandbox helper must be setuid root.
               sudo chown root:root dist/linux-unpacked/chrome-sandbox
@@ -69,3 +69,16 @@ jobs:
               xvfb-run -a ./dist/linux-unpacked/entwine --smoke ;;
           esac | tee smoke.txt
           grep -q "^entwine ready $(node -p "require('./package.json').version")$" smoke.txt
+
+  keychain:
+    name: keychain (macOS, for real)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test live/keychain.live.mjs
+        env:
+          ENTWINE_LIVE_KEYCHAIN: '1'

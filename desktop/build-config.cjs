@@ -45,7 +45,8 @@ function configFor(env) {
     publish: { provider: 'github', owner: 'Deplete-ui', repo: 'entwine', releaseType: 'draft' },
     win: { target: ['nsis'], ...winSigning(env) },
     nsis: { oneClick: true, perMachine: false },
-    mac: { target: ['dmg', 'zip'], category: 'public.app-category.developer-tools', ...macSigning(env) },
+    // Both architectures: the runner is Apple silicon, and electron-builder otherwise builds only its own.
+    mac: { target: [{ target: 'dmg', arch: ['arm64', 'x64'] }, { target: 'zip', arch: ['arm64', 'x64'] }], category: 'public.app-category.developer-tools', ...macSigning(env) },
     linux: { target: ['deb'], category: 'Development', maintainer: 'Deplete-ui <55361892+Deplete-ui@users.noreply.github.com>' },
   };
 }

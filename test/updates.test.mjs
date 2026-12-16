@@ -105,3 +105,12 @@ test('update: a build run from source doesn\'t check', async () => {
   assert.equal(timers.pending.length, 0);
   assert.equal(u.state().status, 'off');
 });
+
+test('update: Linux (.deb) never installs itself (that takes a root password, also on quit): links the download', async () => {
+  const { u, updater } = make({ platform: 'linux' });
+  await u.start();
+  assert.equal(updater.autoDownload, false);
+  assert.equal(updater.autoInstallOnAppQuit, false);
+  updater.emit('update-available', { version: '0.2.0' });
+  assert.deepEqual(u.state(), { status: 'manual', version: '0.2.0', url: `${RELEASES}/tag/v0.2.0` });
+});

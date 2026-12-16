@@ -14,6 +14,7 @@ const SMOKE = process.argv.includes('--smoke');
 const RELEASES_URL = 'https://github.com/Deplete-ui/entwine/releases';
 // Unsigned Mac builds can't replace themselves: they link the release page instead. Flip once builds are Developer ID signed.
 const MAC_SIGNED = false;
+const INSTALL_GRACE_MS = 15_000;
 let win = null;
 let srv = null;
 let updates = null;
@@ -87,6 +88,9 @@ async function installUpdate(updater) {
   closing = true;
   await srv?.close().catch((err) => log?.error('closing before the update failed', err));
   updater.quitAndInstall(false, true);
+  // quitAndInstall returns without quitting when the installer can't start: relaunch rather than
+  // leave a window whose server is closed. The update is still downloaded for the next try.
+  setTimeout(() => { log?.error('the update did not install; relaunching'); app.relaunch(); app.exit(0); }, INSTALL_GRACE_MS).unref();
 }
 
 function openExternal(url) {

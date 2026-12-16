@@ -68,7 +68,7 @@ test('release config: no signing options without their env; Azure/mac options wi
 
 test('release config: mac builds dmg and zip (the updater needs the zip); Windows nsis; Linux deb', () => {
   const c = configFor({});
-  assert.deepEqual(c.mac.target, ['dmg', 'zip']);
+  assert.deepEqual(c.mac.target.map((t) => t.target), ['dmg', 'zip']);
   assert.deepEqual(c.win.target, ['nsis']);
   assert.deepEqual(c.linux.target, ['deb']);
 });
@@ -84,4 +84,32 @@ test('release workflow: on v* tags, refuses a tag that isn\'t the app\'s version
   assert.match(wf, /needs:\s*create/);
   assert.match(wf, /--publish always/);
   for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) assert.match(wf, new RegExp(os));
+});
+
+test('release config: mac builds for Apple silicon and Intel', () => {
+  for (const t of configFor({}).mac.target) assert.deepEqual(t.arch, ['arm64', 'x64'], t.target);
+});
+
+const buildJob = () => fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8').split(/^  build:$/m)[1];
+
+test('release workflow: secrets reach only the electron-builder step, never npm ci\'s install scripts', () => {
+  const job = buildJob();
+  const [beforeSteps, steps] = job.split(/^    steps:$/m);
+  assert.doesNotMatch(beforeSteps, /secrets\./);
+  const npmCi = steps.split(/^      - /m).find((s) => /npm ci/.test(s));
+  assert.doesNotMatch(npmCi, /secrets\./);
+  const publish = steps.split(/^      - /m).find((s) => /--publish always/.test(s));
+  assert.match(publish, /secrets\.CSC_LINK/);
+});
+
+test('release workflow: the Mac certificate goes to the Mac build only (Windows would sign with it)', () => {
+  const publish = buildJob().split(/^      - /m).find((s) => /--publish always/.test(s));
+  for (const v of ['CSC_LINK', 'CSC_KEY_PASSWORD']) assert.match(publish, new RegExp(`${v}: \\$\\{\\{ runner\\.os == 'macOS' && secrets\\.${v} \\|\\| '' \\}\\}`));
+});
+
+test('ci: the macOS keychain round-trip runs for real on a Mac runner', () => {
+  const ci = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ci, /ENTWINE_LIVE_KEYCHAIN: '1'/);
+  assert.match(ci, /node --test live\/keychain\.live\.mjs/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'live', 'keychain.live.mjs')));
 });
