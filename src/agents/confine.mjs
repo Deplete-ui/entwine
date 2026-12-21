@@ -51,3 +51,9 @@ export function resolveInside(root, p) {
   if (!isInside(realRoot, target)) throw new ConfineError(`${p} is outside the project folder`);
   return target;
 }
+
+/** Files that decide what later runs may do, or that run by themselves. Windows reads ".git." and ".git::$DATA" as .git too. */
+export function isGuarded(root, full) {
+  const parts = path.relative(root, full).split(/[\\/]/).map((p) => p.toLowerCase().replace(/:.*$/, '').replace(/[. ]+$/, ''));
+  return parts.some((p) => ['.git', '.claude', '.husky', '.mcp.json'].includes(p));
+}

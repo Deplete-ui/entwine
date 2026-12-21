@@ -33,7 +33,7 @@ jobs:
         run: |
           line="export PATH=\"$(dirname "$(command -v node)"):\$PATH\""
           for f in ~/.profile ~/.bash_profile ~/.bashrc ~/.zprofile ~/.zshrc; do echo "$line" >> "$f"; done
-      - run: node --test --test-timeout=180000
+      - run: node --import ./scripts/test-tmp.mjs --test --test-timeout=180000
 
   package:
     name: package (${{ matrix.os }})

@@ -1,6 +1,6 @@
 {
   "name": "entwine",
-  "version": "0.2.0-beta.1",
+  "version": "0.2.0-beta.2",
   "description": "Claude and Grok as teammates in your project folders: a desktop app and a terminal.",
   "type": "module",
   "bin": {
@@ -10,7 +10,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --import ./scripts/test-tmp.mjs --test",
     "test:live": "node --test --test-concurrency=1 live/contract.live.mjs live/agent.live.mjs"
   },
   "license": "MIT"

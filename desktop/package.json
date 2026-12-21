@@ -1,7 +1,7 @@
 {
   "name": "entwine-desktop",
   "productName": "entwine",
-  "version": "0.2.0-beta.1",
+  "version": "0.2.0-beta.2",
   "private": true,
   "description": "entwine as a desktop app: Claude and Grok as teammates in one window.",
   "main": "main.cjs",

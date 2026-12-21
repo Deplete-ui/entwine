@@ -20,10 +20,12 @@ const PROBE_TIMEOUT_MS = 20_000;
 
 const NO_BRANCH_NOTE = 'This folder is not a git repository with a first commit, so agents working together take turns in it instead of each getting their own branch. Run "git init" and make a first commit there to give each agent its own branch.';
 
+const WHOLE_DRIVE_NOTE = 'This is a whole drive, so agents would be working across everything on it. Change it to a folder for just this project.';
+
 /**
  * @param {{ tools: { git: { ok: boolean, version: string|null }, claude: { found: boolean, version: string|null, help: string } },
  *   claudeKeyProblem: string|null, grokKeyProblem: string|null, maxUsd: number|null,
- *   project: { name: string, folder: string, why: string|null }|null, done: boolean }} input
+ *   project: { id: string, wholeDrive: boolean, name: string, folder: string, why: string|null }|null, done: boolean }} input
  */
 export function evaluateSetup({ tools, claudeKeyProblem, grokKeyProblem, maxUsd, project, done }) {
   const git = tools.git.ok
@@ -48,7 +50,7 @@ export function evaluateSetup({ tools, claudeKeyProblem, grokKeyProblem, maxUsd,
   const cap = { ok: capSet, maxUsd: capSet ? maxUsd : null, suggested: DEFAULT_CAP_USD };
 
   const proj = project
-    ? { ok: true, name: project.name, folder: project.folder, isGitRepo: !project.why, note: project.why ? NO_BRANCH_NOTE : null }
+    ? { ok: true, id: project.id, name: project.name, folder: project.folder, isGitRepo: !project.why, note: project.wholeDrive ? WHOLE_DRIVE_NOTE : project.why ? NO_BRANCH_NOTE : null }
     : { ok: false, name: null, folder: null, isGitRepo: false, note: null };
 
   const claudeReady = claudeCli.ok && anthropicKey.ok;

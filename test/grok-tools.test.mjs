@@ -61,7 +61,7 @@ test('confine: case and short names fold on Windows', { skip: !WIN }, () => {
 });
 
 test('tools: seven tool definitions, and only the read tools run without asking', () => {
-  assert.deepEqual(TOOL_DEFS.map((t) => t.function.name).sort(), ['Bash', 'Edit', 'Glob', 'Grep', 'LS', 'Read', 'Write']);
+  assert.deepEqual(TOOL_DEFS.map((t) => t.function.name).sort(), ['Bash', 'Edit', 'Glob', 'Grep', 'LS', 'Read', 'WebSearch', 'Write']);
   for (const t of TOOL_DEFS) assert.equal(t.type, 'function');
   assert.deepEqual([...READ_ONLY].sort(), ['Glob', 'Grep', 'LS', 'Read']);
 });

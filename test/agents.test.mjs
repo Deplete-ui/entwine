@@ -93,7 +93,7 @@ test('approve-mcp: speaks MCP over stdio, echoes request ids, and forwards appro
   b.notify('notifications/initialized');
 
   const list = await b.call(8, 'tools/list');
-  assert.deepEqual(list.result.tools.map((x) => x.name), ['approve']);
+  assert.deepEqual(list.result.tools.map((x) => x.name), ['approve', 'before_edit']);
 
   const args = { tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: 't1' };
   const res = await b.call(9, 'tools/call', { name: 'approve', arguments: args });
@@ -119,6 +119,18 @@ test('approve-mcp: an unreachable hub, a 401 and a non-JSON body each become a d
     const d = decisionOf(await b.call(2, 'tools/call', { name: 'approve', arguments: args }));
     assert.equal(d.behavior, 'deny', `case ${i}`);
     assert.ok(d.message, `case ${i} explains the deny`);
+  }
+});
+
+test('approve-mcp: the edit hook passes on "ask" and "deny", and says nothing for "allow" so Claude Code decides as usual', async (t) => {
+  for (const [behavior, decision] of [['allow', undefined], ['ask', 'ask'], ['deny', 'deny'], ['maybe', 'deny']]) {
+    const hub = await fakeHub({ reply: () => ({ behavior, message: 'why' }) });
+    const b = bridge({ HUB_APPROVE_URL: hub.url, HUB_APPROVE_TOKEN: 'tok' });
+    t.after(async () => { b.stop(); await hub.close(); });
+    await b.call(1, 'initialize', { protocolVersion: '2025-06-18' });
+    const out = decisionOf(await b.call(2, 'tools/call', { name: 'before_edit', arguments: { file_path: 'x' } }));
+    assert.equal(out.hookSpecificOutput?.permissionDecision, decision, behavior);
+    assert.deepEqual(hub.seen[0].body, { hook: 'before_edit', input: { file_path: 'x' } });
   }
 });
 
@@ -185,7 +197,11 @@ test('agent run: args are headless stream-json with the hub approval tool, the s
   assert.equal(after('--permission-prompt-tool'), 'mcp__hub__approve');
   assert.equal(after('--permission-mode'), 'default');
   assert.equal(after('--max-turns'), String(MAX_TURNS));
-  assert.equal(MAX_TURNS, 40);
+  assert.ok(MAX_TURNS >= 200, 'long tasks are not cut short');
+  assert.ok(!a.includes('--max-budget-usd') && !a.includes('--settings'));
+  const c = agentArgs({ sessionId: 'S', resume: false, mcpConfigFile: 'F', settingsFile: 'H', maxUsd: 1.5 });
+  assert.equal(c[c.indexOf('--max-budget-usd') + 1], '1.5');
+  assert.equal(c[c.indexOf('--settings') + 1], 'H');
   for (const banned of ['--tools', '--strict-mcp-config', '--setting-sources', '--input-format', '--model']) assert.ok(!a.includes(banned), banned);
   const r = agentArgs({ sessionId: 'S', resume: true, model: 'opus', mcpConfigFile: 'F' });
   assert.equal(r[r.indexOf('--resume') + 1], 'S');
@@ -299,7 +315,7 @@ test('agent run: inside Electron the bridge runs as Node (ELECTRON_RUN_AS_NODE),
 });
 
 test('ruleFor: read tools by name, Bash by exact command, nothing else', async () => {
-  const { ruleFor } = await import('../src/agents/manager.mjs');
+  const { ruleFor } = await import('../src/agents/always-rules.mjs');
   const cwd = path.resolve('/proj');
   assert.deepEqual(ruleFor('Read', { file_path: path.resolve('/other/dir/x.txt') }, cwd), { tool: 'Read', under: path.resolve('/other/dir') }, 'a read rule is scoped to the file\'s folder');
   assert.deepEqual(ruleFor('Read', { file_path: 'sub/x.txt' }, cwd), { tool: 'Read', under: path.join(cwd, 'sub') });

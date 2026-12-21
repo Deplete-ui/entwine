@@ -12,7 +12,7 @@ const version = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8')).v
 
 test('package: ships src/, ui/, main.cjs and desktop/package.json only (no test, live, docs, reviews, dist)', () => {
   const c = config();
-  assert.deepEqual([...c.files].sort(), ['main.cjs', 'paths.cjs', 'smoke.cjs', 'updates.cjs']);
+  assert.deepEqual([...c.files].sort(), ['main.cjs', 'paths.cjs', 'shell.cjs', 'smoke.cjs', 'updates.cjs']);
   const extra = Object.fromEntries(c.extraResources.map((r) => [r.to, r.from]));
   assert.deepEqual(extra, { src: '../src', ui: '../ui', 'package.json': '../package.json', LICENSE: '../LICENSE' });
   for (const shipped of [...c.files, ...c.extraResources.map((r) => r.from)]) {

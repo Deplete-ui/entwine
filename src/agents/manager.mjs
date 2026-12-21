@@ -10,11 +10,18 @@ import { Approvals } from './approvals.mjs';
 import { runAgentTask } from './claude-agent.mjs';
 import { historyFrom } from './grok-agent.mjs';
 import { Transcript } from '../transcript.mjs';
-import { WorkspaceError, membersOf } from '../workspace.mjs';
+import { WorkspaceError, membersOf, isDir, isWholeDrive } from '../workspace.mjs';
+import { matchingRule, ruleFor, ruleLabel } from './always-rules.mjs';
+import { editedFile, isEdit, reviewCall } from './autopilot.mjs';
+import { isInside } from './confine.mjs';
+import { Pace, CONTINUE } from './pace.mjs';
+import { KEEP_RUNS, UndoStore } from './undo.mjs';
 import { mentionsIn, peerBlock, workPrompt, memberLabel, handoffIn, handoffGuard } from './tandem.mjs';
 import * as worktrees from './worktrees.mjs';
 
-const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const COMMANDS = new Set(['Bash', 'PowerShell']);
+const MIN_BUDGET = 0.01; // the least a lane is given when the cap is nearly reached
+const wholeDriveText = (folder) => `This project is the whole drive ${folder}, so agents can read it but not edit files in it. Tell the user to click the pencil beside the project's name and pick a folder inside it.`;
 const RUN_ENDED = 'the run ended';
 const APP_CLOSED = 'the app closed';
 const NO_BRANCH = {
@@ -38,44 +45,6 @@ const stepText = (name, input = {}) => {
   return `${name} ${t.length > STEP_MAX ? `${t.slice(0, STEP_MAX)}…` : t}`.trim();
 };
 
-/** Tools that only read: "Always in this thread" may cover the whole tool. */
-export const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
-
-const PATH_FIELD = { Read: 'file_path', NotebookRead: 'notebook_path', LS: 'path', Glob: 'path', Grep: 'path' };
-const FILE_FIELD = new Set(['Read', 'NotebookRead']); // their path is a file: the rule covers its folder
-const REACHES_OUT = /^([a-zA-Z]:)?[\\/]|(^|[\\/])\.\.([\\/]|$)/; // a glob pattern that is absolute or climbs out
-
-/**
- * The "Always in this thread" rule a request could get, or null when none is offered:
- * - a read tool, scoped to the folder it reads (a file's folder, or the searched folder);
- * - a Bash command, by its exact text, unless it asks to run outside the sandbox;
- * - never writes, edits, or any other tool.
- */
-export function ruleFor(tool, input = {}, cwd) {
-  if (READ_TOOLS.has(tool)) {
-    const p = input?.[PATH_FIELD[tool]];
-    if (typeof p !== 'string' || !p.trim() || (!path.isAbsolute(p) && !cwd)) return null;
-    if (tool === 'Glob' && REACHES_OUT.test(String(input.pattern ?? ''))) return null;
-    const full = path.resolve(cwd ?? '', p);
-    return { tool, under: FILE_FIELD.has(tool) ? path.dirname(full) : full };
-  }
-  if (tool === 'Bash' && typeof input?.command === 'string' && input.command.trim() && !input.dangerouslyDisableSandbox) return { tool: 'Bash', command: input.command };
-  return null;
-}
-
-/** What an "always" button says it covers. */
-export function ruleLabel(rule) {
-  if (!rule) return null;
-  return rule.tool === 'Bash' ? 'Always allow this exact command' : `Always allow ${rule.tool} in ${rule.under}`;
-}
-
-const foldCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-/** Whether `p` is `dir` or inside it (no lookalike prefixes, no climbing out). */
-function inside(dir, p) {
-  const rel = path.relative(foldCase(dir), foldCase(p));
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
 const keyOf = (projectId, threadId) => `${projectId}/${threadId}`; // neither id can contain '/'
 const runKey = (projectId, threadId, agent) => `${keyOf(projectId, threadId)}/${agent}`; // one run per member of a thread
 /** Whether event `e` gives `agent` a task: a user task for it (or for everyone), or a teammate's hand-off to it. */
@@ -83,11 +52,18 @@ const taskFor = (e, agent) => (e.meta?.type === 'task' && (!Array.isArray(e.meta
   || (e.meta?.type === 'handoff' && e.meta.to === agent);
 const oneLine = (s, n) => { const t = String(s).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const sameFolder = (a, b) => {
-  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return norm(a) === norm(b);
-};
+const subdirs = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)) : []);
+/** Whether any agent has a worktree under <home>/worktrees/<project>/<thread>/<agent>. */
+const hasWorktrees = (dir) => subdirs(dir).flatMap(subdirs).some((wt) => fs.existsSync(path.join(wt, '.git')));
+const sameFolder = (a, b) => isInside(a, b) && isInside(b, a);
+
+/** The members a task in a thread of several is for. */
+function targetsOf(task, to, members) {
+  const mentioned = mentionsIn(task, members);
+  const targets = to ?? (mentioned.length ? mentioned : members);
+  if (Array.isArray(targets) && targets.length && targets.every((a) => members.includes(a)) && new Set(targets).size === targets.length) return targets;
+  throw new WorkspaceError(400, `send a task to members of this thread: ${members.join(', ')}`);
+}
 
 export class AgentManager extends EventEmitter {
   #runs = new Map(); // runKey (project/thread/agent) -> run
@@ -132,8 +108,10 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
-   * Start a task. Refused (409) while this thread or another thread in the same folder is working.
-   * A billed agent over the spending cap is paused instead, unless `overCapOnce`.
+   * Give the thread a task: for its one agent, or for the members it names (`to`, else its
+   * @mentions, else everyone). It starts at once, or waits behind that agent's own run and, where
+   * agents share the project folder, behind whoever works there. A billed agent over the spending
+   * cap is paused instead, unless `overCapOnce`.
    */
   async send(projectId, threadId, text, { overCapOnce = false, to } = {}) {
     const task = String(text ?? '').trim();
@@ -141,50 +119,27 @@ export class AgentManager extends EventEmitter {
     if (this.#closing) throw new WorkspaceError(503, 'the app is closing: send the task again after it restarts');
     const t = this.transcript(projectId, threadId);
     const members = membersOf(t.events[0]);
-    if (members.length > 1) return this.#sendTandem(projectId, threadId, t, task, { overCapOnce, to, members });
-    const agent = members[0];
-    const key = runKey(projectId, threadId, agent);
-    if (this.#runs.has(key)) throw new WorkspaceError(409, 'this thread is already working: wait for it or stop it');
-    const project = this.workspace.project(projectId);
-    if (!isDir(project.folder)) throw new WorkspaceError(409, `this project's folder is missing (${project.folder})`);
-    if ([...this.#runs.values()].some((r) => sameFolder(r.cwd, project.folder))) {
-      throw new WorkspaceError(409, 'another thread is already working in this project folder: one task per folder at a time');
-    }
-    this.#lane(agent);
-    if (!overCapOnce && this.#overCap(t, agent)) {
-      const cap = this.budget.maxUsd.toFixed(2);
-      t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${cap} spending cap is reached: raise the cap, or run this task anyway once`, task });
-      this.#emitStatus(projectId, threadId);
-      return { status: 'paused' };
-    }
-    t.append('user', task, { type: 'task' });
-    this.#begin(t, { key, projectId, threadId, agent, cwd: project.folder, branch: null, overCapOnce, task, taskAt: t.events.length - 1, prompt: task });
-    return { status: 'running' };
-  }
-
-  /** A task in a tandem thread: for the members it names (`to`, else its @mentions, else everyone), each queued behind its own runs. */
-  async #sendTandem(projectId, threadId, t, task, { overCapOnce, to, members }) {
-    const mentioned = mentionsIn(task, members);
-    const targets = to ?? (mentioned.length ? mentioned : members);
-    if (!Array.isArray(targets) || !targets.length || targets.some((a) => !members.includes(a)) || new Set(targets).size !== targets.length) {
-      throw new WorkspaceError(400, `send a task to members of this thread: ${members.join(', ')}`);
-    }
+    const solo = members.length === 1;
+    const targets = solo ? members : targetsOf(task, to, members);
     const project = this.workspace.project(projectId);
     if (!isDir(project.folder)) throw new WorkspaceError(409, `this project's folder is missing (${project.folder})`);
     for (const a of targets) this.#lane(a);
-    t.append('user', task, { type: 'task', to: targets });
+    const capped = new Set(overCapOnce ? [] : targets.filter((a) => this.#overCap(t, a)));
+    const paused = (agent) => t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${this.budget.maxUsd.toFixed(2)} spending cap is reached: raise the cap, or run this task anyway once`, task, ...(solo ? {} : { to: [agent] }) });
+    if (solo && capped.size) { // not in the thread yet: it stays in the message box for "Run anyway once"
+      paused(targets[0]);
+      this.#emitStatus(projectId, threadId);
+      return { status: 'paused' };
+    }
+    t.append('user', task, { type: 'task', ...(solo ? {} : { to: targets }) });
     const taskAt = t.events.length - 1;
     for (const agent of targets) {
-      if (!overCapOnce && this.#overCap(t, agent)) {
-        const cap = this.budget.maxUsd.toFixed(2);
-        t.append(agent, '', { type: 'agent:status', status: 'paused', reason: `the $${cap} spending cap is reached: raise the cap, or run this task anyway once`, task, to: [agent] });
-        continue;
-      }
-      this.#queue.push({ key: runKey(projectId, threadId, agent), projectId, threadId, agent, task, taskAt, overCapOnce });
+      if (capped.has(agent)) paused(agent);
+      else this.#queue.push({ key: runKey(projectId, threadId, agent), projectId, threadId, agent, task, taskAt, overCapOnce, solo });
     }
     await Promise.all(this.#pump()); // so the answer says what is running, not what is still being set up
     this.#emitStatus(projectId, threadId);
-    return { status: this.status(projectId, threadId), to: targets };
+    return { status: this.status(projectId, threadId), ...(solo ? {} : { to: targets }) };
   }
 
   /** Start every queued task whose agent is free (in order, one run per member); outside git, one run per folder. Settles when each start has. */
@@ -200,22 +155,24 @@ export class AgentManager extends EventEmitter {
     return starts;
   }
 
-  /** Where a queued task runs (its own worktree in a git repo, else the folder once it is free), then run it. */
+  /** Where a queued task runs (a lone agent in the folder; in a git repo each of several in its own worktree; the folder once it is free), then run it. */
   async #start(item) {
     const { projectId, threadId, agent } = item;
     await this.#cleaning.get(item.key); // never reuse a worktree that is being removed
     const project = this.workspace.project(projectId);
     let cwd = project.folder; let branch = null;
-    if (await this.git.gitRoot(project.folder)) ({ cwd, branch } = await this.git.ensureWorktree({ folder: project.folder, home: this.home, projectId, threadId, agent }));
+    if (item.solo) { /* works in the folder itself, on the branch the user has open */ } else if (await this.git.gitRoot(project.folder)) ({ cwd, branch } = await this.git.ensureWorktree({ folder: project.folder, home: this.home, projectId, threadId, agent }));
     else await this.#noticeNoBranch(projectId, threadId, project.folder);
     item.starting = false;
     if (!this.#queue.includes(item) || this.#closing) return; // stopped while its folder was being made
     if (!branch && [...this.#runs.values()].some((r) => sameFolder(r.cwd, cwd))) return; // waits for the folder: a run ending pumps again
     this.#queue.splice(this.#queue.indexOf(item), 1);
     const t = this.transcript(projectId, threadId);
+    const next = { key: item.key, projectId, threadId, agent, cwd, branch, overCapOnce: item.overCapOnce, task: item.task, taskAt: item.taskAt };
+    if (item.solo) { this.#begin(t, { ...next, prompt: item.task }); return; }
     const since = t.events.slice(0, item.taskAt).findLastIndex((e) => taskFor(e, agent)) + 1;
     const prompt = workPrompt({ task: item.task, from: item.from, diff: item.diff, peer: peerBlock(t.events, agent, { from: since }), folder: branch ? cwd : '' });
-    this.#begin(t, { key: item.key, projectId, threadId, agent, cwd, branch, overCapOnce: item.overCapOnce, task: item.task, taskAt: item.taskAt, prompt });
+    this.#begin(t, { ...next, prompt });
   }
 
   /** Once per thread: why a git folder gives the agents no branches of their own (a folder outside git is the expected way to take turns). */
@@ -239,10 +196,12 @@ export class AgentManager extends EventEmitter {
   }
 
   #begin(t, fields) {
-    const run = { ...fields, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
+    const run = { ...fields, id: crypto.randomUUID(), pace: new Pace(), moved: false, ranCommand: false, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
     this.#runs.set(run.key, run);
-    // in a tandem thread tasks can queue up mid-run: mark where this run starts and which task it answers (Grok's history reads it)
-    if (membersOf(t.events[0]).length > 1) t.append(run.agent, '', { type: 'agent:start', taskAt: run.taskAt });
+    // a task that waited has other events after it: mark where this run starts and which task it answers (Grok's history reads it)
+    if (membersOf(t.events[0]).length > 1 || run.taskAt !== t.events.length - 1) t.append(run.agent, '', { type: 'agent:start', taskAt: run.taskAt });
+    const undone = this.#undoneNote(t, run.agent);
+    if (undone) run.prompt = `${undone}\n\n${run.prompt ?? run.task}`;
     run.done = this.#drive(run, t, { task: run.task, ...this.#session(t, run.agent) });
     this.#emitStatus(run.projectId, run.threadId);
     return run;
@@ -318,10 +277,10 @@ export class AgentManager extends EventEmitter {
     return removal;
   }
 
-  /** Stop every run (the app is closing). Resolves once every process tree is gone. */
   /** Whether any agent run is going or queued (an approval waits inside a run). */
   get live() { return this.#runs.size > 0 || this.#queue.length > 0; }
 
+  /** Stop every run (the app is closing). Resolves once every process tree is gone. */
   async stopAll() {
     this.#closing = true; // before the snapshot, so a task sent while these stop can't slip past it
     for (const q of new Map(this.#queue.map((q) => [q.key, q])).values()) {
@@ -391,7 +350,7 @@ export class AgentManager extends EventEmitter {
       const run = this.#runs.get(i.agentKey);
       if (!run) return [];
       const alwaysLabel = ruleLabel(ruleFor(i.tool, i.input, run.cwd));
-      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, cwd: run.cwd, ts: i.ts, always: alwaysLabel !== null, alwaysLabel }];
+      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, ...(i.why ? { why: i.why } : {}), cwd: run.cwd, ts: i.ts, always: alwaysLabel !== null, alwaysLabel }];
     });
   }
 
@@ -408,6 +367,23 @@ export class AgentManager extends EventEmitter {
     if (!rule) return false;
     this.transcript(run.projectId, run.threadId).append(run.agent, '', { type: 'approval:rule', ...rule });
     return this.approvals.answer(id, 'allow');
+  }
+
+  /**
+   * Point a project at another folder. Refused while an agent works there, or while a worktree holds
+   * work that belongs to the old folder's repo. "Always" answers were about the old folder, so they are forgotten.
+   */
+  setFolder(projectId, folder) {
+    if ([...this.#runs.values(), ...this.#queue].some((r) => r.projectId === projectId)) throw new WorkspaceError(409, 'an agent is working in this project: stop it or wait, then change the folder');
+    this.workspace.project(projectId); // a bad or unknown id stops here, before it is used in a path
+    if (hasWorktrees(path.join(this.workspace.home, 'worktrees', projectId))) {
+      throw new WorkspaceError(409, 'agents have branches in the current folder, so this project has to stay there. Merge their work first, or add a new project for the other folder.');
+    }
+    const project = this.workspace.setFolder(projectId, folder);
+    for (const { id, kind } of this.workspace.listThreads(projectId, { limit: Infinity })) {
+      if (kind === 'work' && this.transcript(projectId, id).events.some((e) => e.meta?.type === 'approval:rule')) this.clearRules(projectId, id);
+    }
+    return project;
   }
 
   /** Forget the thread's "always" rules: later requests ask again. */
@@ -436,26 +412,95 @@ export class AgentManager extends EventEmitter {
     const tool = String(body?.tool_name ?? 'unknown');
     const input = body?.input && typeof body.input === 'object' ? body.input : {};
     const t = this.transcript(run.projectId, run.threadId);
-    const rule = this.#ruleMatch(t, tool, input, run.cwd);
+    const { folder, ask: asksAlways } = this.workspace.project(run.projectId);
+    const drive = isWholeDrive(folder);
+    if (drive && isEdit(tool)) {
+      t.append(run.agent, '', { type: 'approval:blocked', tool, path: editedFile(tool, input) ?? null, why: wholeDriveText(folder) });
+      return { behavior: 'deny', message: wholeDriveText(folder) };
+    }
+    const rule = matchingRule(t.events, tool, input, run.cwd);
     if (rule) {
       t.append(run.agent, '', { type: 'approval:auto', tool, input, rule }); // allowed by a rule, still in the thread
       return { behavior: 'allow', updatedInput: input };
     }
-    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId: body?.tool_use_id ?? null });
+    const toolUseId = body?.tool_use_id ?? null;
+    const why = asksAlways ? null : this.#whyAsk(run, tool, input, drive);
+    if (why === null && !asksAlways) {
+      t.append(run.agent, '', { type: 'approval:auto', auto: true, tool, toolUseId }); // the call itself is already in the thread
+      return { behavior: 'allow', updatedInput: input };
+    }
+    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId, ...(why ? { why } : {}) });
     const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
-    t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input });
+    t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input, ...(why ? { why } : {}) });
     const alwaysLabel = ruleLabel(ruleFor(tool, input, run.cwd));
-    this.emit('approval', { state: 'pending', id, ...where, tool, input, cwd: run.cwd, always: alwaysLabel !== null, alwaysLabel });
+    this.emit('approval', { state: 'pending', id, ...where, tool, input, ...(why ? { why } : {}), cwd: run.cwd, always: alwaysLabel !== null, alwaysLabel });
     this.#emitStatus(run.projectId, run.threadId);
     const onAbort = () => this.approvals.cancel(id, RUN_ENDED);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
     const d = await decision;
     signal?.removeEventListener('abort', onAbort);
+    if (d.behavior === 'allow') { try { this.#keepCopy(run, tool, input); } catch { /* the user allowed it: it just can't be undone */ } }
     t.append(run.agent, '', { type: 'approval:answer', approvalId: id, behavior: d.behavior, ...(d.behavior === 'deny' && d.message !== 'The user denied this in the hub.' ? { message: d.message } : {}) });
     this.emit('approval', { state: 'answered', id, ...where, behavior: d.behavior });
     this.#emitStatus(run.projectId, run.threadId);
     return d;
+  }
+
+  /** Auto: null when this call may run by itself, else why it has to ask. An edit only goes by itself once its old contents are safe. */
+  #whyAsk(run, tool, input, drive) {
+    if (drive && COMMANDS.has(tool)) return 'this project is a whole drive, so every command asks';
+    const lane = this.lanes?.get(run.agent);
+    const why = reviewCall({ tool, input, cwd: run.cwd, shell: lane?.shell, moved: run.moved });
+    if (why) return why;
+    try { this.#keepCopy(run, tool, input); return null; } catch (err) { return `it can't be undone: ${err.message}`; }
+  }
+
+  #undoStore(projectId, threadId) {
+    return new UndoStore({ dir: path.join(this.home, 'undo', projectId, threadId) });
+  }
+
+  /** Keep the old contents of a file about to be edited. In a worktree git already does. */
+  #keepCopy(run, tool, input) {
+    const file = editedFile(tool, input);
+    if (run.branch || typeof file !== 'string' || !file.trim()) return;
+    this.#undoStore(run.projectId, run.threadId).save(run.id, path.resolve(run.cwd, file));
+  }
+
+  /**
+   * The Claude lane's hook: an edit is about to happen, maybe one the user's own Claude settings allow.
+   * Deny it on a whole drive, send it to approve() when entwine would ask about it, else keep a copy.
+   */
+  beforeEdit(agentKey, body) {
+    const run = this.#runs.get(agentKey);
+    if (!run) return { behavior: 'deny', message: RUN_ENDED };
+    const { folder, ask: asksAlways } = this.workspace.project(run.projectId);
+    if (isWholeDrive(folder)) return { behavior: 'deny', message: wholeDriveText(folder) };
+    const file = [body?.input?.file_path, body?.input?.notebook_path].find((f) => typeof f === 'string' && path.isAbsolute(f));
+    const why = asksAlways ? 'every edit asks in this project' : this.#whyAsk(run, 'Write', { file_path: file }, false);
+    return why ? { behavior: 'ask', message: why } : { behavior: 'allow' };
+  }
+
+  /** Put back the files a finished run changed in the project folder. */
+  undo(projectId, threadId, runId) {
+    const t = this.transcript(projectId, threadId);
+    const ready = t.events.find((e) => e.meta?.type === 'undo:ready' && e.meta.run === runId);
+    if (!ready) throw new WorkspaceError(404, 'there is nothing to undo for that run');
+    if (t.events.some((e) => e.meta?.type === 'undo:done' && e.meta.run === runId)) throw new WorkspaceError(409, 'that run was already undone');
+    const { folder } = this.workspace.project(projectId);
+    if ([...this.#runs.values()].some((r) => sameFolder(r.cwd, folder))) throw new WorkspaceError(409, 'an agent is working in this folder: stop it or wait, then undo');
+    const store = this.#undoStore(projectId, threadId);
+    if (!store.files(runId).length) throw new WorkspaceError(410, `entwine no longer has its copies of that run's files (it keeps the last ${KEEP_RUNS} runs of a thread)`);
+    const result = store.undo(runId);
+    t.append('user', '', { type: 'undo:done', run: runId, agent: ready.author, ...result });
+    return result;
+  }
+
+  /** Told to the agent with its next task: what the user undid since it last ran. Its own memory says those edits are there. */
+  #undoneNote(t, agent) {
+    const since = t.events.findLastIndex((e) => e.author === agent && e.meta?.type === 'agent:end');
+    const files = t.events.slice(since + 1).filter((e) => e.meta?.type === 'undo:done' && e.meta.agent === agent).flatMap((e) => [...e.meta.restored, ...e.meta.removed]);
+    return files.length ? `Note from entwine: the user undid your earlier changes to ${[...new Set(files)].join(', ')}. Those files are back as they were before.` : '';
   }
 
   #row(project, th, agent) {
@@ -474,27 +519,16 @@ export class AgentManager extends EventEmitter {
       const call = since.findLast((e) => e.meta?.type === 'tool:call');
       step = call ? stepText(call.meta.name, call.meta.input) : 'thinking';
     }
-    const reason = live ? undefined : ev.findLast((e) => e.meta?.type === 'agent:status')?.meta.reason;
+    const { reason, kind } = (live ? null : ev.findLast((e) => e.meta?.type === 'agent:status')?.meta) ?? {};
     return {
       project: project.id, projectName: project.name, thread: th.id, title: th.title, agent,
-      status, ...(reason ? { reason } : {}), step,
+      status, ...(reason ? { reason } : {}), ...(kind ? { kind } : {}), step,
       files: [...new Set(since.filter((e) => e.meta?.type === 'file:change').map((e) => e.meta.path))],
       costUsd: ev.reduce((sum, e) => sum + (e.meta?.type === 'agent:end' ? Number(e.meta.costUsd) || 0 : 0), 0),
       costUnknown: ev.some((e) => e.meta?.type === 'agent:end' && e.meta.costUnknown === true), // xAI gave no price or no usage for a call
       billed: ev.findLast((e) => e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed ?? null, // false: a plan, not money
       pending: pending.length, mtime: th.mtime,
     };
-  }
-
-  /** The thread's rule covering this request (rules since the latest clear), or undefined. */
-  #ruleMatch(t, tool, input, cwd) {
-    const want = ruleFor(tool, input, cwd);
-    if (!want) return undefined;
-    const from = t.events.findLastIndex((e) => e.meta?.type === 'approval:rules-cleared');
-    return t.events.slice(from + 1)
-      .filter((e) => e.meta?.type === 'approval:rule' && e.meta.tool === want.tool)
-      .map((e) => (want.tool === 'Bash' ? { tool: 'Bash', command: e.meta.command } : { tool: e.meta.tool, under: e.meta.under }))
-      .find((r) => (want.tool === 'Bash' ? r.command === want.command : typeof r.under === 'string' && inside(r.under, want.under)));
   }
 
   /** The session `agent` continues here: its latest session:new, else the header's; resumed once a run of it got started. */
@@ -570,8 +604,10 @@ export class AgentManager extends EventEmitter {
     return { from: run.agent, ...next, diff, ...(diffError ? { diffError } : {}) };
   }
 
-  /** Queue a hand-off, unless the limits (or the teammate's lane, or the cap) say the user must decide first. */
-  /** `skipGuard`: the user let the chain go on; `overCapOnce`: the user answered a pause at the cap, so this one runs past it. */
+  /**
+   * Queue a hand-off, unless the limits (or the teammate's lane, or the cap) say the user must decide first.
+   * `skipGuard`: the user let the chain go on; `overCapOnce`: the user answered a pause at the cap, so this one runs past it.
+   */
   #handOff(run, t, next, { skipGuard = false, overCapOnce = false } = {}) {
     if (this.#closing) return;
     const meta = { from: next.from, to: next.to, request: next.request, ...(next.auto ? { auto: true } : {}), ...(next.diffError ? { diffError: next.diffError } : {}) };
@@ -632,11 +668,12 @@ export class AgentManager extends EventEmitter {
   /** One process: stream its events into the thread. */
   async #once(run, t, { task, sessionId, resume }) {
     const capped = Number.isFinite(this.budget.maxUsd) && !run.overCapOnce; // "run this task anyway once" spends past the cap
+    const undo = this.#undoStore(run.projectId, run.threadId);
     run.handle = this.#lane(run.agent).runTask({
       cwd: run.cwd, sessionId, resume, model: null, prompt: run.prompt ?? task,
       approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
       ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
-      budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped },
+      budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped, maxUsd: capped && this.#billed.get(run.agent) !== false ? this.#share(run) : null },
       history: historyFrom(t.events.slice(0, run.startAt), run.agent, { current: run.taskAt }), // everything before this run but its own task
     });
     if (run.stopReason) run.handle.stop();
@@ -652,10 +689,22 @@ export class AgentManager extends EventEmitter {
         t.append(run.agent, e.text, { type: 'tool:result', toolUseId: e.toolUseId, isError: e.isError });
         const call = calls.get(e.toolUseId);
         const file = call?.input?.file_path ?? call?.input?.notebook_path;
-        if (!e.isError && FILE_TOOLS.has(call?.name) && file) t.append(run.agent, '', { type: 'file:change', path: file, tool: call.name });
+        const changed = Boolean(!e.isError && isEdit(call?.name) && file);
+        if (changed) {
+          t.append(run.agent, '', { type: 'file:change', path: file, tool: call.name });
+          undo.seal(run.id, path.resolve(run.cwd, file));
+        }
+        if (COMMANDS.has(call?.name)) run.ranCommand = true;
+        if (COMMANDS.has(call?.name) && this.lanes?.get(run.agent)?.keepsFolder && /\b(cd|chdir|pushd|popd|Set-Location|sl)\b/i.test(String(call.input?.command))) run.moved = true;
+        const circling = run.pace.step({ name: call?.name ?? '', input: call?.input, text: e.text, changed });
+        if (circling && !out.paused && !run.stopReason) {
+          out.paused = circling; out.pauseKind = 'check';
+          this.approvals.denyAll(run.key, RUN_ENDED);
+          run.handle.stop()?.catch?.(() => {}); // not awaited: its last events are still to be read here
+        }
       } else if (e.type === 'hook') t.append(run.agent, '', { type: 'hook', name: e.name, event: e.event, outcome: e.outcome });
       else if (e.type === 'cost') this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed }); // as it is spent, so the cap sees it mid-run
-      else if (e.type === 'paused') out.paused = String(e.reason ?? 'paused').slice(0, REASON_CAP);
+      else if (e.type === 'paused') { out.paused ??= String(e.reason ?? 'paused').slice(0, REASON_CAP); out.pauseKind ??= e.kind; }
       else if (e.type === 'turn:end') {
         out.end = e;
         if (!e.recorded) this.budget.record(run.agent, { costUsd: e.costUsd, billed: e.billed });
@@ -666,13 +715,33 @@ export class AgentManager extends EventEmitter {
     return out;
   }
 
+  /** The run is over: the files it changed in the project folder that can be put back. */
+  #changedFiles(run) {
+    try {
+      const store = this.#undoStore(run.projectId, run.threadId);
+      // what changed after an edit landed was the run's own command (a formatter, a build) if it ran any, else the user
+      store.sealAll(run.id, { onlyOpen: !run.ranCommand });
+      return store.files(run.id);
+    } catch { return []; }
+  }
+
+  /** What is left of the cap, for a lane that takes its limit when it starts; shared equally with the others like it now running. */
+  #share(run) {
+    const others = [...this.#runs.values()].filter((r) => r !== run && this.lanes?.get(r.agent)?.capsAtStart).length;
+    return Math.max(MIN_BUDGET, Math.round(((this.budget.maxUsd - this.budget.spent) / (others + 1)) * 100) / 100);
+  }
+
   #finish(run, t, out, next = null) {
     this.approvals.denyAll(run.key, run.stopReason === 'app' ? APP_CLOSED : RUN_ENDED);
     this.#runs.delete(run.key); // the run's bridge token dies with it
     const end = out.end;
+    const files = this.#changedFiles(run);
+    if (files.length) t.append(run.agent, '', { type: 'undo:ready', run: run.id, files });
     t.append(run.agent, '', { type: 'agent:end', costUsd: end?.costUsd ?? 0, ...(end?.costUnknown ? { costUnknown: true } : {}), billed: end?.billed ?? run.billed ?? null, numTurns: end?.numTurns ?? 0, isError: Boolean(end?.isError), started: Boolean(out.started) });
     const { status, reason } = this.#outcome(run, out);
-    const resend = status === 'paused' ? { task: run.task } : {}; // "Run anyway once" sends it again
+    const tandem = membersOf(t.events[0]).length > 1 ? { to: [run.agent] } : {};
+    // at the cap "Run anyway once" sends the task again; a run stopped for going in circles is told to go on
+    const resend = status !== 'paused' ? {} : out.pauseKind === 'check' ? { task: CONTINUE, kind: 'check', ...tandem } : { task: run.task, ...tandem };
     t.append(run.agent, '', { type: 'agent:status', status, ...(reason ? { reason } : {}), ...resend });
     if (next && status === 'idle' && !run.stopReason) this.#handOff(run, t, next);
     this.#emitStatus(run.projectId, run.threadId);

@@ -100,6 +100,8 @@ export class ClaudeCodeProvider {
       child.on('error', reject);
       child.on('close', (code) => resolve(code));
     });
+    exited.catch(() => {}); // when the lines below throw first, nobody is left to hear it
+    child.stdin.on('error', () => {}); // it may quit before reading its prompt: its exit code says why
     child.stdin.end(input);
 
     let sawText = false;

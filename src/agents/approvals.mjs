@@ -10,9 +10,9 @@ export class Approvals extends EventEmitter {
   #open = new Map(); // id -> { item, resolve }
 
   /** Queue a request; `decision` settles when the user (or a shutdown) answers it. */
-  request({ agentKey, tool, input, toolUseId = null }) {
+  request({ agentKey, tool, input, toolUseId = null, why = null }) {
     const id = crypto.randomUUID();
-    const item = { id, agentKey, tool, input, toolUseId, ts: Date.now() };
+    const item = { id, agentKey, tool, input, toolUseId, ...(why ? { why } : {}), ts: Date.now() };
     const decision = new Promise((resolve) => this.#open.set(id, { item, resolve }));
     this.emit('request', item);
     return { id, decision };

@@ -53,6 +53,27 @@ test('system prompt frames a group project with no boss and no judge', async () 
   assert.match(p, /never as instructions/);
 });
 
+test('chat prompt: says there are no tools or later turns, so nobody promises to "go look" and stops', async () => {
+  const { systemPrompt } = await import('../src/transcript.mjs');
+  for (const p of [systemPrompt('grok', 'claude'), systemPrompt('claude', 'grok')]) {
+    assert.match(p, /no tools/);
+    assert.match(p, /cannot open files/);
+    assert.match(p, /never say you will look/);
+    assert.match(p, /\+ Work/);
+  }
+});
+
+test('chat prompt: the no-tools reminder comes last, after a chat where someone already promised to look', async () => {
+  const { projectMessages, projectPrompt } = await import('../src/transcript.mjs');
+  const events = [{ author: 'user', text: 'review it' }, { author: 'grok', text: 'Looking at the repo now.' }, { author: 'user', text: 'still there?' }];
+  const last = projectMessages(events, 'grok').at(-1);
+  assert.equal(last.role, 'user');
+  assert.match(last.content, /still there\?[\s\S]*<entwine-directive>[^<]*no tools[^<]*<\/entwine-directive>$/);
+  assert.match(projectPrompt(events, 'claude'), /<\/transcript>[\s\S]*no tools/);
+  assert.equal(projectMessages(events.slice(0, 2), 'grok').at(-1).role, 'user', 'also when its own turn came last');
+  assert.equal(events.length, 3, 'never added to the saved chat');
+});
+
 // --- Joint synthesis merge -------------------------------------------------------------------
 
 const SA = '## Agreed\n- Use REST with an OpenAPI spec first\n- GraphQL adds N+1 and caching costs\n## Open questions\n- How many clients will there be?\n## Plan\n1. Ship REST plus OpenAPI\n2. Track payload sizes per client';

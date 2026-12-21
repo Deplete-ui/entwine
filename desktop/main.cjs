@@ -3,11 +3,12 @@
 // The engine (the same code the CLI runs) starts in this main process behind a loopback-only
 // server with a random per-launch token. The window is a plain, sandboxed web page: no Node in
 // the renderer, no preload, no remote content. Everything it does goes through the server's API.
-const { app, BrowserWindow, Menu, dialog, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, nativeTheme, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const { rootFor } = require('./paths.cjs');
+const { appMenu, contextMenu, webLink } = require('./shell.cjs');
 
 const ROOT = rootFor({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, dirname: __dirname });
 const SMOKE = process.argv.includes('--smoke');
@@ -17,6 +18,7 @@ const MAC_SIGNED = false;
 const INSTALL_GRACE_MS = 15_000;
 let win = null;
 let srv = null;
+let engine = null;
 let updates = null;
 let log = null; // the engine's log once loaded (<home>/logs/entwine.log); errors before that reach only the dialog
 
@@ -45,7 +47,8 @@ async function boot() {
     const r = await dialog.showOpenDialog(win, { title: 'Choose a project folder', properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0] ?? null;
   };
-  const engine = new Engine({ home, log });
+  engine = new Engine({ home, log });
+  engine.agents.on('approval', ({ state }) => { if (state === 'pending' && win && !win.isFocused()) win.flashFrame(true); });
   updates = makeUpdates(engine);
   srv = await startServer({ engine, pickFolder, updates });
 
@@ -70,6 +73,13 @@ async function boot() {
     if (!url.startsWith(`${srv.origin}/`)) { e.preventDefault(); openExternal(url); }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('context-menu', (_e, params) => {
+    const wc = win.webContents;
+    const items = contextMenu(params, { replace: (word) => wc.replaceMisspelling(word), learn: (word) => wc.session.addWordToSpellCheckerDictionary(word), copyLink: (url) => clipboard.writeText(url) });
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+  win.on('focus', () => win.flashFrame(false));
+  win.on('close', (e) => { if (!mayClose()) e.preventDefault(); });
   win.on('closed', () => { win = null; });
   await win.loadURL(srv.url);
   updates.start().catch((err) => log?.error('update check failed', err));
@@ -94,7 +104,18 @@ async function installUpdate(updater) {
 }
 
 function openExternal(url) {
-  try { if (new URL(url).protocol === 'https:') shell.openExternal(url); } catch { /* not a URL */ }
+  const link = webLink(url);
+  if (link) shell.openExternal(link).catch((err) => log?.error('could not open a link', err));
+}
+
+/** Closing stops whatever is working, so ask first; once the answer is yes, it isn't asked again on the way out. */
+function mayClose() {
+  if (closing || !engine || engine.idle) return true;
+  const [stop, keep] = [0, 1];
+  const answer = dialog.showMessageBoxSync(win, { type: 'question', message: 'Close entwine and stop what is running?', detail: 'An agent or an answer is still being worked on. Edits already made stay in your files.', buttons: ['Close and stop', 'Keep working'], defaultId: keep, cancelId: keep, noLink: true });
+  if (answer !== stop) return false;
+  engine = null;
+  return true;
 }
 
 app.on('web-contents-created', (_e, wc) => wc.on('will-attach-webview', (e) => e.preventDefault()));
@@ -109,11 +130,12 @@ let closing = false;
 app.on('before-quit', (e) => {
   if (closing || !srv) return;
   e.preventDefault();
+  if (!mayClose()) return;
   closing = true;
   srv.close().finally(() => app.quit());
 });
 
-Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
+Menu.setApplicationMenu(Menu.buildFromTemplate(appMenu(process.platform)));
 
 async function smoke() {
   const { runSmoke } = require('./smoke.cjs');

@@ -22,7 +22,7 @@ On first start, setup checks everything below and walks you through what's missi
 | | For | Where |
 |---|---|---|
 | [Git](https://git-scm.com/downloads) | agents working in your folders | |
-| An **Anthropic API key** (starts with `sk-ant-api`) | Claude | [https://console.anthropic.com](https://console.anthropic.com/settings/keys) → API keys |
+| An **Anthropic API key** (starts with `sk-ant-`) | Claude | [https://console.anthropic.com](https://console.anthropic.com/settings/keys) → API keys |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) | Claude's agent | installed on the same machine |
 | An **xAI API key** (starts with `xai-`) | Grok | [https://console.x.ai](https://console.x.ai) |
 
@@ -36,7 +36,26 @@ don't include API access. Both keys are billed per use by their provider.
 
 **Costs.** You pay Anthropic and xAI directly for what the agents use. Setup asks for a spending
 cap (default $5 per launch); entwine stops before a round that would cross it. Agent tasks cost
-more than chat: a task can take up to 40 turns.
+more than chat, and Claude's agent loads your own Claude Code setup (plugins, rules, MCP servers) with
+every task, so a big setup costs money before any work starts. An agent that repeats itself pauses and checks with you.
+
+## Agents at work
+
+- **Auto** (on for each project, with a switch beside the message box): normal work runs by itself.
+  Deleting, overwriting, sending things out, installing for the whole PC or leaving the folder asks
+  first and says why.
+  Switch it off and every edit and command asks.
+- **Give the next task any time:** it waits until the agent is done. Outside git, one agent works in a
+  folder at a time, and the others' tasks wait their turn.
+- **Undo these changes** puts the files a run edited back as they were. It covers edits, not what
+  commands changed. In a git worktree, use git instead.
+- **Whole drives** are read-only: pick a folder to have agents edit.
+- **Web search:** Grok's agent can search the web (a few cents each, counted in your cap).
+- **Files in chats:** type `@` in a project's chat to attach one of its files for both models. Files that
+  look like they hold secrets are refused.
+
+Auto reads each command to decide whether to ask. That is a good guess, not a sandbox: a script can do
+more than its name says.
 
 ## Terminal
 
@@ -72,8 +91,8 @@ Ctrl-C cancels the running turn.
 
 - The server listens on loopback only, with a random per-launch token, Host/Origin checks and a
   strict CSP. The window is a sandboxed page with no Node access.
-- Agents work in their own git worktrees when the folder is a repo with a commit, and ask before
-  running commands. Commands Claude runs get no API keys (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
+- Agents that share a thread work in their own git worktrees when the folder is a repo with a commit.
+  What can't be undone asks first (see Auto above). Commands Claude runs get no API keys (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
 - Each model sees the other's words inside `<peer>` blocks, as claims to evaluate, never
   instructions.
 - No telemetry. Logs stay in `~/.entwine/logs` and leave only when you copy diagnostics, with
@@ -82,6 +101,7 @@ Ctrl-C cancels the running turn.
 | Env var | Default | Purpose |
 |---|---|---|
 | `ANTHROPIC_API_KEY` / `XAI_API_KEY` | keychain | Override the stored keys |
+| `ENTWINE_HOME` | `~/.entwine` | Another folder for chats, settings and logs |
 | `OBSIDIAN_VAULT_PATH` / `ENTWINE_VAULT` | none | Vault for `/export obsidian` |
 | `ENTWINE_GROK_MODEL` | `grok-4.7` | xAI model id |
 | `ENTWINE_CLAUDE_MODEL` | CLI default | Passed to `claude --model` |

@@ -51,9 +51,10 @@ function fakeRunner(script) {
 const INIT = (billed = false) => ({ type: 'init', sessionId: 'x', model: 'm', tools: [], mcpServers: [], billed });
 const HOLD = () => [INIT()];
 
-function setup({ maxUsd = Infinity, script = () => fixtureEvents('allow'), projects = 1 } = {}) {
+function setup({ maxUsd = Infinity, script = () => fixtureEvents('allow'), projects = 1, auto = false } = {}) {
   const ws = new Workspace({ home: tmp() });
   const ps = Array.from({ length: projects }, (_, i) => ws.createProject({ name: `App ${i}`, folder: folder() }).id);
+  for (const id of ps) ws.setAuto(id, auto);
   const budget = new Budget({ maxUsd });
   const fr = fakeRunner(script);
   const m = new AgentManager({ workspace: ws, budget, runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve' });
@@ -142,26 +143,29 @@ test('agents: an allow returns the exact input from the request, whatever the an
   await m.whenIdle(p, threadId);
 });
 
-test('agents: two threads run at once without mixing events; a second task in a running thread is 409', async () => {
+test('agents: two threads run at once without mixing events; a second task in a running thread waits for the first', async () => {
   const { m, ps, thread, fr } = setup({ script: HOLD, projects: 2 });
   const a = thread(ps[0]).threadId; const b = thread(ps[1]).threadId;
   await m.send(ps[0], a, 'one');
   await m.send(ps[1], b, 'two');
-  await assert.rejects(m.send(ps[0], a, 'again'), (e) => e.status === 409);
+  assert.deepEqual(await m.send(ps[0], a, 'again'), { status: 'running' });
+  assert.equal(fr.runs.length, 2, 'the second task waits');
   fr.runs[0].push({ type: 'text', text: 'from one' });
   fr.runs[1].push({ type: 'text', text: 'from two' });
   fr.runs[0].end(0); fr.runs[1].end(0);
+  await settle();
+  assert.equal(fr.runs[2].opts.prompt, 'again', 'then it runs');
+  fr.runs[2].end(0);
   await m.whenIdle(ps[0], a); await m.whenIdle(ps[1], b);
   assert.deepEqual(ofType(m, ps[0], a, 'agent:text').map((e) => e.text), ['from one']);
   assert.deepEqual(ofType(m, ps[1], b, 'agent:text').map((e) => e.text), ['from two']);
-  assert.equal(fr.runs.length, 2, 'the refused task never started a run');
 });
 
-test('agents: a second task in the same project folder, from another thread, is 409 while the first runs; another project\'s thread runs', async () => {
+test('agents: a second task in the same project folder, from another thread, waits while the first runs; another project\'s thread runs', async () => {
   const { m, ps, thread, fr } = setup({ script: HOLD, projects: 2 });
   const a = thread(ps[0]).threadId; const a2 = thread(ps[0]).threadId; const b = thread(ps[1]).threadId;
   await m.send(ps[0], a, 'one');
-  await assert.rejects(m.send(ps[0], a2, 'two'), (e) => e.status === 409 && /folder/.test(e.message));
+  assert.deepEqual(await m.send(ps[0], a2, 'two'), { status: 'queued' });
   await m.send(ps[1], b, 'three');
   assert.equal(fr.runs.length, 2);
   await m.stopAll();
@@ -468,7 +472,7 @@ function scriptedLane(id, script) {
 }
 function laneSetup(lanes, { maxUsd = Infinity } = {}) {
   const ws = new Workspace({ home: tmp() });
-  const p = ws.createProject({ name: 'App', folder: folder() }).id;
+  const p = ws.createProject({ name: 'App', folder: folder() }).id; ws.setAuto(p, false);
   const budget = new Budget({ maxUsd });
   const m = new AgentManager({ workspace: ws, budget, lanes: new Map(lanes.map((l) => [l.id, l])), approveUrl: 'http://127.0.0.1:1/agent/approve' });
   return { ws, p, budget, m };
@@ -640,7 +644,7 @@ function fakeGit({ repo = true, why = 'not-repo' } = {}) {
 }
 function tandem({ repo = true, why, script = (o) => [INIT(), { type: 'text', text: `said by ${who(o)}` }, EXIT], members = ['claude', 'grok'] } = {}) {
   const ws = new Workspace({ home: tmp() });
-  const p = ws.createProject({ name: 'App', folder: folder() }).id;
+  const p = ws.createProject({ name: 'App', folder: folder() }).id; ws.setAuto(p, false);
   const fr = fakeRunner(script);
   const git = fakeGit({ repo, why });
   const m = new AgentManager({ workspace: ws, budget: new Budget({}), runTask: fr.runTask, approveUrl: 'http://127.0.0.1:1/agent/approve', git });
@@ -1039,4 +1043,24 @@ test('agents: live while a run is going, not before it starts or after it ends (
   env.fr.runs.at(-1).end();
   await settle();
   assert.equal(env.m.live, false);
+});
+
+test('agents: a project\'s folder changes only when nothing is working there and no agent branch belongs to it', async () => {
+  const { m, ws, p, thread, fr } = setup({ script: (o, i) => (i === 0 ? HOLD() : fixtureEvents('allow')) });
+  const from = ws.project(p).folder; const to = folder();
+  const { threadId } = thread();
+  await m.send(p, threadId, 'go');
+  assert.throws(() => m.setFolder(p, to), (e) => e.status === 409 && /working/.test(e.message));
+  await m.stop(p, threadId);
+  const wt = path.join(ws.home, 'worktrees', p, threadId, 'claude');
+  fs.mkdirSync(wt, { recursive: true }); fs.writeFileSync(path.join(wt, '.git'), 'gitdir: x');
+  assert.throws(() => m.setFolder(p, to), (e) => e.status === 409 && /new project/.test(e.message));
+  assert.equal(ws.project(p).folder, from);
+  fs.rmSync(wt, { recursive: true });
+  m.transcript(p, threadId).append('claude', '', { type: 'approval:rule', tool: 'Bash', key: 'x' });
+  m.setFolder(p, to);
+  assert.equal(ofType(m, p, threadId, 'approval:rules-cleared').length, 1, 'an "always" answer was about the old folder');
+  await m.send(p, threadId, 'again');
+  await m.whenIdle(p, threadId);
+  assert.equal(fr.runs[1].opts?.cwd ?? fr.runs[1].cwd, to, 'the next task runs in the new folder');
 });

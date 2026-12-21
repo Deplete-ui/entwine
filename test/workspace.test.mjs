@@ -176,3 +176,25 @@ test('workspace: a tandem work thread lists its members, one session each, and a
   const solo = ws.newWorkThread(p.id, { agents: ['grok'] });
   assert.deepEqual(JSON.parse(fs.readFileSync(solo.file, 'utf8').split('\n')[0]).meta, { kind: 'work', agent: 'grok', sessionId: solo.sessionId }, 'a solo thread keeps its old header');
 });
+
+test('workspace: a project can be pointed at another folder, keeping its id, name and threads', () => {
+  const home = tmp(); const ws = new Workspace({ home }); const to = folder();
+  ws.createProject({ name: 'My App', folder: folder() });
+  const { threadId } = ws.newThreadFile('my-app');
+  assert.equal(ws.setFolder('my-app', to).folder, to);
+  const saved = new Workspace({ home });
+  assert.deepEqual([saved.project('my-app').name, saved.project('my-app').folder], ['My App', to]);
+  assert.deepEqual(saved.listThreads('my-app').map((t) => t.id), [threadId]);
+  for (const bad of ['relative/dir', path.join(tmp(), 'nope'), '', undefined]) assert.equal(status(() => ws.setFolder('my-app', bad)), 400);
+  assert.equal(status(() => ws.setFolder('chats', to)), 400);
+  assert.equal(status(() => ws.setFolder('nope', to)), 404);
+  assert.equal(ws.project('my-app').folder, to);
+});
+
+test('workspace: a project on a whole drive is flagged', () => {
+  const ws = new Workspace({ home: tmp() });
+  ws.createProject({ name: 'Drive', folder: path.parse(os.tmpdir()).root });
+  ws.createProject({ name: 'Fine', folder: folder() });
+  const flag = (id) => ws.listProjects().find((p) => p.id === id).wholeDrive;
+  assert.deepEqual([flag('drive'), flag('fine')], [true, false]);
+});

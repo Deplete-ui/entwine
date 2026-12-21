@@ -19,11 +19,18 @@ const TOOL = {
   },
 };
 
+/** Called by the hook in claude-agent.mjs, never by the model. */
+const BEFORE_EDIT = {
+  name: 'before_edit',
+  description: 'Internal to entwine: its own hook calls this before an edit. Never call it.',
+  inputSchema: { type: 'object', properties: { file_path: { type: 'string' }, notebook_path: { type: 'string' } } },
+};
+
 const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
 const deny = (message) => ({ behavior: 'deny', message });
 
 /** POST to the hub and wait as long as the user takes: node:http has no headers timeout (fetch does, 300 s). */
-function askHub(args) {
+function askHub(args, { needsInput = true } = {}) {
   return new Promise((resolve) => {
     if (!URL_ || !TOKEN) return resolve(deny('entwine hub approval is not configured for this run.'));
     const body = JSON.stringify(args);
@@ -38,6 +45,7 @@ function askHub(args) {
         if (res.statusCode !== 200) return resolve(deny(`entwine hub refused the approval request (${res.statusCode}).`));
         let d;
         try { d = JSON.parse(text); } catch { return resolve(deny('entwine hub sent an unreadable answer.')); }
+        if (!needsInput && ['allow', 'ask'].includes(d?.behavior)) return resolve({ behavior: d.behavior, message: d.message });
         if (d?.behavior === 'allow' && d.updatedInput && typeof d.updatedInput === 'object') return resolve({ behavior: 'allow', updatedInput: d.updatedInput });
         if (d?.behavior === 'deny') return resolve(deny(String(d.message || 'Denied in the entwine hub.')));
         return resolve(deny('entwine hub sent an answer that is neither allow nor deny.'));
@@ -54,8 +62,13 @@ async function handle(m) {
   if (m.method === 'initialize') {
     return send({ id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'hub', version: '1' } } });
   }
-  if (m.method === 'tools/list') return send({ id: m.id, result: { tools: [TOOL] } });
+  if (m.method === 'tools/list') return send({ id: m.id, result: { tools: [TOOL, BEFORE_EDIT] } });
   if (m.method === 'tools/call') {
+    if (m.params?.name === BEFORE_EDIT.name) {
+      const d = await askHub({ hook: BEFORE_EDIT.name, input: m.params.arguments ?? {} }, { needsInput: false });
+      const out = d.behavior === 'allow' ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: d.behavior, permissionDecisionReason: d.message } }; // allow: no say, so Claude Code asks or not as usual
+      return send({ id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(out) }] } });
+    }
     if (m.params?.name !== 'approve') return send({ id: m.id, error: { code: -32602, message: `unknown tool ${m.params?.name}` } });
     const decision = await askHub(m.params.arguments ?? {});
     return send({ id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(decision) }] } });

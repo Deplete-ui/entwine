@@ -37,3 +37,13 @@ test('repo: CI tests every OS on Node 22 and 24, with no secrets', () => {
   assert.match(ci, /git config --global user\.email/, 'worktree tests commit');
   assert.doesNotMatch(ci, /secrets\./);
 });
+
+test('release: this version has its own notes in CHANGELOG.md; a version without any stops the release', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const script = fileURLToPath(new URL('../scripts/release-notes.mjs', import.meta.url));
+  const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const run = (v) => spawnSync(process.execPath, [script, v], { encoding: 'utf8' });
+  assert.match(run(version).stdout, /^\*\*New\*\*/);
+  assert.equal(run('9.9.9').status, 1);
+});

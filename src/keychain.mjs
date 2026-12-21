@@ -18,6 +18,20 @@ const LEGACY_SERVICE = 'duet'; // LEGACY: where duet stored keys; moved to SERVI
 export const KEYS = { xai: 'XAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The Anthropic key in pasted text (often a snippet holding it). Only the kinds that can't work here are refused: Anthropic judges the rest. */
+function anthropicKey(text) {
+  const [key, after] = /(sk-ant-[\w-]*)(.?)/.exec(text)?.slice(1) ?? [];
+  if (!key) {
+    if (text.startsWith('xai-')) return { error: 'That is an xAI key: paste it in the Grok key field.' };
+    const what = /[\s={]/.test(text) ? 'That looks like a command or code with no key in it.' : 'That is not an Anthropic API key.';
+    return { error: `${what} The key is one long line starting with "sk-ant-", shown once when you create it at console.anthropic.com, API keys.` };
+  }
+  if (/[.…*•]/.test(after)) return { error: 'That is the shortened form of the key. The full one is shown once, when you create it: create a new key at console.anthropic.com, API keys, and use its copy button.' };
+  if (key.startsWith('sk-ant-oat')) return { error: 'That is a Claude subscription token (from `claude setup-token`); entwine needs a Console API key: create one at console.anthropic.com, API keys.' };
+  if (key.startsWith('sk-ant-admin')) return { error: 'That is an Anthropic admin key, which cannot run Claude; create a regular API key at console.anthropic.com, API keys.' };
+  return { value: key };
+}
+
 /**
  * A pasted key, trimmed (and unquoted), checked for being the right kind for `name`.
  * Returns { value, warning? } or { error } with what to do instead.
@@ -26,13 +40,7 @@ export function validateKey(name, raw) {
   if (!KEYS[name]) return { error: `unknown key "${name}" (known: ${Object.keys(KEYS).join(', ')})` };
   const value = String(raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
   if (!value) return { error: 'empty key' };
-  if (name === 'anthropic') {
-    if (value.startsWith('xai-')) return { error: 'That is an xAI key: paste it in the Grok key field.' };
-    if (/^sk-ant-oat/.test(value)) return { error: 'That is a Claude subscription token (from `claude setup-token`); entwine needs a Console API key: create one at console.anthropic.com, API keys.' };
-    if (/^sk-ant-admin/.test(value)) return { error: 'That is an Anthropic admin key, which cannot run Claude; create a regular API key at console.anthropic.com, API keys.' };
-    if (!/^sk-ant-api/.test(value)) return { error: 'Anthropic API keys start with "sk-ant-api"; create one at console.anthropic.com, API keys.' };
-    return { value };
-  }
+  if (name === 'anthropic') return anthropicKey(value);
   if (value.startsWith('sk-ant-')) return { error: 'That is an Anthropic key: paste it in the Claude key field.' };
   if (UUID.test(value)) return { error: 'That is a key ID, not the secret key. The secret starts with "xai-" and is shown once, when you create the key at console.x.ai.' };
   if (!value.startsWith('xai-')) return { value, warning: 'xAI secret keys start with "xai-"; stored it anyway.' };
@@ -93,8 +101,6 @@ export class Keychain {
     this.run = run; // (cmd, args, input) -> { status, stdout, stderr, error }; injectable for tests
   }
 
-
-
   #win(op, name, input, service = SERVICE) {
     const file = path.join(os.tmpdir(), `entwine-cred-${process.pid}.ps1`);
     fs.writeFileSync(file, WIN_SCRIPT); // code only, never the secret
@@ -105,8 +111,11 @@ export class Keychain {
     }
   }
 
-  /** Is a usable backend installed? Returns null if yes, else a human-readable reason. */
+  #usable = false;
+
+  /** Is a usable backend installed? Returns null if yes, else a human-readable reason. A yes is remembered: asking starts a program, and every thread change asks. */
   unavailable() {
+    if (this.#usable) return null;
     const probe = {
       'macos-keychain': () => this.run('security', ['help'], ''),
       'linux-secret-service': () => this.run('secret-tool', ['--version'], ''),
@@ -119,6 +128,7 @@ export class Keychain {
         'windows-credential-manager': '`powershell.exe` not found',
       }[this.backend];
     }
+    this.#usable = !probe.error;
     return null;
   }
 

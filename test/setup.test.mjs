@@ -198,10 +198,11 @@ test('setup: someone already using entwine is not sent through setup; a cap from
   } finally { if (prev === undefined) delete process.env.ENTWINE_MAX_USD; else process.env.ENTWINE_MAX_USD = prev; }
 });
 
-test('setup: the banner is for what broke (agents, git, cap), not a chat-only user with no project', () => {
-  const s = evaluateSetup({ ...base, project: null, done: true });
-  assert.equal(s.ready, false);
-  assert.equal(setupBannerHtml(s), '');
+test('setup: the banner is for what broke (agents, git), not a chat-only user with no project, or one who set no cap', () => {
+  for (const s of [evaluateSetup({ ...base, project: null, done: true }), evaluateSetup({ ...base, maxUsd: null, done: true })]) {
+    assert.equal(s.ready, false);
+    assert.equal(setupBannerHtml(s), '');
+  }
 });
 
 test('setup: Check again looks for the Claude CLI afresh, so one installed after launch is found', async () => {
@@ -244,4 +245,52 @@ test('update: the banner offers a restart when ready, says it waits for the agen
   assert.match(manual, /New version 0\.2\.0[\s\S]*href="https:\/\/github\.com\/Deplete-ui\/entwine\/releases\/tag\/v0\.2\.0"[^>]*>Download</);
   assert.doesNotMatch(updateBannerHtml({ status: 'manual', version: '1', url: 'javascript:alert(1)' }), /javascript:/);
   assert.doesNotMatch(updateBannerHtml({ status: 'ready', version: '<img src=x>' }), /<img/);
+});
+
+const UI = (f) => fs.readFileSync(new URL(`../ui/${f}`, import.meta.url), 'utf8');
+
+test('setup and Settings: each key field has a place right under it for why a key was refused', () => {
+  const html = setupHtml({ git: { ok: true }, claudeCli: { ok: true }, anthropicKey: { ok: false }, xaiKey: { ok: false }, cap: {}, project: {}, agents: {} });
+  assert.match(html, /do normal work there by themselves[^]*not a sandbox/);
+  for (const p of ['anthropic', 'xai']) assert.match(html, new RegExp(`data-key="${p}"[\\s\\S]{0,60}<p class="fix" id="setup-${p}-err" role="alert"></p>`));
+  for (const id of ['anthropicKeyErr', 'keyErr']) assert.match(UI('index.html'), new RegExp(`id="${id}" role="alert"`));
+});
+
+test('messages: the toast is in the top layer, so neither setup nor the Settings dialog covers it', () => {
+  assert.match(UI('index.html'), /<div id="toast" popover="manual"/);
+  assert.match(UI('app.js'), /t\.hidePopover\(\);[\s\S]{0,80}t\.showPopover\(\)/); // re-opened each time: the latest opened is on top
+});
+
+test('setup: a chosen folder can be changed, and a whole drive is warned about instead of told to git init', () => {
+  const s = evaluateSetup({ ...base, project: { id: 'site', name: 'site', folder: 'D:\\', wholeDrive: true, why: 'not-repo' } });
+  assert.match(s.project.note, /whole drive/);
+  assert.doesNotMatch(s.project.note, /git init/);
+  assert.match(setupHtml(s), /data-change-folder="site"/);
+});
+
+test('projects: POST /api/project/folder points a project at another folder', async () => {
+  const e = engine(); const to = tmp();
+  e.createProject({ name: 'site', folder: tmp() });
+  const srv = await startServer({ engine: e });
+  try {
+    const r = await call(srv.port, srv.token, 'POST', '/api/project/folder', { project: 'site', folder: to });
+    assert.deepEqual([r.status, r.body.folder], [200, to]);
+    assert.equal((await e.setupState()).project.folder, to);
+    assert.equal((await call(srv.port, srv.token, 'POST', '/api/project/folder', { project: 'site', folder: 'nope' })).status, 400);
+  } finally { await srv.close(); }
+});
+
+test('projects: the Name box really hides while changing a folder (label has its own display)', () => {
+  assert.match(UI('style.css'), /dialog \[hidden\]\{display:none\}/);
+});
+
+test('setup: says what is still needed; with one agent set up, the other is optional, not a failure', () => {
+  const fresh = setupHtml(evaluateSetup({ ...base, claudeKeyProblem: 'no key', grokKeyProblem: 'no key', maxUsd: null, project: null }));
+  assert.match(fresh, /Still needed: a key for Claude or Grok, a spending cap, a project folder\./);
+  assert.match(fresh, />Set up later</);
+  const one = setupHtml(evaluateSetup({ ...base, claudeKeyProblem: 'no key', project: null }));
+  assert.match(one, /Still needed: a project folder\./);
+  assert.match(one, />Just chat for now</, 'an agent works: chatting needs no project');
+  assert.match(one, /<li class="step"><span class="mark opt" aria-label="optional">/);
+  assert.doesNotMatch(setupHtml(evaluateSetup(base)), /Still needed/);
 });

@@ -7,7 +7,8 @@ import path from 'node:path';
 import { commandEnv } from './command.mjs';
 
 const GIT_MS = 60_000;
-const BASE = ['-c', 'core.quotepath=off']; // file names as they are (é), not octal-escaped
+// file names as they are (é), not octal-escaped; and past Windows' 260-character limit, which a worktree's longer path reaches first
+const BASE = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true'];
 const FALLBACK_ID = ['-c', 'user.name=entwine', '-c', 'user.email=entwine@localhost'];
 const PLAIN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv']; // the patch itself, whatever the user's git config adds
 const READY = 'entwine-ready'; // in a worktree's git dir once its checkout is complete

@@ -1,7 +1,7 @@
 // The "new version" banner, from GET /api/update (desktop app only; elsewhere the status is "off").
 // Everything shown is escaped; the download link is https only and opens in the user's browser.
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+import { esc } from './cards.js';
 const httpsOnly = (u) => { try { return new URL(u).protocol === 'https:' ? u : null; } catch { return null; } };
 const banner = (text, action = '') => `<div class="setup-banner" role="status"><span>${text}</span>${action}</div>`;
 

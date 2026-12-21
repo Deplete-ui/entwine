@@ -1,25 +1,27 @@
 // First-run setup and the "something broke since" banner: pure HTML builders from GET /api/setup.
 // Everything shown is escaped; links open in the user's browser (the desktop app routes target=_blank there).
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+import { esc } from './cards.js';
 const link = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
 const mark = (ok) => `<span class="mark ${ok ? 'ok' : 'no'}" aria-label="${ok ? 'done' : 'not done'}">${ok ? '✓' : '✕'}</span>`;
 const fix = (part, linkText) => (part.ok ? '' : `<p class="fix">${esc(part.fix)} ${link(part.link, linkText)}</p>`);
 
 function step(ok, title, body, { optional = false } = {}) {
-  return `<li class="step${ok ? ' done' : ''}">${mark(ok)}<div><h3>${esc(title)}${optional ? ' <small>optional if you use the other one</small>' : ''}</h3>${body}</div></li>`;
+  const sign = optional ? '<span class="mark opt" aria-label="optional">–</span>' : mark(ok);
+  return `<li class="step${ok ? ' done' : ''}">${sign}<div><h3>${esc(title)}${optional ? ' <small>optional if you use the other one</small>' : ''}</h3>${body}</div></li>`;
 }
 
 function keyField(provider, placeholder, isSet) {
   return `<div class="row"><input id="setup-${provider}-key" type="password" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false" aria-label="${provider === 'anthropic' ? 'Anthropic' : 'xAI'} API key">`
-    + `<button type="button" data-key="${provider}">${isSet ? 'Replace key' : 'Save key'}</button></div>`;
+    + `<button type="button" data-key="${provider}">${isSet ? 'Replace key' : 'Save key'}</button></div><p class="fix" id="setup-${provider}-err" role="alert"></p>`;
 }
 
 function projectStep(p, canPickFolder) {
   if (p.ok) {
-    return step(true, 'A project folder', `<p>${esc(p.name)} <code>${esc(p.folder)}</code></p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}`);
+    return step(true, 'A project folder', `<p>${esc(p.name)} <code>${esc(p.folder)}</code> <button type="button" class="ghost mini" data-change-folder="${esc(p.id)}">Change folder</button></p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}`);
   }
   return step(false, 'A project folder', '<p>The folder Claude and Grok work in, like a website or an app you are building.</p>'
+    + '<p class="note">They do normal work there by themselves and ask before anything risky. That is a good guess, not a sandbox: a script could do something it misses, so keep a backup of anything important.</p>'
     + `<div class="row"><input id="setupProjFolder" type="text" placeholder="C:\\Users\\you\\code\\my-site" spellcheck="false" aria-label="Project folder">${canPickFolder ? '<button type="button" id="pickFolder" class="ghost">Choose…</button>' : ''}</div>`
     + '<div class="row"><input id="setupProjName" type="text" placeholder="Name (my-site)" spellcheck="false" aria-label="Project name"><button type="button" id="setupCreateProject">Add project</button></div>'
     + '<p class="fix" id="setupProjErr" role="alert"></p>');
@@ -33,10 +35,12 @@ function projectStep(p, canPickFolder) {
 export function setupHtml(s, { canPickFolder = false } = {}) {
   const claudeOk = s.claudeCli.ok && s.anthropicKey.ok;
   const claude = `<p>${s.claudeCli.ok ? `Claude Code ${esc(s.claudeCli.version)} ${mark(true)}` : ''}</p>${fix(s.claudeCli, 'Install Claude Code')}`
-    + `<p>${s.anthropicKey.ok ? 'API key saved.' : esc(s.anthropicKey.fix)} ${s.anthropicKey.ok ? '' : link(s.anthropicKey.link, 'Get a key')}</p>${keyField('anthropic', 'sk-ant-api…', s.anthropicKey.ok)}`;
+    + `<p>${s.anthropicKey.ok ? 'API key saved.' : esc(s.anthropicKey.fix)} ${s.anthropicKey.ok ? '' : link(s.anthropicKey.link, 'Get a key')}</p>${keyField('anthropic', 'sk-ant-…', s.anthropicKey.ok)}`;
   const grok = `<p>${s.xaiKey.ok ? 'API key saved.' : esc(s.xaiKey.fix)} ${s.xaiKey.ok ? '' : link(s.xaiKey.link, 'Get a key')}</p>${keyField('xai', 'xai-…', s.xaiKey.ok)}`;
   const cap = '<p>entwine stops before a call would take this launch\'s billed spending past it.</p>'
     + `<div class="row"><span class="dollar">$</span><input id="setupCap" type="number" min="0.5" step="0.5" value="${esc(s.cap.maxUsd ?? s.cap.suggested)}" aria-label="Spending cap in dollars"><button type="button" id="setupSaveCap">${s.cap.ok ? 'Update cap' : 'Set cap'}</button></div>`;
+  const missing = [[s.git.ok, 'Git'], [s.agents.claude || s.agents.grok, 'a key for Claude or Grok'], [s.cap.ok, 'a spending cap'], [s.project.ok, 'a project folder']].filter(([ok]) => !ok).map(([, what]) => what);
+  const canChat = s.agents.claude || s.agents.grok;
   return '<div class="setup-card" role="dialog" aria-modal="true" aria-labelledby="setupTitle">'
     + '<h2 id="setupTitle">Set up entwine</h2>'
     + '<p class="lede">Claude and Grok, working in your folders. You need at least one of them; both is best.</p>'
@@ -47,18 +51,18 @@ export function setupHtml(s, { canPickFolder = false } = {}) {
     + step(s.cap.ok, 'A spending cap', cap)
     + projectStep(s.project, canPickFolder)
     + '</ol>'
-    + `<div class="actions"><button type="button" id="setupLater" class="ghost">Set up later</button><span class="grow"></span><button type="button" id="setupCheck" class="ghost">Check again</button><button type="button" id="setupDone" class="send"${s.ready ? '' : ' disabled'}>Start using entwine</button></div>`
+    + (missing.length ? `<p class="needed">Still needed: ${esc(missing.join(', '))}.</p>` : '')
+    + `<div class="actions"><button type="button" id="setupLater" class="ghost">${canChat && !s.ready ? 'Just chat for now' : 'Set up later'}</button><span class="grow"></span><button type="button" id="setupCheck" class="ghost">Check again</button><button type="button" id="setupDone" class="send"${s.ready ? '' : ' disabled'}>Start using entwine</button></div>`
     + '</div>';
 }
 
 /** What stopped working since setup, with a way back into it; nothing when ready. */
 export function setupBannerHtml(s) {
   if (!s || s.ready) return '';
-  // a missing project is not breakage: chat-only use needs none
+  // a missing project or spending cap is not breakage: chat-only use needs no project, and no cap is a choice made in Settings
   const problems = [];
   if (!s.agents.claude && !s.agents.grok) problems.push('Neither Claude nor Grok can run: add an API key.');
   if (!s.git.ok) problems.push('Git is missing.');
-  if (!s.cap.ok) problems.push('No spending cap is set.');
   if (!problems.length) return '';
   return `<div class="setup-banner" role="status"><span>${esc(problems.join(' '))}</span><button type="button" class="ghost" data-open-setup="1">Open setup</button></div>`;
 }

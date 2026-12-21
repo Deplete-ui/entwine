@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AGENTS } from './transcript.mjs';
 import { titleOf } from './obsidian.mjs';
+import { readJson, writeJson } from './json-file.mjs';
 
 const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Thread ids: the timestamp names Transcript.defaultFile produces (with an optional -N), or a project-style id.
@@ -30,21 +31,36 @@ export class Workspace {
 
   listProjects() {
     const user = this.#read().sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-    return [{ ...CHATS, folderMissing: false }, ...user.map((p) => ({ ...p, builtin: false, folderMissing: !isDir(p.folder) }))];
+    return [{ ...CHATS, folderMissing: false }, ...user.map(described)];
   }
 
   createProject({ name, folder } = {}) {
     const clean = String(name ?? '').trim();
     if (!clean) throw new WorkspaceError(400, 'a project needs a name');
-    if (!folder || !path.isAbsolute(String(folder))) throw new WorkspaceError(400, 'the folder must be a full path, like C:\\Users\\you\\code\\app');
-    if (!isDir(String(folder))) throw new WorkspaceError(400, `no folder at ${folder}`);
+    checkFolder(folder);
     const projects = this.#read();
     const base = slug(clean);
     let id = base;
     for (let n = 2; id === CHATS.id || projects.some((p) => p.id === id); n++) id = `${base}-${n}`;
     const project = { id, name: clean, folder: String(folder) };
     this.#write([...projects, project]);
-    return { ...project, builtin: false, folderMissing: false };
+    return described(project);
+  }
+
+  /** Point a project at another folder; its id, name and threads stay. */
+  setFolder(id, folder) {
+    if (id === CHATS.id) throw new WorkspaceError(400, 'the Chats project has no folder');
+    const project = { ...this.#project(id), folder: String(folder ?? '') };
+    checkFolder(folder);
+    this.#write(this.#read().map((p) => (p.id === id ? project : p)));
+    return described(project);
+  }
+
+  /** Auto on (the default): agents ask only before what can't be undone. Off: before every edit and command. */
+  setAuto(id, on) {
+    this.#project(id);
+    this.#write(this.#read().map(({ ask, ...p }) => (p.id !== id ? { ...p, ...(ask ? { ask } : {}) } : { ...p, ...(on ? {} : { ask: true }) })));
+    return { id, auto: Boolean(on) };
   }
 
   removeProject(id) {
@@ -121,27 +137,20 @@ export class Workspace {
 
   /** The saved projects. Only a missing registry means "none": anything else unreadable is an error, so it is never overwritten. */
   #read() {
-    let raw;
-    try { raw = fs.readFileSync(this.registryFile, 'utf8'); } catch (e) {
-      if (e.code === 'ENOENT') return [];
-      throw new WorkspaceError(500, `can't read ${this.registryFile} (${e.code ?? e.message}); nothing was changed`);
-    }
     let list;
-    try { list = JSON.parse(raw); } catch {
-      throw new WorkspaceError(500, `${this.registryFile} is not valid JSON: fix it or move it aside; nothing was changed`);
+    try { list = readJson(this.registryFile); } catch (e) {
+      if (e.code === 'ENOENT') return [];
+      throw new WorkspaceError(500, e instanceof SyntaxError ? `${this.registryFile} is not valid JSON: fix it or move it aside; nothing was changed` : `can't read ${this.registryFile} (${e.code ?? e.message}); nothing was changed`);
     }
     return Array.isArray(list) ? list.filter((p) => p && PROJECT_ID.test(p.id) && typeof p.name === 'string') : [];
   }
 
-  #write(list) {
-    fs.mkdirSync(this.home, { recursive: true });
-    const tmp = `${this.registryFile}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 });
-    fs.renameSync(tmp, this.registryFile);
-  }
+  #write(list) { writeJson(this.registryFile, list); }
 }
 
-/** Title (the first question), model-turn count and mtime of a thread file; torn lines are skipped. */
+/** A saved project as the app shows it. */
+const described = (p) => ({ ...p, builtin: false, folderMissing: !isDir(p.folder), wholeDrive: isWholeDrive(p.folder), auto: !p.ask });
+
 const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
 
 /** A work thread's members from its header: the list, else the solo agent of a thread made before tandem work. */
@@ -153,7 +162,20 @@ export function membersOf(header) {
 const label = (id) => id.charAt(0).toUpperCase() + id.slice(1);
 const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 
+const summaries = new Map(); // file -> { mtimeMs, size, summary }: the sidebar asks for every thread each time an agent moves
+
+/** Title (the first question), model-turn count and mtime of a thread file, read again only when the file changed. */
 export function summarizeThread(file) {
+  const { mtimeMs, size } = fs.statSync(file);
+  const had = summaries.get(file);
+  if (had?.mtimeMs === mtimeMs && had.size === size) return had.summary;
+  const summary = { ...readSummary(file), mtime: mtimeMs };
+  summaries.set(file, { mtimeMs, size, summary });
+  return summary;
+}
+
+/** Torn lines are skipped. */
+function readSummary(file) {
   let first = null; let turns = 0; let kind = 'chat'; let members = [];
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue;
@@ -166,7 +188,7 @@ export function summarizeThread(file) {
     } catch { /* a torn line from a crash mid-write */ }
   }
   const empty = kind === 'work' ? `New work for ${listed(members.map(label))}` : 'Empty conversation';
-  return { kind, title: first ? titleOf(first, 70) : empty, turns, mtime: fs.statSync(file).mtimeMs };
+  return { kind, title: first ? titleOf(first, 70) : empty, turns, asked: first !== null };
 }
 
 /** A thread's summary, or a placeholder row when its file can't be read (locked or deleted mid-read). */
@@ -185,6 +207,17 @@ function slug(name) {
   return s || 'project';
 }
 
-function isDir(p) {
+function checkFolder(folder) {
+  if (!folder || !path.isAbsolute(String(folder))) throw new WorkspaceError(400, 'the folder must be a full path, like C:\\Users\\you\\code\\app');
+  if (!isDir(String(folder))) throw new WorkspaceError(400, `no folder at ${folder}`);
+}
+
+/** D:\ or /: agents there could reach everything on it. */
+export function isWholeDrive(p) {
+  const full = path.resolve(String(p ?? ''));
+  return full === path.parse(full).root;
+}
+
+export function isDir(p) {
   try { return fs.statSync(p).isDirectory(); } catch { return false; }
 }

@@ -98,6 +98,44 @@ export function handoffRulesHtml(members = [], rules = {}) {
   return `<div class="rules small dim">${pairs.map(([a, b]) => `<button type="button" class="ghost mini" data-rule-after="${esc(a)}" data-rule-to="${esc(b)}" aria-pressed="${rules[a] === b}">When ${esc(name(a))} finishes, ${esc(name(b))} reviews</button>`).join(' ')}</div>`;
 }
 
+// ---- Auto, undo and pauses ----
+const AUTO_WARNING = '<span class="autowarn"><b>Not a sandbox.</b> Auto judges commands by reading them, so a script could do something it misses. Undo covers edits, not commands.</span>';
+
+/** Beside the message box of a work thread: whether its project's agents run by themselves. */
+export function autoHtml(p) {
+  if (!p) return '';
+  const says = p.wholeDrive ? 'This project is a whole drive: agents can read it but not edit. Click ✎ beside its name to pick a folder.'
+    : p.auto ? 'Normal work runs by itself. Deleting, overwriting, sending out or leaving the folder asks you first.'
+      : 'Every edit and command asks you first.';
+  return `<button type="button" class="ghost mini" id="autoBtn" aria-pressed="${Boolean(p.auto)}">Auto: ${p.auto ? 'on' : 'off'}</button><span>${says}</span>${p.auto ? AUTO_WARNING : ''}`;
+}
+
+/** Why a call still asks in Auto. */
+export const whyHtml = (why) => (why ? `<div class="why">Asking because ${esc(why)}.</div>` : '');
+
+/** Paths as the user knows them: without the project folder in front. */
+const list = (paths, folder) => paths.map((p) => `<code>${esc(folder && p.startsWith(folder) ? p.slice(folder.length).replace(/^[\\/]/, '') : p)}</code>`).join(' ');
+
+/** Files a run changed in the project folder, with Undo until it was used. */
+export function undoHtml(e, { done = false, busy = false } = {}) {
+  const files = e.meta.files ?? [];
+  return `<div class="undo small"><span>${esc(name(e.author))} changed ${files.length} file${files.length === 1 ? '' : 's'}</span>`
+    + `${done ? '<span class="dim">undone</span>' : `<button type="button" class="ghost mini" data-undo="${esc(e.meta.run)}"${busy ? ' disabled' : ''} title="Put these files back as they were before this run. Changes made by commands are not covered.">Undo these changes</button>`}</div>`;
+}
+
+export function undoneHtml(e, { folder } = {}) {
+  const { restored = [], removed = [], skipped = [], agent } = e.meta;
+  return `<div class="small">You undid ${esc(name(agent))}'s changes.${restored.length ? ` Put back: ${list(restored, folder)}.` : ''}${removed.length ? ` Removed (it had created them): ${list(removed, folder)}.` : ''}`
+    + `${skipped.map((s) => ` <span class="fail">Left alone: ${list([s.path], folder)}, ${esc(s.why)}.</span>`).join('')}</div>`;
+}
+
+/** A paused run: at the cap, or because the agent was going in circles. */
+export function pausedHtml(m) {
+  const to = m.to ? ` data-to="${esc(m.to.join(','))}"` : '';
+  if (m.kind === 'check') return `<div class="paused"><b>Paused to check with you:</b> ${esc(m.reason)}.<div class="actions"><button type="button" class="send" id="resumeRun" data-task="${esc(m.task)}"${to}>Continue</button></div></div>`;
+  return `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}"${to}>Run anyway once</button></div></div>`;
+}
+
 // ---- one agent set up: what can still run, and how to add the other --------------------------
 const CHAT_PAIR = ['claude', 'grok'];
 const KEY_NAME = { claude: 'an Anthropic key', grok: 'an xAI key' };
@@ -109,13 +147,12 @@ export function chatAvailability(lanes = {}) {
   return { ready, only: ready.length === 1 ? ready[0] : null, none: ready.length === 0, missing };
 }
 
-/** Above the composer in a chat when not both can answer; nothing when both can. */
+/** Above the composer in a chat when only one can answer; nothing when both can, or when neither can (the setup banner says so). */
 export function soloNoticeHtml(av) {
-  if (!av.missing.length) return '';
+  if (!av.only) return '';
   const add = av.missing.map((m) => `<button type="button" class="linkish" data-open-settings="${esc(m.id)}">Add ${esc(KEY_NAME[m.id] ?? 'a key')}</button>`).join(' ');
   const why = av.missing.map((m) => `${name(m.id)}: ${esc(m.why)}`).join(' · ');
-  const head = av.none ? 'Neither Claude nor Grok is set up yet.'
-    : `Only ${name(av.only)} is set up. Both, Collaborate, Joint answer, Blind judge and Review need ${name(av.missing[0].id)} too.`;
+  const head = `Only ${name(av.only)} is set up. Both, Collaborate, Joint answer, Blind judge and Review need ${name(av.missing[0].id)} too.`;
   return `<div class="solo-notice" role="note"><span>${head} <small>${why}</small></span>${add}</div>`;
 }
 

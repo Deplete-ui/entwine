@@ -7,10 +7,15 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="modulepreload" href="/avatars.js">
 <link rel="modulepreload" href="/cards.js">
+<link rel="modulepreload" href="/thread.js">
+<link rel="modulepreload" href="/markdown.js">
+<link rel="modulepreload" href="/patch.js">
+<link rel="modulepreload" href="/files.js">
 <link rel="modulepreload" href="/theme.js">
 <link rel="modulepreload" href="/activity.js">
 <link rel="modulepreload" href="/setup.js">
 <link rel="modulepreload" href="/update.js">
+<link rel="modulepreload" href="/keys.js">
 <link rel="preload" href="/fonts/Geist.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
@@ -21,6 +26,7 @@
   <nav id="sessions" aria-label="Projects and threads"></nav>
   <button id="newProject" class="ghost">+ New project</button>
   <button id="themeBtn" class="ghost" title="Cycle System, Light and Dark">Theme: System</button>
+  <button id="keysBtn" class="ghost">Shortcuts</button>
   <button id="settingsBtn" class="ghost">Settings</button>
 </aside>
 <section id="main">
@@ -39,7 +45,7 @@
     <div class="line" id="line" hidden><div class="track" id="track"></div></div>
     <div id="empty">
       <h2>Ask both teammates at once</h2>
-      <p>Send a message and Claude and Grok answer side by side, without seeing each other's answer. Choose <b>Collaborate</b> to run rounds: a blind first answer, then rounds where they respond to each other, then a joint answer merged by entwine.</p>
+      <p>Send a message and Claude and Grok answer side by side, without seeing each other's answer. Choose <b>Collaborate</b> to run rounds: a blind first answer, then rounds where they respond to each other, then a joint answer merged by entwine. In a project's chat, type <b>@</b> to attach one of its files. To have an agent work on the files, use <b>+ Work</b> beside the project.</p>
     </div>
     <div id="log"></div>
     <div id="live"></div>
@@ -60,7 +66,9 @@
       </div>
       <label id="roundsWrap" hidden>Rounds <input id="rounds" type="number" min="1" max="6" value="3"></label>
     </div>
-    <textarea id="input" rows="3" placeholder="Ask both teammates…  (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div id="autoRow" class="autorow" hidden></div>
+    <div id="filePick" class="filepick" role="listbox" aria-label="Files in this project" hidden></div>
+    <textarea id="input" aria-controls="filePick" aria-expanded="false" aria-autocomplete="list" rows="3" placeholder="Ask both teammates…  (Enter to send, Shift+Enter for a new line)"></textarea>
     <div class="actions">
       <button type="button" id="synth" class="ghost">Joint answer</button>
       <button type="button" id="judge" class="ghost">Blind judge</button>
@@ -69,44 +77,51 @@
       <button type="button" id="export" class="ghost">Save to Obsidian</button>
       <button type="button" id="copy" class="ghost">Copy as Markdown</button>
       <span class="grow"></span>
-      <button type="button" id="stop" class="stop" hidden>Stop</button>
-      <button type="submit" id="send" class="send" disabled>Send</button>
+      <span class="go"><button type="button" id="stop" class="stop" hidden>Stop</button><button type="submit" id="send" class="send" disabled>Send</button></span>
     </div>
   </form>
 </section>
 <dialog id="settings">
-  <form method="dialog" id="settingsForm">
+  <form id="settingsForm">
     <h2>Settings</h2>
     <fieldset>
       <legend>Claude API key</legend>
       <p class="hint" id="anthropicHint"></p>
-      <input id="anthropicKey" type="password" placeholder="sk-ant-api…" autocomplete="off" spellcheck="false">
+      <input id="anthropicKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
       <button type="button" id="saveAnthropicKey">Save key to keychain</button>
+      <p class="hint bad" id="anthropicKeyErr" role="alert"></p>
     </fieldset>
     <fieldset>
       <legend>Grok API key</legend>
       <p class="hint" id="keyHint"></p>
       <input id="key" type="password" placeholder="xai-…" autocomplete="off" spellcheck="false">
       <button type="button" id="saveKey">Save key to keychain</button>
+      <p class="hint bad" id="keyErr" role="alert"></p>
     </fieldset>
     <label>Obsidian vault folder <input id="vault" type="text" placeholder="C:\Users\you\Documents\Claude brain" spellcheck="false"></label>
     <label>Spending cap for billed calls, in dollars <input id="cap" type="number" min="0" step="0.05" placeholder="no cap"></label>
     <label>Claude model <input id="claudeModel" type="text" placeholder="your Claude Code default" spellcheck="false"></label>
     <label>Grok model <input id="grokModel" type="text" spellcheck="false"></label>
-    <div class="actions"><button type="button" id="copyDiagnostics" class="ghost" title="Versions, checks and recent log lines, for a bug report. No keys or conversation text.">Copy diagnostics</button><span class="grow"></span><button value="cancel" class="ghost">Close</button><button type="button" id="saveSettings" class="send">Save</button></div>
+    <div class="actions"><button type="button" id="copyDiagnostics" class="ghost" title="Versions, checks and recent log lines, for a bug report. No keys or conversation text.">Copy diagnostics</button><span class="grow"></span><button type="button" id="closeSettings" class="ghost">Close</button><button type="submit" id="saveSettings" class="send">Save</button></div>
   </form>
 </dialog>
 <dialog id="projectDlg">
   <form id="projectForm">
-    <h2>New project</h2>
-    <label>Name <input id="projName" type="text" placeholder="gainscape" spellcheck="false"></label>
+    <h2 id="projTitle">New project</h2>
+    <label id="projNameRow">Name <input id="projName" type="text" placeholder="gainscape" spellcheck="false"></label>
     <label>Folder on this PC <input id="projFolder" type="text" placeholder="C:\Users\you\code\gainscape" spellcheck="false"></label>
+    <p><button type="button" id="projPick" class="ghost" hidden>Choose…</button></p>
     <p class="hint bad" id="projErr" role="alert"></p>
     <div class="actions"><span class="grow"></span><button type="button" id="cancelProject" class="ghost">Cancel</button><button type="submit" id="createProject" class="send">Create</button></div>
   </form>
 </dialog>
+<dialog id="keysDlg" aria-labelledby="keysTitle">
+  <h2 id="keysTitle">Keyboard shortcuts</h2>
+  <dl id="keysList"></dl>
+  <form method="dialog" class="actions"><span class="grow"></span><button class="ghost">Close</button></form>
+</dialog>
 <section id="setup" hidden></section>
-<div id="toast" role="status" aria-live="polite"></div>
+<div id="toast" popover="manual" role="status" aria-live="polite"></div>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

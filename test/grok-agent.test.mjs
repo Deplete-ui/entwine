@@ -59,7 +59,7 @@ test('grok: a scripted three-round task yields init, tool:call, tool:result, tex
   assert.equal(requests.length, 3);
   for (const r of requests) {
     assert.equal(r.auth, `Bearer ${KEY}`);
-    assert.equal(r.body.tools.length, 7);
+    assert.equal(r.body.tools.length, 8);
     assert.equal(r.body.stream, true);
   }
   assert.equal(requests[0].body.messages[0].role, 'system');
@@ -122,15 +122,15 @@ test('grok: an allowed Bash command runs in the folder and its output goes back 
   assert.match(requests[1].body.messages.find((m) => m.role === 'tool').content, /42/);
 });
 
-test('grok: the 41st tool call never runs', async () => {
-  assert.equal(MAX_TOOL_CALLS, 40);
-  const calls = Array.from({ length: 41 }, (_, i) => ({ id: `l${i}`, name: 'LS', input: {} }));
+test('grok: the backstop on tool calls holds', async () => {
+  assert.ok(MAX_TOOL_CALLS >= 200, 'long tasks are not cut short');
+  const calls = Array.from({ length: MAX_TOOL_CALLS + 1 }, (_, i) => ({ id: `l${i}`, name: 'LS', input: {} }));
   const { events, requests } = await run([{ chunks: chunks({ calls }) }, { chunks: chunks({ text: 'never asked' }) }]);
   const results = events.filter((e) => e.type === 'tool:result');
-  assert.equal(results.length, 41);
-  assert.equal(results.slice(0, 40).every((r) => !r.isError), true);
-  assert.equal(results[40].isError, true);
-  assert.match(results[40].text, /step cap reached/);
+  assert.equal(results.length, MAX_TOOL_CALLS + 1);
+  assert.equal(results.slice(0, MAX_TOOL_CALLS).every((r) => !r.isError), true);
+  assert.equal(results.at(-1).isError, true);
+  assert.match(results.at(-1).text, /step cap reached/);
   assert.equal(requests.length, 1);
   assert.deepEqual(types(events).slice(-2), ['turn:end', 'exit']);
 });

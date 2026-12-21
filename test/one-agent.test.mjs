@@ -41,7 +41,7 @@ test('one agent: the notice says which agent is set up, what needs both, and lin
   const grokOnly = soloNoticeHtml(chatAvailability({ claude: { problem: 'no key' }, grok: { problem: null } }));
   assert.match(grokOnly, /Only Grok is set up/);
   assert.match(grokOnly, /Add an Anthropic key/);
-  assert.match(soloNoticeHtml(chatAvailability({ claude: { problem: 'a' }, grok: { problem: 'b' } })), /Neither Claude nor Grok is set up/);
+  assert.equal(soloNoticeHtml(chatAvailability({ claude: { problem: 'a' }, grok: { problem: 'b' } })), '', 'said once, by the setup banner');
 });
 
 test('one agent: a tandem thread with a member that cannot run says why before you send', () => {

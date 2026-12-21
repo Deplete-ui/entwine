@@ -45,6 +45,7 @@ export class Orchestrator extends EventEmitter {
     this.budget = budget;
     this.controller = null;
     this.run = 0;
+    this.live = null; // what is being written now ({ run, quiet, lanes }), for a view that opens midway
     // `out: null` = headless (server mode): events only, no terminal drawing.
     this.view = out ? new TerminalView(this, out, { tty, panes }) : null;
   }
@@ -77,17 +78,23 @@ export class Orchestrator extends EventEmitter {
     const run = ++this.run;
     this.controller = new AbortController();
     const { signal } = this.controller;
-    this.emit('lanes:start', { run, quiet, lanes: jobs.map((j) => ({ name: j.name, label: j.label ?? j.name })) });
-    const laneFor = (name) => ({
-      write: (text) => this.emit('lane:delta', { run, name, text }),
-      error: (message) => this.emit('lane:error', { run, name, message }),
-      end: (footer, meta = null, aborted = false) => this.emit('lane:end', { run, name, footer, meta, aborted }),
-    });
+    const lanes = jobs.map((j) => ({ name: j.name, label: j.label ?? j.name }));
+    this.live = { run, quiet, lanes: lanes.map((l) => ({ ...l, text: '', footer: '', error: '', done: false, t0: Date.now() })) };
+    this.emit('lanes:start', { run, quiet, lanes });
+    const laneFor = (name) => {
+      const now = this.live.lanes.find((l) => l.name === name);
+      return {
+        write: (text) => { now.text += text; this.emit('lane:delta', { run, name, text }); },
+        error: (message) => { now.error = message; this.emit('lane:error', { run, name, message }); },
+        end: (footer, meta = null, aborted = false) => { Object.assign(now, { footer, done: true }); this.emit('lane:end', { run, name, footer, meta, aborted }); },
+      };
+    };
     try {
       const results = await Promise.allSettled(jobs.map((j) => this.#runOne(j.name, j.call, laneFor(j.name), signal)));
       return results.map((r) => (r.status === 'fulfilled' ? r.value : null));
     } finally {
       this.controller = null;
+      this.live = null;
       this.emit('lanes:end', { run });
     }
   }
@@ -140,8 +147,16 @@ export class Orchestrator extends EventEmitter {
     return null;
   }
 
-  async say(text, targets) {
-    this.transcript.assertFits(this.maxContextChars, text); // reject before logging the message
+  /** Put the files a message names into the log before it; one that is there already, unchanged, is not sent twice. */
+  #attach(files, text) {
+    const there = new Set(this.transcript.contextEvents().filter((e) => e.author === 'file').map((e) => `${e.meta.hash} ${e.meta.path}`));
+    const fresh = files.filter((f) => !there.has(`${f.hash} ${f.path}`));
+    this.transcript.assertFits(this.maxContextChars, fresh.map((f) => f.text).join('') + text); // reject before logging anything
+    for (const f of fresh) this.transcript.append('file', f.text, { path: f.path, hash: f.hash });
+  }
+
+  async say(text, targets, { files = [] } = {}) {
+    this.#attach(files, text);
     this.transcript.append('user', text);
     return this.turn(targets);
   }
@@ -162,8 +177,8 @@ export class Orchestrator extends EventEmitter {
    * nothing is, or once the budget can't cover another round. Ends in a joint synthesis that
    * carries the contested set.
    */
-  async collab(topic, rounds = 3) {
-    this.transcript.assertFits(this.maxContextChars, topic);
+  async collab(topic, rounds = 3, { files = [] } = {}) {
+    this.#attach(files, topic);
     this.transcript.append('user', topic, { mode: `collab up to ${rounds}` });
     this.transcript.directive(`Round 1 of up to ${rounds} (blind): you are all answering in parallel and cannot see each other's answers yet. Give your own best answer.`, 'blind');
     let ok = await this.turn(AGENTS, { what: 'round 1' });
@@ -190,7 +205,7 @@ export class Orchestrator extends EventEmitter {
 
   #paused(stage, ok) {
     const missing = AGENTS.filter((a) => !ok.includes(a));
-    this.#note(`collaboration paused at ${stage}: ${missing.join(' and ')} didn't finish. The transcript is intact; continue with @both, or /synth.`);
+    this.#note(`collaboration paused at ${stage}: ${missing.join(' and ')} didn't finish. Nothing is lost: ask again, or ask for a joint answer.`);
     return ok;
   }
 
@@ -255,9 +270,9 @@ export class Orchestrator extends EventEmitter {
       // Earlier verdicts carry an old A/B mapping; showing them would garble or leak this one.
       .filter((e) => e.author !== 'directive' && e.meta?.kind !== 'judge')
       .map((e) => {
-        const who = AGENTS.includes(e.author) ? label[e.author] : e.author === 'user' ? 'User' : 'entwine';
+        const who = AGENTS.includes(e.author) ? label[e.author] : e.author === 'user' ? 'User' : e.author === 'file' ? `File attached by the user: ${String(e.meta?.path).replace(/["<>]/g, '_')}` : 'entwine';
         const text = e.meta?.summaryText ? `${e.text}\n${e.meta.summaryText}` : e.text;
-        return `<turn speaker="${who}">\n${anon(escapeUntrusted(text))}\n</turn>`;
+        return `<turn speaker="${who}">\n${e.author === 'file' ? escapeUntrusted(text) : anon(escapeUntrusted(text))}\n</turn>`;
       })
       .join('\n\n');
     await this.budget.assertCanAfford(this.providers, [judgeName], body.length + 2000, 'the blind judge');

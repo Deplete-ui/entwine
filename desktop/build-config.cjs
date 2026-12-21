@@ -30,7 +30,7 @@ function configFor(env) {
     productName: 'entwine',
     directories: { output: 'dist' },
     // Inside app.asar: only the Electron entry point and its helpers (plus production dependencies).
-    files: ['main.cjs', 'paths.cjs', 'smoke.cjs', 'updates.cjs'],
+    files: ['main.cjs', 'paths.cjs', 'shell.cjs', 'smoke.cjs', 'updates.cjs'],
     // Beside it, as real files: the engine runs child processes from these paths. The ROOT
     // package.json goes here: the engine reads its version from <resources>/package.json (a release
     // test keeps it equal to desktop's, the one version).

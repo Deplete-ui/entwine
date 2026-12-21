@@ -11,10 +11,12 @@ import { ClaudeCodeProvider } from './providers/claude-code.mjs';
 import { XaiProvider } from './providers/xai.mjs';
 import { MockProvider } from './providers/mock.mjs';
 import { Keychain, resolveKey, validateKey } from './keychain.mjs';
+import { readJson, writeJson } from './json-file.mjs';
 import { Log, redact } from './log.mjs';
 import { exportToVault, resolveVault } from './obsidian.mjs';
 import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
+import { FileFinder, readAttachments } from './attach.mjs';
 import { AgentManager } from './agents/manager.mjs';
 import { runAgentTask } from './agents/claude-agent.mjs';
 import { agentLanes } from './agents/lanes.mjs';
@@ -31,14 +33,14 @@ const KEY_CHECK_MS = 10_000;
 const DIAGNOSTIC_LOG_LINES = 50;
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version; } catch { return 'unknown'; } })();
 
+legacyEnv(); // before any setting is read
+
 /**
  * entwine without a terminal: one engine for any view (the desktop app, a browser tab).
  * Owns the providers, the budget, the current session and its orchestrator, runs one command at
  * a time, and re-emits everything as `event` (type, data) for the view to draw.
  * Settings that aren't secrets live in ~/.entwine/config.json; keys only in the OS keychain.
  */
-legacyEnv(); // before any setting is read
-
 export class Engine extends EventEmitter {
   constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch, log = null, probeTools = null } = {}) {
     super();
@@ -54,11 +56,12 @@ export class Engine extends EventEmitter {
     this.providers = providers ?? (mock
       ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
       : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic', { keychain }).value ?? null }), grok: new XaiProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined }) });
+    this.defaultModels = Object.fromEntries(AGENTS.map((a) => [a, this.providers[a]?.model ?? null])); // before the user's own choice
     if (this.config.claudeModel) this.providers.claude.model = this.config.claudeModel;
     if (this.config.grokModel) this.providers.grok.model = this.config.grokModel;
     this.probeTools = probeTools ?? (() => probeInstalledTools({ launch: this.providers.claude?.launch })); // git and the Claude CLI, for setup; injectable for tests
     this.budget = new Budget({ maxUsd: this.config.maxUsd ?? Number(process.env.ENTWINE_MAX_USD || Infinity) });
-    this.task = null; // the running command, if any
+    this.running = null; // the chat command under way ({ orch, transcript, project }); its thread need not be the open one
     this.workspace = new Workspace({ home });
     this.project = 'chats';
     // Agents work in project folders; the server tells them where to ask for approvals once it listens.
@@ -76,11 +79,16 @@ export class Engine extends EventEmitter {
     this.open(null);
   }
 
-  get busy() { return this.task !== null; }
+  get busy() { return this.running !== null; }
   /** No chat turn, agent run, queued task or approval: safe to restart (updates wait for this). */
   get idle() { return !this.busy && !this.agents.live; }
 
   #onAppend = (ev) => this.#send('append', ev);
+
+  /** Which thread the chat command under way belongs to, or null. */
+  #busyIn() {
+    return this.running && { project: this.running.project, thread: path.basename(this.running.transcript.file ?? '', '.jsonl') };
+  }
 
   // --- sessions -------------------------------------------------------------------------------
 
@@ -90,11 +98,16 @@ export class Engine extends EventEmitter {
     return this.openThread('chats', name ? name.replace(/\.jsonl$/, '') : null);
   }
 
-  /** Open a thread of a project, or start a new one (threadId = null). The file is created on first write. */
+  /**
+   * Open a thread of a project, or start a new one (threadId = null). The file is created on first
+   * write. An answer being written elsewhere goes on; opening its thread again shows it live.
+   */
   openThread(projectId, threadId) {
-    if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
     let transcript; let kind = 'chat';
-    if (threadId) {
+    const at = this.#busyIn();
+    const underWay = threadId && at?.project === projectId && at.thread === threadId ? this.running : null;
+    if (underWay) transcript = underWay.transcript; // one writer per file
+    else if (threadId) {
       const file = this.workspace.threadFile(projectId, threadId);
       if (!fs.existsSync(file)) throw new HttpError(404, 'no such thread');
       transcript = Transcript.open(file);
@@ -107,10 +120,10 @@ export class Engine extends EventEmitter {
     }
     this.project = projectId;
     this.kind = kind;
-    this.orch?.removeAllListeners();
+    this.orch?.removeAllListeners(); // the open thread's events only
     this.transcript?.off('append', this.#onAppend); // only ours: the agent manager listens to work threads too
     this.transcript = transcript;
-    this.orch = new Orchestrator({ providers: this.providers, transcript, budget: this.budget, out: null });
+    this.orch = underWay?.orch ?? new Orchestrator({ providers: this.providers, transcript, budget: this.budget, out: null });
     for (const type of ORCH_EVENTS) this.orch.on(type, (data) => this.#send(type, data));
     transcript.on('append', this.#onAppend);
     this.#send('session', this.state());
@@ -135,19 +148,39 @@ export class Engine extends EventEmitter {
     return p;
   }
 
+  /** Point a project at another folder. */
+  setProjectFolder({ project, folder } = {}) {
+    const p = this.agents.setFolder(String(project ?? ''), folder);
+    this.#send('projects', this.projects());
+    return p;
+  }
+
+  /** Whether agents in a project ask only before what can't be undone (Auto), or before every edit and command. */
+  setProjectAuto({ project, on } = {}) {
+    if (typeof on !== 'boolean') throw new HttpError(400, 'on must be true or false');
+    const r = this.workspace.setAuto(String(project ?? ''), on);
+    this.#send('projects', this.projects());
+    return r;
+  }
+
+  /** Put back the files one agent run changed. */
+  undoWork({ project, thread, run } = {}) {
+    return this.agents.undo(String(project ?? ''), String(thread ?? ''), String(run ?? ''));
+  }
+
   /** Threads of a project: chats with at least one model turn, every work thread, and the open one. */
   threads(projectId) {
     const current = this.project === projectId ? path.basename(this.transcript.file ?? '', '.jsonl') : null;
+    const answering = this.#busyIn();
     return this.workspace.listThreads(projectId)
-      .filter((t) => t.turns > 0 || t.kind === 'work' || t.id === current)
-      .map((t) => (t.kind === 'work' ? { ...t, status: this.agents.status(projectId, t.id) } : t));
+      .filter((t) => t.turns > 0 || t.asked || t.kind === 'work' || t.id === current) // a question whose answer is on its way, or failed, is still the user's
+      .map((t) => (t.kind === 'work' ? { ...t, status: this.agents.status(projectId, t.id) } : { ...t, ...(answering?.project === projectId && answering.thread === t.id ? { status: 'running' } : {}) }));
   }
 
   // --- work threads (an agent working in the project folder) ----------------------------------
 
   /** Start a work thread in a project, run by `agents` (lane ids; one is a solo thread, more work in tandem), and open it. */
   newWorkThread(projectId, { agent = 'claude', agents = [agent] } = {}) {
-    if (this.busy) throw new HttpError(409, 'a turn is running; stop it first');
     if (!Array.isArray(agents) || !agents.length) throw new HttpError(400, 'pick at least one agent');
     const ids = agents.map(String);
     if (new Set(ids).size !== ids.length) throw new HttpError(400, 'each agent can join a thread once');
@@ -246,6 +279,8 @@ export class Engine extends EventEmitter {
       session: this.transcript.file ? path.basename(this.transcript.file) : null,
       events: this.transcript.events,
       busy: this.busy,
+      busyIn: this.#busyIn(),
+      live: this.orch.live, // what is being written in this thread now
       budget: this.#budgetState(),
       agents: [...this.lanes.values()].map((l) => { const why = l.available(); return { id: l.id, label: l.label, available: !why, why: why ?? null }; }),
       lanes: Object.fromEntries(AGENTS.map((a) => [a, { model: this.providers[a].model ?? null, problem: this.providers[a].check() }])),
@@ -268,7 +303,22 @@ export class Engine extends EventEmitter {
     if (!targets) throw new HttpError(400, 'to must be claude, grok or both');
     if (!text?.trim()) throw new HttpError(400, 'empty message');
     this.#needLanes('Both', targets);
-    return this.#run('ask', () => this.orch.say(text.trim(), targets));
+    const files = this.#attached(text);
+    return this.#run('ask', (orch) => orch.say(text.trim(), targets, { files }));
+  }
+
+  #finder = new FileFinder();
+
+  /** The project files a chat message names with @. The Chats list has no folder, so nothing to attach. */
+  #attached(text) {
+    if (this.project === 'chats' || this.kind === 'work') return [];
+    return readAttachments(this.workspace.project(this.project).folder, text);
+  }
+
+  /** Files to offer while the user types @ in a project's thread. */
+  async findFiles({ project, query } = {}) {
+    if (project === 'chats') return { files: [] };
+    return { files: await this.#finder.find(this.workspace.project(String(project ?? '')).folder, query) };
   }
 
   collab(topic, rounds = 3) {
@@ -276,25 +326,26 @@ export class Engine extends EventEmitter {
     const n = Number(rounds);
     if (!Number.isInteger(n) || n < 1 || n > 6) throw new HttpError(400, 'rounds must be 1 to 6');
     this.#needLanes('Collaborate');
-    return this.#run('collab', () => this.orch.collab(topic.trim(), n));
+    const files = this.#attached(topic);
+    return this.#run('collab', (orch) => orch.collab(topic.trim(), n, { files }));
   }
 
   synth({ judge = false } = {}) {
     this.#needLanes(judge ? 'Blind judge' : 'Joint answer');
-    return this.#run(judge ? 'judge' : 'synth', () => (judge ? this.orch.judge() : this.orch.jointSynthesis()));
+    return this.#run(judge ? 'judge' : 'synth', (orch) => (judge ? orch.judge() : orch.jointSynthesis()));
   }
 
   review(target) {
     this.#needLanes('Review');
     const who = AGENTS.includes(target) ? target : otherOf(this.transcript.events.findLast((e) => AGENTS.includes(e.author))?.author || 'grok');
-    return this.#run('review', () => this.orch.critique(who));
+    return this.#run('review', (orch) => orch.critique(who));
   }
 
-  trim({ summarize = true } = {}) { return this.#run('trim', () => this.orch.trim({ summarize })); }
+  trim({ summarize = true } = {}) { return this.#run('trim', (orch) => orch.trim({ summarize })); }
 
   abort() {
     if (!this.busy) return false;
-    this.orch.abort();
+    this.running.orch.abort();
     return true;
   }
 
@@ -311,7 +362,7 @@ export class Engine extends EventEmitter {
       claudeKeyProblem: this.providers.claude.check(),
       grokKeyProblem: this.providers.grok.check(),
       maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null, // Settings or ENTWINE_MAX_USD
-      project: p ? { name: p.name, folder: p.folder, why: await whyNoBranch(p.folder) } : null,
+      project: p ? { id: p.id, wholeDrive: p.wholeDrive, name: p.name, folder: p.folder, why: await whyNoBranch(p.folder) } : null,
       done: this.config.setupDone === true || this.existingUser,
     });
   }
@@ -351,9 +402,9 @@ export class Engine extends EventEmitter {
     }
     for (const [lane, id] of [['claude', claudeModel], ['grok', grokModel]]) {
       if (id === undefined) continue;
-      this.config[`${lane}Model`] = id || undefined;
-      if (id) this.providers[lane].model = String(id);
-      else if (lane === 'claude') this.providers.claude.model = null; // back to the CLI's default
+      const own = id && id !== this.defaultModels[lane] ? String(id) : undefined; // the default isn't saved: a later entwine may bring a newer one
+      this.config[`${lane}Model`] = own;
+      this.providers[lane].model = own ?? this.defaultModels[lane];
     }
     this.#writeConfig();
     this.#send('state', this.state());
@@ -418,6 +469,9 @@ export class Engine extends EventEmitter {
       return 'Saved, but entwine could not check it with Anthropic (no connection).';
     }
     if (r.status === 401 || r.status === 403) throw new HttpError(400, 'Anthropic says this key is not valid (mistyped, or revoked). Nothing was stored.');
+    if (r.status === 400 && /not scoped to a workspace/.test((await r.json().catch(() => null))?.error?.message ?? '')) {
+      throw new HttpError(400, 'This key is for your whole organization, which entwine cannot use. Create one with Scope set to a single workspace. Nothing was stored.');
+    }
     return r.ok ? null : `Saved, but entwine could not check it with Anthropic (HTTP ${r.status}).`;
   }
 
@@ -432,16 +486,18 @@ export class Engine extends EventEmitter {
 
   #run(kind, fn) {
     if (this.kind === 'work') throw new HttpError(409, 'this is a work thread: give the agent a task instead');
-    if (this.busy) throw new HttpError(409, 'a turn is already running');
-    this.task = kind;
-    this.#send('busy', { busy: true, kind });
+    const here = { orch: this.orch, transcript: this.transcript, project: this.project };
+    if (this.busy) throw new HttpError(409, this.running.orch === here.orch ? 'an answer is still being written: wait for it or stop it' : 'an answer is still being written in another thread: wait for it or stop it');
+    this.running = here;
+    this.#send('busy', { busy: true, kind, ...this.#busyIn() });
     // Fire and forget: progress and results arrive as events, failures as a `failure` event.
     Promise.resolve()
-      .then(fn)
-      .catch((e) => this.#send('failure', { message: e.message, kind: e.constructor?.name }))
+      .then(() => fn(here.orch))
+      .catch((e) => this.#send('failure', { message: e.message, kind: e.constructor?.name, ...this.#busyIn() }))
       .finally(() => {
-        this.task = null;
-        this.#send('busy', { busy: false, kind });
+        const where = this.#busyIn();
+        this.running = null;
+        this.#send('busy', { busy: false, kind, ...where });
         this.#send('state', this.state());
       });
     return { started: kind };
@@ -452,14 +508,22 @@ export class Engine extends EventEmitter {
     try { this.emit('event', type, data); } catch { /* a broken view must not break a run */ }
   }
 
+  /** The saved settings. A file that can't be read as settings is copied aside before anything is saved over it. */
   #readConfig() {
-    try { return JSON.parse(fs.readFileSync(this.configFile, 'utf8')) ?? {}; } catch { return {}; }
+    try {
+      const v = readJson(this.configFile);
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      throw new SyntaxError('not a list of settings');
+    } catch (err) {
+      if (err.code === 'ENOENT') return {};
+      this.log.error('the settings file could not be read; starting without it', err);
+      try { fs.copyFileSync(this.configFile, `${this.configFile}.broken`); } catch { /* unreadable altogether */ }
+      return {};
+    }
   }
 
   #writeConfig() {
-    fs.mkdirSync(this.home, { recursive: true });
-    const clean = Object.fromEntries(Object.entries(this.config).filter(([, v]) => v !== undefined));
-    fs.writeFileSync(this.configFile, JSON.stringify(clean, null, 2) + '\n', { mode: 0o600 });
+    writeJson(this.configFile, Object.fromEntries(Object.entries(this.config).filter(([, v]) => v !== undefined)));
   }
 }
 

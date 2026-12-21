@@ -156,7 +156,7 @@ test('settings: keys are trimmed and checked for the right kind', () => {
   assert.match(validateKey('anthropic', 'sk-ant-oat01-abc').error, /subscription token.*Console API key/);
   assert.match(validateKey('anthropic', 'sk-ant-admin01-abc').error, /admin key/);
   assert.match(validateKey('anthropic', 'xai-abc').error, /xAI key/);
-  assert.match(validateKey('anthropic', 'hello').error, /sk-ant-api/);
+  assert.match(validateKey('anthropic', 'hello').error, /sk-ant-/);
   assert.match(validateKey('xai', KEY).error, /Anthropic key/);
   assert.match(validateKey('xai', '1b2c3d4e-0000-4000-8000-123456789abc').error, /key ID/);
   assert.deepEqual(validateKey('xai', ' xai-abc '), { value: 'xai-abc' });
@@ -169,6 +169,28 @@ function fakeKeychain() {
   return { backend: 'fake', store, unavailable: () => null, get: (n) => store.get(n) ?? null, set: (n, v) => store.set(n, v), delete: (n) => store.delete(n) };
 }
 const engineWith = (fetchFn) => new Engine({ home: tmp(), keychain: fakeKeychain(), providers: { claude: new ClaudeCodeProvider({ apiKey: null, spawnFn: () => { throw new Error('no spawn'); } }), grok: new MockProvider('grok') }, fetchFn });
+
+test('keys: an Anthropic key is picked out of the snippet it was copied in', () => {
+  for (const text of [`export ANTHROPIC_API_KEY="${KEY}"`, `ANTHROPIC_API_KEY=${KEY}`, `setx ANTHROPIC_API_KEY ${KEY}`, `curl https://api.anthropic.com/v1/messages -H "x-api-key: ${KEY}" -d '{"model":"m"}'`, `{"apiKey":"${KEY}"}`]) {
+    assert.deepEqual(validateKey('anthropic', text), { value: KEY }, text);
+  }
+  assert.deepEqual(validateKey('anthropic', 'sk-ant-new01-some-later-kind'), { value: 'sk-ant-new01-some-later-kind' }, 'only Anthropic can judge a kind entwine does not know');
+  assert.match(validateKey('anthropic', 'export ANTHROPIC_AUTH_TOKEN="sk-ant-oat01-abc"').error, /subscription token/);
+});
+
+test('keys: pasted text with no usable Anthropic key says what is wrong with it, and never repeats it', () => {
+  for (const text of ['sk-ant-...', 'sk-ant-api03-AbC...wXyZ', 'sk-ant-api03-AbC…wXyZ', 'sk-ant-api03-AbC****']) assert.match(validateKey('anthropic', text).error, /shortened/, text);
+  assert.match(validateKey('anthropic', 'curl https://api.anthropic.com/v1/messages -H "x-api-key: $ANTHROPIC_API_KEY"').error, /command or code/);
+  assert.doesNotMatch(validateKey('anthropic', 'hunter2').error, /hunter2/);
+});
+
+test('settings: a key for a whole organization (no workspace) is refused with what to change, not stored', async () => {
+  const e = engineWith(async () => ({ ok: false, status: 400, json: async () => ({ error: { type: 'invalid_request_error', message: 'This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header' } }) }));
+  await assert.rejects(e.setKey({ provider: 'anthropic', value: KEY }), (err) => err.status === 400 && /Scope/.test(err.message));
+  assert.equal(e.keychain.store.size, 0);
+  const other = engineWith(async () => ({ ok: false, status: 400, json: async () => { throw new Error('not JSON'); } }));
+  assert.match((await other.setKey({ provider: 'anthropic', value: KEY })).warning, /HTTP 400/);
+});
 
 test('settings: a saved Anthropic key is checked with a free GET /v1/models before it is stored', async () => {
   const seen = [];

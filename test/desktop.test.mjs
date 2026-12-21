@@ -117,7 +117,7 @@ test('engine: settings persist to config.json (no secrets) and apply to the budg
   assert.deepEqual(saved, { vault: '/vault', maxUsd: 0.5, grokModel: 'grok-x', claudeModel: 'some-model' });
   e.setSettings({ maxUsd: null, claudeModel: '' });
   assert.equal(e.budget.maxUsd, Infinity);
-  assert.equal(e.providers.claude.model, null);
+  assert.equal(e.providers.claude.model, 'mock-claude', 'back to what it was before the user chose');
   assert.throws(() => e.setSettings({ maxUsd: -1 }), (err) => err.status === 400);
   const again = new Engine({ providers: mocks(), home, keychain: fakeKeychain() });
   assert.equal(again.config.vault, '/vault');
@@ -275,13 +275,18 @@ test('engine: open(null) still starts a Chats thread in sessions/, and launching
   assert.equal(path.dirname(e.transcript.file), path.join(home, 'sessions'));
 });
 
-test('engine: switching threads while a turn runs is refused with 409', async () => {
+test('engine: switching threads while a turn runs lets it finish in its own thread', async () => {
   const e = engine();
   e.createProject({ name: 'p', folder: projectDir() });
   const done = idle(e);
   e.ask('busy now');
-  assert.throws(() => e.openThread('p', null), (err) => err.status === 409);
+  const { file } = e.transcript;
+  assert.equal(e.openThread('p', null).busy, true);
+  await new Promise(setImmediate); // the question is written
+  assert.deepEqual(e.threads('chats').map((x) => [x.title, x.status]), [['busy now', 'running']], 'still in the sidebar before its first answer');
   await done;
+  assert.deepEqual(e.transcript.events, [], 'nothing lands in the thread that is open now');
+  assert.deepEqual(Transcript.open(file).events.map((x) => x.author), ['user', 'claude', 'grok']);
 });
 
 test('engine: a thread with a torn last line still opens', () => {
@@ -407,6 +412,7 @@ async function workServer(t) {
   const json = { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' };
   const post = (p, body, headers = json) => req(s.port, { method: 'POST', path: p, headers, body });
   e.createProject({ name: 'Site', folder: projectDir() });
+  e.setProjectAuto({ project: 'site', on: false }); // these tests are about the approvals
   return { e, s, json, post, fake };
 }
 
@@ -489,7 +495,7 @@ test('ui: + Work is live and the work view has approval and pause controls', asy
   t.after(() => s.close());
   const auth = { authorization: `Bearer ${s.token}` };
   const page = (await req(s.port, { headers: auth })).body;
-  const app = (await req(s.port, { path: '/app.js', headers: auth })).body;
+  const app = (await Promise.all(['/app.js', '/thread.js', '/cards.js'].map((p) => req(s.port, { path: p, headers: auth })))).map((r) => r.body).join('\n');
   assert.doesNotMatch(app, /Coming in the next update/, 'the old disabled placeholder is gone');
   assert.match(app, /data-work="/, '+ Work opens a work thread for its project');
   assert.doesNotMatch(app, /data-work="[^"]*"[^>]*disabled/);
@@ -711,7 +717,7 @@ test('server: hand-off rule, continue and per-agent stop routes', async (t) => {
 test('ui: app.js wires tandem work: start together, mentions, diffs, merges, hand-offs, per-member stop', async (t) => {
   const s = await startServer({ engine: engine() });
   t.after(() => s.close());
-  const app = (await req(s.port, { path: '/app.js', headers: { authorization: `Bearer ${s.token}` } })).body;
+  const app = (await Promise.all(['/app.js', '/thread.js'].map((p) => req(s.port, { path: p, headers: { authorization: `Bearer ${s.token}` } })))).map((r) => r.body).join('\n');
   for (const s2 of ['/api/thread/diff', '/api/thread/merge', '/api/thread/handoff-rule', '/api/thread/handoff-continue', 'dataset.agents', 'Message the team', 'data-stop-agent']) assert.ok(app.includes(s2), s2);
   assert.doesNotMatch(app, /\sstyle=/);
 });

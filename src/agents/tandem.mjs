@@ -6,11 +6,11 @@ import { escapeUntrusted } from '../transcript.mjs';
 const MAX_HANDOFFS = 6;
 const PING_PONG = 4; // two rounds: a→b, b→a, a→b, b→a
 const REQUEST_CAP = 2000;
-const MENTION = /(?<![\w.@])@(\w+)\b/g;
+const MENTION = /(?<![\w.@])@(\w+)\b(?![./\\]\w)/g; // @claude.md is a file
 const HANDOFF = /^\s*@(\w+):\s*(\S.*?)\s*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/; // a code fence: its kind and length close it
 const INDENTED = /^( {4}|\t)/; // indented code
-const LEADING = /^\s*(?:@\w+\b[\s,:;]*(?:(?:and|&)\s+)?)+/i; // "@claude, @grok and …" opening a message
+const LEADING = /^\s*(?:@\w+\b(?![./\\]\w)[\s,:;]*(?:(?:and|&)\s+)?)+/i; // "@claude, @grok and …" opening a message
 
 export const memberLabel = (id) => id.charAt(0).toUpperCase() + id.slice(1);
 

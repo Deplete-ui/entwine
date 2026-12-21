@@ -2,6 +2,7 @@
 // fields so approval cards, "Always" rules and file-change rows treat both lanes alike. Every path
 // goes through resolveInside first; every result is bounded. `Bash` is defined here but run by
 // command.mjs. Results are { text, isError }; nothing here throws.
+import { isUtf8 } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -32,16 +33,17 @@ const num = (description) => ({ type: 'number', description });
 export const TOOL_DEFS = [
   fn('Read', 'Read a text file in the project folder, with line numbers. Up to 2000 lines per call; use offset to read on.',
     { file_path: str('Path of the file, relative to the project folder'), offset: num('First line to read, from 1'), limit: num('How many lines (at most 2000)') }, ['file_path']),
-  fn('Write', 'Create or overwrite a file in the project folder. The user approves every write.',
+  fn('Write', 'Create or overwrite a file in the project folder.',
     { file_path: str('Path of the file, relative to the project folder'), content: str('The whole new content') }, ['file_path', 'content']),
-  fn('Edit', 'Replace text in a file. old_string must appear exactly once unless replace_all is true. The user approves every edit.',
+  fn('Edit', 'Replace text in a file. old_string must appear exactly once unless replace_all is true.',
     { file_path: str('Path of the file'), old_string: str('Exact text to replace'), new_string: str('Replacement text'), replace_all: { type: 'boolean', description: 'Replace every occurrence' } }, ['file_path', 'old_string', 'new_string']),
-  fn('Bash', 'Run a shell command in the project folder (cmd.exe on Windows, sh elsewhere). The user approves every command. Output is capped; runs stop after 120 s.',
+  fn('Bash', 'Run a shell command in the project folder (cmd.exe on Windows, sh elsewhere). Output is capped; runs stop after 120 s.',
     { command: str('The command line'), description: str('What it does, in a few words') }, ['command']),
   fn('Glob', 'Find files by glob pattern (**, *, ?, {a,b}), relative to path. Skips .git and node_modules.',
     { pattern: str('Glob pattern, e.g. src/**/*.js'), path: str('Folder to search from (default: the project folder)') }, ['pattern']),
   fn('Grep', 'Search file contents with a JavaScript regular expression. Output: path:line:text.',
     { pattern: str('Regular expression'), path: str('File or folder to search (default: the project folder)'), glob: str('Only files matching this glob, e.g. *.js'), '-i': { type: 'boolean', description: 'Ignore case' } }, ['pattern']),
+  fn('WebSearch', 'Search the web and get a short answer with sources. Costs a few cents.', { query: str('What to find out, as a full question') }, ['query']),
   fn('LS', 'List a folder. Folders end with /.', { path: str('Folder (default: the project folder)') }, []),
 ];
 
@@ -165,12 +167,15 @@ function write(root, input) {
 
 function edit(root, input) {
   const file = resolveInside(root, need(input, 'file_path'));
-  const from = need(input, 'old_string');
-  const to = need(input, 'new_string');
+  let from = need(input, 'old_string');
+  let to = need(input, 'new_string');
   if (from === to) return fail('old_string and new_string are the same');
-  const text = fs.readFileSync(file, 'utf8');
-  const count = text.split(from).length - 1;
   const rel = relOf(root, file);
+  const raw = fs.readFileSync(file);
+  if (!isUtf8(raw)) return fail(`${rel} is not UTF-8 text: saving an edit would damage the rest of it`);
+  const text = raw.toString('utf8');
+  if (/\r\n/.test(text) && (!text.includes(from) || !/(?<!\r)\n/.test(text))) [from, to] = [from, to].map((s) => s.replace(/\r?\n/g, '\r\n')); // Read shows lines without their \r
+  const count = text.split(from).length - 1;
   if (count === 0) return fail(`old_string was not found in ${rel}`);
   if (count > 1 && !input.replace_all) return fail(`old_string appears ${count} times in ${rel}: include more context to make it unique, or set replace_all`);
   fs.writeFileSync(file, input.replace_all ? text.split(from).join(to) : text.replace(from, () => to));

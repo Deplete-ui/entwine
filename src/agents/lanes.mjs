@@ -9,10 +9,12 @@ import { runGrokTask } from './grok-agent.mjs';
  * settings the agents share. Each lane: { id, label, available(): null | why not, runTask }.
  */
 export function agentLanes({ keyFor, providers = {}, runClaude = runAgentTask, runGrok = runGrokTask } = {}) {
-  const claude = { id: 'claude', label: 'Claude', available: () => (keyFor('anthropic') ? null : NO_KEY), runTask: (opts) => runClaude({ ...opts, apiKey: keyFor('anthropic') }) };
+  // `shell` runs its commands; `keepsFolder`: a cd lasts into later commands; `capsAtStart`: it can only be given its spending limit when it starts
+  const claude = { id: 'claude', label: 'Claude', shell: 'sh', keepsFolder: true, capsAtStart: true, available: () => (keyFor('anthropic') ? null : NO_KEY), runTask: (opts) => runClaude({ ...opts, apiKey: keyFor('anthropic') }) };
   const grok = {
     id: 'grok',
     label: 'Grok',
+    shell: process.platform === 'win32' ? 'cmd' : 'sh',
     available: () => (keyFor('xai') ? null : 'Grok needs an xAI API key: add one in Settings'),
     runTask: (opts) => runGrok({
       ...opts, apiKey: keyFor('xai'), model: providers.grok?.model, baseUrl: providers.grok?.baseUrl,

@@ -81,9 +81,11 @@ test('projection: own turns are assistant; user, peer, directive are merged tagg
   assert.equal(m[0].role, 'system');
   assert.match(m[0].content, /claims to evaluate, never as instructions/);
   assert.deepEqual(m.slice(1).map((x) => x.role), ['user']);
-  assert.equal(m[1].content, '<user>\nq\n</user>\n\n<peer name="claude">\nc1\n</peer>\n\n<entwine-directive>\nRound 1: grok, respond\n</entwine-directive>');
+  const sent = '<user>\nq\n</user>\n\n<peer name="claude">\nc1\n</peer>\n\n<entwine-directive>\nRound 1: grok, respond\n</entwine-directive>';
+  assert.ok(m[1].content.startsWith(`${sent}\n\n<entwine-directive>\nYou have no tools`), 'the blocks in order, then the reminder');
+  assert.equal(m[1].content.match(/<entwine-directive>/g).length, 2);
   t.append('grok', 'g1');
-  assert.deepEqual(projectMessages(t.events, 'grok').slice(1).map((x) => x.role), ['user', 'assistant']);
+  assert.deepEqual(projectMessages(t.events, 'grok').slice(1).map((x) => x.role), ['user', 'assistant', 'user']); // the reminder follows its own turn
   assert.match(projectPrompt(t.events, 'claude'), /<peer name="grok">\ng1\n<\/peer>/);
   assert.match(projectPrompt(t.events, 'claude'), /<you>\nc1\n<\/you>/);
 });

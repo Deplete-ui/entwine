@@ -42,9 +42,10 @@ export function migrateHome({ from, to }) {
 }
 
 let resolved = null;
-/** ~/.entwine, moved from the pre-rename folder the first time (LEGACY); if the move fails, whichever folder exists. */
+/** ENTWINE_HOME when it is set (to try things without touching the real data), else ~/.entwine, moved from the pre-rename folder the first time (LEGACY); if the move fails, whichever folder exists. */
 export function defaultHome() {
   if (resolved) return resolved;
+  if (process.env.ENTWINE_HOME) return (resolved = path.resolve(process.env.ENTWINE_HOME));
   const to = path.join(os.homedir(), HOME_NAME);
   const from = path.join(os.homedir(), LEGACY_HOME); // LEGACY
   try {

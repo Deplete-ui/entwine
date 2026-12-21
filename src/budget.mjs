@@ -43,7 +43,7 @@ export class Budget {
       projected += (await p.estimate?.(inputChars, this.expectedOut(lane))) ?? 0;
     }
     if (this.spent + projected > this.maxUsd) {
-      throw new BudgetError(`budget: ${what} is projected at ~$${projected.toFixed(3)}; with $${this.spent.toFixed(3)} spent that would pass the $${this.maxUsd.toFixed(2)} cap (--max-usd). Raise it with /budget <usd>.`);
+      throw new BudgetError(`budget: ${what} is projected at ~$${projected.toFixed(3)}; with $${this.spent.toFixed(3)} spent that would pass the $${this.maxUsd.toFixed(2)} cap. Raise the cap in Settings (in the terminal: /budget <usd>).`);
     }
     return projected;
   }

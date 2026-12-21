@@ -1,7 +1,7 @@
 // The Activity view: every agent across projects and every approval waiting on the user, in one
 // place. Pure functions of the /api/activity payload (tested under Node); every value is escaped.
 // Avatars are drawn afterwards into the .avslot elements by app.js.
-import { approvalBody, esc } from './cards.js';
+import { approvalBody, esc, whyHtml } from './cards.js';
 
 const STATUS_TEXT = { running: 'Working', waiting: 'Waiting for you', queued: 'Queued: waits for its turn', paused: 'Paused at the spending cap', idle: 'Idle', stopped: 'Stopped', error: 'Error' };
 const LIVE = new Set(['running', 'waiting', 'queued']);
@@ -25,7 +25,7 @@ function rowHtml(r) {
     + `<span class="avslot" data-m="${esc(r.agent)}" data-state="${avatarState(r.status)}"></span>`
     + `<button type="button" class="aopen" data-open="${where(r.project, r.thread)}" title="Open this thread">`
     + `<span class="aname"><b>${esc(label(r.agent))}</b> <span>${esc(r.projectName)} / ${esc(r.title)}</span></span>`
-    + `<span class="astep"><i class="dot ${esc(r.status)}"></i>${esc(STATUS_TEXT[r.status] ?? r.status)}${detail ? ` · ${detail}` : ''}</span></button>`
+    + `<span class="astep"><i class="dot ${esc(r.status)}"></i>${esc(r.kind === 'check' ? 'Paused to check with you' : STATUS_TEXT[r.status] ?? r.status)}${detail ? ` · ${detail}` : ''}</span></button>`
     + `<span class="ameta">${n ? `<span>${n} file${n === 1 ? '' : 's'} changed</span>` : ''}<b>${esc(rowCost(r))}</b>${r.billed === false ? '<span>on your plan</span>' : ''}</span>`
     + `${LIVE.has(r.status) ? `<button type="button" class="stop" data-stop="${where(r.project, r.thread)}" data-agent="${esc(r.agent)}">Stop</button>` : ''}</li>`;
 }
@@ -33,7 +33,7 @@ function rowHtml(r) {
 function approvalHtml(a, threadName, folders) {
   const id = esc(a.id);
   return `<div class="approval open"><h3>${esc(label(a.agent))} wants to use <b>${esc(a.tool)}</b><small>${esc(threadName)}</small></h3>`
-    + approvalBody(a.tool, a.input, { folder: folders[a.project] ?? a.cwd })
+    + whyHtml(a.why) + approvalBody(a.tool, a.input, { folder: folders[a.project] ?? a.cwd })
     + `<div class="actions"><button type="button" class="ghost" data-approval="${id}" data-decision="deny">Deny</button>`
     + `${a.always ? `<button type="button" class="ghost" data-approval="${id}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(a.alwaysLabel ?? 'Always in this thread')}</button>` : ''}`
     + `<button type="button" class="send" data-approval="${id}" data-decision="allow">Allow</button>`

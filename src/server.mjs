@@ -6,9 +6,21 @@ import { fileURLToPath } from 'node:url';
 import { HttpError } from './engine.mjs';
 
 export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
-const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/avatars.js': ['avatars.js', 'text/javascript; charset=utf-8'], '/cards.js': ['cards.js', 'text/javascript; charset=utf-8'], '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'], '/activity.js': ['activity.js', 'text/javascript; charset=utf-8'], '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'], '/update.js': ['update.js', 'text/javascript; charset=utf-8'], '/fonts/Geist.woff2': ['fonts/Geist.woff2', 'font/woff2'], '/fonts/GeistMono.woff2': ['fonts/GeistMono.woff2', 'font/woff2'] };
+const SCRIPTS = ['app', 'activity', 'avatars', 'cards', 'files', 'keys', 'markdown', 'patch', 'setup', 'theme', 'thread', 'update'];
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  ...Object.fromEntries(SCRIPTS.map((s) => [`/${s}.js`, [`${s}.js`, 'text/javascript; charset=utf-8']])),
+  ...Object.fromEntries(['Geist', 'GeistMono'].map((f) => [`/fonts/${f}.woff2`, [`fonts/${f}.woff2`, 'font/woff2']])),
+};
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY = 1 << 20;
+
+/** The saved theme goes on <html> before the page paints; none means follow the system. */
+function themed(pathname, text, theme) {
+  if (pathname !== '/' || (theme !== 'light' && theme !== 'dark')) return text;
+  return text.replace('<html lang="en">', `<html lang="en" data-theme="${theme}">`);
+}
 
 /**
  * The engine's local server: the desktop window (and, if you want, a browser tab) is a client.
@@ -20,12 +32,6 @@ const MAX_BODY = 1 << 20;
  * - state-changing calls are POST + JSON with a same-origin Origin (blocks cross-site forms);
  * - the UI is served with a strict CSP and no inline script.
  */
-/** The saved theme goes on <html> before the page paints; none means follow the system. */
-function themed(pathname, text, theme) {
-  if (pathname !== '/' || (theme !== 'light' && theme !== 'dark')) return text;
-  return text.replace('<html lang="en">', `<html lang="en" data-theme="${theme}">`);
-}
-
 export function startServer({ engine, host = '127.0.0.1', port = 0, token = crypto.randomBytes(32).toString('base64url'), uiDir = UI_DIR, pickFolder = null, updates = null } = {}) {
   const clients = new Set();
   engine.log?.addSecret(token); // never in the log, even inside a logged URL
@@ -52,6 +58,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
     if (req.headers.origin !== undefined) return send(403, 'agent requests never come from a page');
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return send(415, 'send JSON');
     const body = await readJson(req);
+    if (body.hook === 'before_edit') return send(200, engine.agents.beforeEdit(agentKey, body));
     req.setTimeout(0); // the user may take a while to answer
     res.setTimeout(0);
     const ac = new AbortController();
@@ -103,6 +110,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
       if (req.method === 'GET' && url.pathname === '/api/activity') return send(200, engine.activity());
       if (req.method === 'GET' && url.pathname === '/api/sessions') return send(200, engine.sessions());
       if (req.method === 'GET' && url.pathname === '/api/markdown') return send(200, { markdown: engine.markdown() });
+      if (req.method === 'GET' && url.pathname === '/api/files') return send(200, await engine.findFiles({ project: url.searchParams.get('project') ?? '', query: url.searchParams.get('q') ?? '' }));
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(200, engine.projects());
       if (req.method === 'GET' && url.pathname === '/api/threads') return send(200, engine.threads(url.searchParams.get('project') ?? ''));
       if (req.method === 'GET' && url.pathname === '/api/thread/diff') {
@@ -124,6 +132,9 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/abort': () => ({ aborted: engine.abort() }),
         '/api/open': () => engine.open(body.name ?? null),
         '/api/projects': () => engine.createProject({ name: body.name, folder: body.folder }),
+        '/api/project/folder': () => engine.setProjectFolder({ project: body.project, folder: body.folder }),
+        '/api/project/auto': () => engine.setProjectAuto({ project: body.project, on: body.on }),
+        '/api/work/undo': () => engine.undoWork({ project: body.project, thread: body.thread, run: body.run }),
         '/api/thread/open': () => engine.openThread(String(body.project ?? ''), body.thread ?? null),
         '/api/thread/new-work': () => engine.newWorkThread(String(body.project ?? ''), body.agents === undefined ? { agent: String(body.agent ?? 'claude') } : { agents: Array.isArray(body.agents) ? body.agents : null }),
         '/api/work': () => engine.work(body.text, { overCapOnce: body.overCapOnce === true, ...(body.to !== undefined ? { to: body.to } : {}) }),
@@ -137,7 +148,7 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/key': () => engine.setKey({ provider: body.provider, value: body.value }),
         '/api/export': () => engine.exportObsidian(),
         '/api/setup/done': () => engine.finishSetup(),
-        // The desktop app's native folder picker; a browser tab has none, so the route doesn't exist there.
+        // Only the desktop app has these: a browser tab has no updater and no native folder picker.
         ...(updates ? { '/api/update/restart': () => { updates.restart(); return updates.state(); } } : {}),
         ...(pickFolder ? { '/api/pick-folder': async () => ({ folder: (await pickFolder()) ?? null }) } : {}),
       };

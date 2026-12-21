@@ -15,7 +15,7 @@ function speakerAt(line) {
   const s = line.trimStart();
   let m = s.match(/^\[([a-z ]+)\]\s*:?/i);
   if (m && NAMES.includes(m[1].toLowerCase())) return m[1].toLowerCase();
-  m = s.match(/^<(user|you|peer|entwine-directive|entwine-notice|transcript)\b[^>]*>/i);
+  m = s.match(/^<(user|you|peer|file|entwine-directive|entwine-notice|transcript)\b[^>]*>/i);
   if (m) return `<${m[1].toLowerCase()}>`;
   return null;
 }

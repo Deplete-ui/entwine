@@ -1,59 +1,20 @@
 // entwine desktop UI: a client of the local engine server. Draws the shared transcript, streams
-// both teammates live side by side, and sends commands. Everything model-written is text: it is
-// escaped before any markup is built.
+// both teammates live side by side, and sends commands. The HTML itself is built, and escaped, in
+// thread.js, cards.js and the other modules.
 import { createAvatar } from '/avatars.js';
-import { approvalBody, toolSummary, workMenuHtml, commitHtml, handoffHtml, handoffPausedHtml, diffPanelHtml, handoffRulesHtml, chipsHtml, chatAvailability, soloNoticeHtml, memberNoticeHtml } from '/cards.js';
+import { esc, workMenuHtml, chipsHtml, chatAvailability, soloNoticeHtml, memberNoticeHtml, autoHtml } from '/cards.js';
+import { AGENTS, LIVE, NAME, UNKNOWN, agentLive, chatHtml, dirLabel, memberStatus, money, tandem, workHtml, workMembers } from '/thread.js';
+import { patch } from '/patch.js';
+import { atToken, insertFile, filePickHtml, pickKey } from '/files.js';
 import { setupHtml, setupBannerHtml } from '/setup.js';
 import { updateBannerHtml } from '/update.js';
+import { shortcutFor, stepKey, shortcutsHtml } from '/keys.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
 import { activityHtml } from '/activity.js';
 
 {
   const $ = (id) => document.getElementById(id);
-  const AGENTS = ['claude', 'grok'];
-  const NAME = { claude: 'Claude', grok: 'Grok' };
-  const S = { events: [], busy: false, live: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, agents: [], badges: {}, folders: {}, activity: false };
-  const LIVE = new Set(['running', 'waiting', 'queued']);
-  const agentLive = () => S.kind === 'work' && LIVE.has(S.agent?.status);
-  /** A work thread's members: its list, else the solo agent of a thread from before tandem work. */
-  const workMembers = () => (S.kind !== 'work' ? [] : S.events[0]?.meta?.members ?? [S.events[0]?.meta?.agent ?? 'claude']);
-  const tandem = () => workMembers().length > 1;
-  const memberStatus = (a) => S.agent?.members?.[a] ?? S.agent?.status ?? 'idle';
-
-  // ---- text ----------------------------------------------------------------------------------
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const inl = (s) => esc(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[\s(])_([^_]+)_(?=[\s).,:;]|$)/g, '$1<em>$2</em>')
-    .replace(/(^|[\s(])\*([^*\s][^*]*)\*(?=[\s).,:;]|$)/g, '$1<em>$2</em>');
-  function md(t) {
-    const L = String(t ?? '').replace(/\r/g, '').split('\n');
-    let h = ''; let list = null; let para = [];
-    const flushP = () => { if (para.length) { h += `<p>${para.map(inl).join('<br>')}</p>`; para = []; } };
-    const flushL = () => { if (list) { h += `</${list}>`; list = null; } };
-    for (let i = 0; i < L.length; i++) {
-      const l = L[i]; let m;
-      if (l.startsWith('```')) { flushP(); flushL(); const c = []; while (++i < L.length && !L[i].startsWith('```')) c.push(L[i]); h += `<pre><code>${esc(c.join('\n'))}</code></pre>`; continue; }
-      if ((m = l.match(/^#{1,6}\s+(.*)/))) { flushP(); flushL(); h += `<h4>${inl(m[1])}</h4>`; continue; }
-      if ((m = l.match(/^\s?([-*]|\d+[.)])\s+(.*)/))) {
-        flushP();
-        const k = /\d/.test(m[1]) ? 'ol' : 'ul';
-        if (list !== k) { flushL(); h += `<${k}>`; list = k; }
-        h += `<li>${inl(m[2])}`;
-        while (i + 1 < L.length && /^\s{2,}\S/.test(L[i + 1])) h += `<br>${inl(L[++i].trim().replace(/^([-*]|\d+[.)])\s+/, '· '))}`;
-        h += '</li>';
-        continue;
-      }
-      if ((m = l.match(/^>\s?(.*)/))) { flushP(); flushL(); h += `<blockquote>${inl(m[1])}</blockquote>`; continue; }
-      if (!l.trim()) { flushP(); flushL(); continue; }
-      flushL(); para.push(l);
-    }
-    flushP(); flushL();
-    return h;
-  }
-  const UNKNOWN = ' + unknown'; // part of a cost xAI did not report
-  const money = (n) =>`$${(n ?? 0) < 0.01 && n ? n.toFixed(4) : (n ?? 0).toFixed(2)}`;
+  const S = { events: [], busy: false, busyIn: null, live: null, diff: null, notes: [], lanes: {}, budget: null, settings: {}, keychain: {}, session: null, project: 'chats', thread: null, mode: 'ask', to: 'both', ready: false, kind: 'chat', agent: null, agents: [], badges: {}, folders: {}, activity: false };
 
   // ---- server --------------------------------------------------------------------------------
   async function api(path, body) {
@@ -69,24 +30,38 @@ import { activityHtml } from '/activity.js';
       return r;
     } catch (e) { toast(e.message, true); return null; }
   }
+  /** Save a pasted key; a refusal stays under its field until the next try. */
+  async function saveKey(provider, value, errId) {
+    $(errId).textContent = '';
+    try {
+      const r = await api('/api/key', { provider, value });
+      toast(r.warning || `Key saved to ${r.stored}`);
+      return r;
+    } catch (e) { $(errId).textContent = e.message; return null; }
+  }
   let toastTimer = null;
   function toast(msg, bad = false) {
     const t = $('toast');
     t.textContent = msg;
+    // Top layer, re-opened each time so it sits above whatever opened last (setup, the Settings dialog).
+    if (t.matches(':popover-open')) t.hidePopover();
+    t.showPopover();
     t.className = `show${bad ? ' bad' : ''}`;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.className = ''; }, bad ? 6000 : 3000);
   }
 
+  let steppingTo = null; // the thread a next/previous shortcut is opening, so quick presses keep moving on
+
   // ---- live events ---------------------------------------------------------------------------
   const es = new EventSource('/api/events');
   const on = (type, fn) => es.addEventListener(type, (m) => fn(JSON.parse(m.data)));
   on('state', applyState);
-  on('session', (st) => { S.live = null; S.notes = []; applyState(st); loadSessions(); });
+  on('session', (st) => { S.notes = []; S.diff = null; applyState(st); if (unsent.has(S.session)) { putBack(unsent.get(S.session)); unsent.delete(S.session); } scroller.scrollTop = scroller.scrollHeight; if (steppingTo === `${S.project}/${S.thread}`) steppingTo = null; loadSessions(); });
   on('append', (ev) => {
     S.events.push(ev);
     if (S.live?.lanes.has(ev.author)) { S.live.lanes.delete(ev.author); if (!S.live.lanes.size) S.live = null; }
-    renderLog(); renderLive(); renderTrack(); renderTitle();
+    queueLog(); renderLive(); renderTrack(); renderTitle();
   });
   on('lanes:start', ({ run, lanes, quiet }) => {
     S.live = { run, quiet, lanes: new Map(lanes.map((l) => [l.name, { ...l, text: '', footer: '', error: '', done: false, t0: Date.now() }])) };
@@ -98,7 +73,7 @@ import { activityHtml } from '/activity.js';
   on('projects', () => loadSessions());
   on('agent-activity', () => queueActivity());
   on('agent-status', ({ project, thread, status, agents }) => {
-    if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; S.agent.members = agents ?? S.agent.members; renderLog(); renderBusy(); }
+    if (project === S.project && thread === S.thread && S.agent) { S.agent.status = status; S.agent.members = agents ?? S.agent.members; queueLog(); renderBusy(); }
     queueSessions(); queueActivity();
   });
   on('approval', (d) => {
@@ -106,26 +81,30 @@ import { activityHtml } from '/activity.js';
     S.badges = { ...S.badges, [k]: Math.max(0, (S.badges[k] ?? 0) + (d.state === 'pending' ? 1 : -1)) };
     if (d.project === S.project && d.thread === S.thread && S.agent) {
       S.agent.pending = d.state === 'pending' ? [...S.agent.pending, { id: d.id, tool: d.tool, input: d.input, always: d.always, alwaysLabel: d.alwaysLabel }] : S.agent.pending.filter((p) => p.id !== d.id);
-      renderLog(); renderBusy();
+      queueLog(); renderBusy();
     }
     queueSessions(); queueActivity(); renderActBadge();
     if (d.state === 'pending' && !S.activity && !(d.project === S.project && d.thread === S.thread)) toast(`${NAME[d.agent] ?? d.agent} is waiting for your approval in another thread`);
   });
   on('note', ({ text }) => { S.notes.push({ text }); renderNotes(); });
-  on('failure', ({ message }) => { S.notes.push({ text: message, bad: true }); renderNotes(); toast(message, true); });
-  on('busy', ({ busy }) => {
-    S.busy = busy;
-    if (!busy) { S.live = null; renderLive(); loadSessions(); }
+  const isHere = (at) => at?.project === S.project && `${at.thread}.jsonl` === S.session;
+  on('failure', ({ message, ...at }) => { if (isHere(at)) { S.notes.push({ text: message, bad: true }); renderNotes(); } toast(message, true); });
+  on('busy', ({ busy, ...at }) => {
+    Object.assign(S, { busy, busyIn: busy ? at : null });
+    if (isHere(at)) S.thread ??= at.thread; // a new chat has a name once something is asked in it
+    if (!busy && isHere(at)) { S.live = null; renderLive(); }
+    queueSessions();
     renderBusy(); renderTrack();
   });
   es.onerror = () => { S.ready = false; renderBusy(); if (es.readyState === EventSource.CLOSED) toast('Lost the connection to the entwine engine. Restart the app.', true); };
 
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
-    Object.assign(S, { events: st.events, busy: st.busy, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, agents: st.agents ?? [], badges: st.pendingByThread ?? {} });
+    Object.assign(S, { events: st.events, busy: st.busy, busyIn: st.busyIn, live: st.live && { ...st.live, lanes: new Map(st.live.lanes.map((l) => [l.name, { ...l }])) }, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, agents: st.agents ?? [], badges: st.pendingByThread ?? {} });
     applyTheme(S.settings.theme);
     $('themeBtn').textContent = themeLabel(S.settings.theme);
     renderAll(); renderActBadge();
+    if (document.activeElement === $('input')) offerFiles(); else closePick(); // another project's files now
   }
 
   // ---- rendering -----------------------------------------------------------------------------
@@ -154,31 +133,38 @@ import { activityHtml } from '/activity.js';
   function renderMembers() {
     const work = workAgent();
     if (work) memberAvatar(work);
-    const team = workMembers();
+    const team = workMembers(S);
     for (const a of team) memberAvatar(a);
     for (const [a, av] of Object.entries(memberAv)) {
       const lane = S.live?.lanes.get(a);
       // an <svg>: .hidden is a plain property there, so the attribute is set
-      if (work) { av.el.toggleAttribute('hidden', !team.includes(a)); av.setState(WORK_AVATAR[memberStatus(a)] ?? 'idle'); continue; }
+      if (work) { av.el.toggleAttribute('hidden', !team.includes(a)); av.setState(WORK_AVATAR[memberStatus(S, a)] ?? 'idle'); continue; }
       av.el.toggleAttribute('hidden', !AGENTS.includes(a)); // a chat has the chat pair
       av.setState(S.lanes[a]?.problem ? 'asleep' : lane && !lane.done ? 'thinking' : 'idle');
     }
   }
   const WORK_AVATAR = { running: 'working', waiting: 'waiting', queued: 'thinking', idle: 'idle', paused: 'asleep', stopped: 'asleep', error: 'asleep' };
   let msgAv = [];
-  /** Fill the avatar slots that renderLog left in the transcript; the previous ones are destroyed. */
+  /** Fill the avatar slots of rows that are new in the log; those of rows that went are destroyed. */
   function fillAvatarSlots() {
-    for (const a of msgAv) a.destroy();
-    msgAv = [...$('log').querySelectorAll('.avslot')].map((slot) => {
+    for (const a of msgAv) if (!a.el.isConnected) a.destroy();
+    msgAv = msgAv.filter((a) => a.el.isConnected).concat([...$('log').querySelectorAll('.avslot:empty')].map((slot) => {
       const a = createAvatar(slot.dataset.m, { size: 24, live: false });
       slot.appendChild(a.el);
       return a;
-    });
+    }));
   }
+  let logTimer = null;
+  const LOG_MS = 40; // events come in bursts: one redraw for each
+  function renderLog() {
+    clearTimeout(logTimer); logTimer = null;
+    keepBottom(() => { patch($('log'), S.kind === 'work' ? workHtml(S) : chatHtml(S), S.session); fillAvatarSlots(); });
+  }
+  function queueLog() { logTimer ??= setTimeout(renderLog, LOG_MS); }
 
   function renderChips() {
     renderMembers();
-    $('chips').innerHTML = chipsHtml({ members: S.kind === 'work' ? workMembers() : AGENTS, lanes: S.lanes, agents: S.agents });
+    $('chips').innerHTML = chipsHtml({ members: S.kind === 'work' ? workMembers(S) : AGENTS, lanes: S.lanes, agents: S.agents });
     const b = S.budget;
     if (!b) return;
     const sessionCost = { billed: 0, notional: 0, unknown: false };
@@ -191,128 +177,6 @@ import { activityHtml } from '/activity.js';
     $('spend').innerHTML = `<b>${money(sessionCost.billed)}${sessionCost.unknown ? UNKNOWN : ''}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}${sessionCost.notional ? `<br>Claude ${money(sessionCost.notional)} on your plan (not billed)` : ''}`;
   }
 
-  function dirLabel(e) {
-    const k = e.meta?.directive;
-    const r = (e.text.match(/Round (\d+)/) || [])[1];
-    if (k === 'blind') return ['Round 1', 'blind: neither sees the other'];
-    if (k === 'round') return [`Round ${r}`, 'both reply in parallel'];
-    if (k === 'joint-synthesis') return ['Joint answer', 'both write one, entwine merges'];
-    if (k === 'review') return ['Review', 'one teammate builds on the other'];
-    if (k === 'synthesis') return ['Summary', 'one writer'];
-    return [r ? `Round ${r}` : 'entwine', k ?? ''];
-  }
-
-  function turnHtml(e, { live = false } = {}) {
-    const m = e.meta ?? {};
-    const bits = [];
-    if (m.model) bits.push(m.model);
-    if (m.outputTokens) bits.push(`${m.outputTokens.toLocaleString()} tokens out`);
-    if (m.ms) bits.push(`${(m.ms / 1000).toFixed(1)}s`);
-    if (m.costUsd != null) bits.push(`${money(m.costUsd)}${m.billed ? '' : ' on plan'}`);
-    const tags = [m.aborted ? '<span class="tag">stopped · hidden from both</span>' : '', m.guard ? `<span class="tag">${esc(m.guard.reason)}</span>` : ''].join('');
-    return `<article class="turn ${esc(e.author)}"><div class="who">${live ? '' : `<span class="avslot" data-m="${esc(e.author)}"></span>`}<b>${esc(NAME[e.author] ?? e.author)}</b><span>${esc(bits.join(' · '))}</span>${tags}</div><div class="md">${md(e.text)}</div></article>`;
-  }
-
-  function convHtml(c) {
-    if (c.status === 'converged') return '<div class="conv ok"><h3>After this round: nothing disputed</h3>Both teammates wrote "DISAGREE: none", so the rounds stopped here.</div>';
-    if (c.status === 'unknown') return `<div class="conv"><h3>After round ${c.round}: can't tell yet</h3>${esc((c.missing ?? []).join(' and '))} didn't list positions.</div>`;
-    return `<div class="conv"><h3>After round ${c.round}: ${c.contested.length} point${c.contested.length === 1 ? '' : 's'} still disputed</h3>entwine raises each one by name in the next round.<ul>${c.contested.map((p) => `<li><b>${inl(p.text)}</b>, raised by ${esc(p.by.join(' and '))}<br><em>${inl(p.reason)}</em></li>`).join('')}</ul></div>`;
-  }
-
-  function renderLog() {
-    if (S.kind === 'work') { keepBottom(() => { $('log').innerHTML = workHtml(); fillAvatarSlots(); }); return; }
-    let h = ''; let pair = [];
-    const flush = () => { if (pair.length) { h += `<div class="pair">${pair.map((e) => turnHtml(e)).join('')}</div>`; pair = []; } };
-    S.events.forEach((e, i) => {
-      const m = e.meta ?? {};
-      if (AGENTS.includes(e.author)) { pair.push(e); return; }
-      flush();
-      if (e.author === 'user') {
-        h += `<div class="msg user" id="ev-${i}"><div class="lbl">You${m.mode ? ` · collaborate, up to ${esc((String(m.mode).match(/\d+/) || ['?'])[0])} rounds` : ''}</div><div class="md">${md(e.text)}</div></div>`;
-      } else if (e.author === 'directive') {
-        const [name, sub] = dirLabel(e);
-        h += `<div class="dir" id="ev-${i}"><h3>${esc(name)}</h3><span class="tag">${esc(sub)}</span><details><summary>What entwine told them</summary><div class="md">${md(e.text)}</div></details></div>`;
-      } else if (e.author === 'notice') {
-        if (m.kind === 'convergence') h += convHtml(m);
-        else if (m.kind === 'merged-synthesis') h += `<div class="merged md" id="ev-${i}">${md(m.summaryText)}</div>`;
-        else if (m.kind === 'judge') h += `<div class="judge" id="ev-${i}"><div class="who"><b>Blind judge: ${esc(NAME[m.judge] ?? m.judge)}</b><span>A = ${esc(m.mapping?.A)}, B = ${esc(m.mapping?.B)}</span></div><div class="md">${md(m.summaryText)}</div></div>`;
-        else if (m.kind === 'trimmed') h += `<div class="small">✂ ${esc(e.text)}${m.summaryText ? `<details><summary>Summary of what was removed</summary><div class="md">${md(m.summaryText)}</div></details>` : ''}</div>`;
-        else if (!m.hidden) h += `<div class="small">${esc(e.text)}</div>`;
-      }
-    });
-    flush();
-    keepBottom(() => { $('log').innerHTML = h; fillAvatarSlots(); });
-  }
-
-  // ---- work threads: an agent working in the project folder ---------------------------------
-  const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
-  const json = (v) => JSON.stringify(v, null, 2);
-  function approvalCard(e, answer) {
-    const m = e.meta;
-    const pending = !answer && agentLive();
-    const foot = answer
-      ? `<div class="verdict ${answer.behavior}">${answer.behavior === 'allow' ? 'Allowed' : 'Denied'}${answer.message ? ` · ${esc(answer.message)}` : ''}</div>`
-      : pending
-        ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button>${alwaysBtn(S.agent.pending.find((p) => p.id === m.approvalId), m.approvalId)}<button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
-        : '<div class="verdict">Not answered: the run ended</div>';
-    return `<div class="approval${pending ? ' open' : ''}"><h3>${esc(NAME[e.author] ?? e.author)} wants to use <b>${esc(m.tool)}</b></h3>${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
-  }
-  const alwaysBtn = (p, id) => (p?.always ? `<button type="button" class="ghost" data-approval="${esc(id)}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(p.alwaysLabel ?? 'Always in this thread')}</button>` : '');
-  /** Whether the user merged this commit's agent branch after it (a later commit shows Merge again). */
-  const mergedAfter = (c) => S.events.slice(S.events.indexOf(c) + 1).some((x) => x.meta?.type === 'work:merged' && x.meta.agent === c.author);
-  function workHtml() {
-    const results = new Map(); const answers = new Map();
-    for (const e of S.events) {
-      if (e.meta?.type === 'tool:result') results.set(e.meta.toolUseId, e);
-      if (e.meta?.type === 'approval:answer') answers.set(e.meta.approvalId, e.meta);
-    }
-    const lastStatus = S.events.findLast((e) => e.meta?.type === 'agent:status');
-    const lastPaused = S.events.findLastIndex((e) => e.meta?.type === 'handoff:paused');
-    const pausedOpen = lastPaused >= 0 && !S.events.slice(lastPaused + 1).some((e) => ['task', 'handoff', 'handoff:continue'].includes(e.meta?.type));
-    const handRules = {};
-    let h = ''; let hooks = []; let rules = 0;
-    const flushHooks = () => { if (hooks.length) { h += `<div class="small dim">hooks: ${hooks.map((x) => esc(`${x.name} ${x.outcome}`)).join(', ')}</div>`; hooks = []; } };
-    for (const e of S.events) {
-      const m = e.meta ?? {};
-      if (m.type !== 'hook') flushHooks();
-      if (m.type === 'task') h += `<div class="msg user"><div class="lbl">Task${tandem() && m.to ? ` for ${esc(m.to.map((a) => NAME[a] ?? a).join(' and '))}` : ''}</div><div class="md">${md(e.text)}</div></div>`;
-      else if (m.type === 'work:commit') h += commitHtml(e, { merged: mergedAfter(e) });
-      else if (m.type === 'work:merged') h += `<div class="small dim">You merged ${esc(NAME[m.agent] ?? m.agent)}'s branch <code>${esc(m.branch)}</code> into the folder (${esc(String(m.sha).slice(0, 7))})</div>`;
-      else if (m.type === 'handoff') h += handoffHtml(e);
-      else if (m.type === 'handoff:paused') h += handoffPausedHtml(e, { open: pausedOpen && S.events.indexOf(e) === lastPaused });
-      else if (m.type === 'handoff:continue') h += '<div class="small dim">You let the hand-off continue</div>';
-      else if (m.type === 'work:notice') h += `<div class="small">${esc(e.text)}</div>`;
-      else if (m.type === 'handoff:rule') handRules[m.after] = m.to ?? undefined;
-      else if (m.type === 'agent:text') h += `<article class="turn ${esc(e.author)} solo"><div class="who"><span class="avslot" data-m="${esc(e.author)}"></span><b>${esc(NAME[e.author] ?? e.author)}</b></div><div class="md">${md(e.text)}</div></article>`;
-      else if (m.type === 'tool:call') {
-        const r = results.get(m.toolUseId);
-        const st = !r ? (agentLive() ? 'run' : '') : r.meta.isError ? 'err' : 'ok';
-        h += `<details class="tool ${st}"><summary><b>${esc(m.name)}</b> <span>${esc(toolSummary(m.name, m.input))}</span></summary><pre>${esc(json(m.input))}</pre>${r ? `<pre class="out">${esc(r.text)}</pre>` : ''}</details>`;
-      } else if (m.type === 'file:change') h += `<div class="filechip">changed <code>${esc(m.path)}</code></div>`;
-      else if (m.type === 'approval:request') h += approvalCard(e, answers.get(m.approvalId));
-      else if (m.type === 'hook') hooks.push(m);
-      else if (m.type === 'approval:auto') h += `<div class="small dim">Allowed by your "always" rule: <b>${esc(m.tool)}</b> ${esc(toolSummary(m.tool, m.input))}</div>`;
-      else if (m.type === 'approval:rule') { rules++; h += `<div class="small dim">You allowed <b>${esc(m.tool)}</b>${m.command ? ` <code>${esc(clip(m.command, 200))}</code>` : ''}${m.under ? ` in <code>${esc(m.under)}</code>` : ''} for the rest of this thread</div>`; }
-      else if (m.type === 'approval:rules-cleared') { rules = 0; h += '<div class="small dim">"Always" rules cleared: everything asks again</div>'; }
-      else if (m.type === 'session:new') h += `<div class="small">Started a fresh Claude session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
-      else if (m.type === 'agent:status' && m.status === 'paused' && e === lastStatus) {
-        h += `<div class="paused"><b>Paused at the spending cap.</b> ${esc(m.reason)}<div class="actions"><button type="button" class="ghost" id="raiseCap">Raise cap</button><button type="button" class="send" id="runOnce" data-task="${esc(m.task)}"${m.to ? ` data-to="${esc(m.to.join(','))}"` : ''}>Run anyway once</button></div></div>`;
-      } else if (m.type === 'agent:status' && m.status === 'error') h += `<div class="small fail">${esc(m.reason ?? 'the run failed')}</div>`;
-      else if (m.type === 'agent:status' && m.status === 'stopped') h += `<div class="small">Stopped: ${esc(m.reason ?? '')}</div>`;
-      else if (m.type === 'agent:end' && m.started && (m.numTurns || m.costUsd)) h += `<div class="small dim">done · ${m.numTurns} step${m.numTurns === 1 ? '' : 's'} · ${m.costUnknown && !m.costUsd ? 'cost unknown' : `${money(m.costUsd)}${m.costUnknown ? UNKNOWN : ''}`}${m.billed ? '' : ' on your plan'}</div>`;
-    }
-    flushHooks();
-    if (rules) h += `<div class="small dim">${rules} "always" rule${rules === 1 ? '' : 's'} in this thread <button type="button" class="ghost mini" id="clearRules">Forget them</button></div>`;
-    if (tandem()) {
-      for (const a of workMembers()) {
-        const st = memberStatus(a);
-        if (LIVE.has(st)) h += `<div class="small working">${esc(NAME[a] ?? a)}: ${st === 'waiting' ? 'waiting for your answer…' : st === 'queued' ? 'queued, waits for its turn…' : 'working…'} <button type="button" class="ghost mini" data-stop-agent="${esc(a)}">Stop ${esc(NAME[a] ?? a)}</button></div>`;
-      }
-      h += handoffRulesHtml(workMembers(), handRules);
-      if (S.diff) h += diffPanelHtml(S.diff);
-    } else if (agentLive()) h += `<div class="small working">${S.agent.status === 'waiting' ? 'Waiting for your answer…' : 'Working…'}</div>`;
-    return h;
-  }
   $('log').addEventListener('click', async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -321,9 +185,11 @@ import { activityHtml } from '/activity.js';
       if (!(await act('/api/approval', { id: b.dataset.approval, decision: b.dataset.decision }))) for (const x of b.parentElement.querySelectorAll('button')) x.disabled = false;
     } else if (b.id === 'raiseCap') $('settingsBtn').click();
     else if (b.id === 'clearRules') act('/api/approval/rules/clear', { project: S.project, thread: S.thread }, 'The agent will ask again');
-    else if (b.id === 'runOnce') { const r = await act('/api/work', { text: b.dataset.task, overCapOnce: true, ...(b.dataset.to ? { to: b.dataset.to.split(',') } : {}) }); if (r?.status === 'running') $('input').value = ''; }
+    else if (b.id === 'runOnce') { const r = await act('/api/work', { text: b.dataset.task, overCapOnce: true, ...(b.dataset.to ? { to: b.dataset.to.split(',') } : {}) }); if (r && r.status !== 'paused' && $('input').value.trim() === b.dataset.task) $('input').value = ''; }
+    else if (b.id === 'resumeRun') { b.disabled = true; if (!(await act('/api/work', { text: b.dataset.task, ...(b.dataset.to ? { to: b.dataset.to.split(',') } : {}) }))) b.disabled = false; }
+    else if (b.dataset.undo) { b.disabled = true; if (!(await act('/api/work/undo', { project: S.project, thread: S.thread, run: b.dataset.undo }, (r) => `${r.restored.length + r.removed.length} file(s) put back${r.skipped.length ? `, ${r.skipped.length} left alone` : ''}`))) b.disabled = false; }
     else if (b.dataset.stopAgent) act('/api/agent/stop', { project: S.project, thread: S.thread, agent: b.dataset.stopAgent });
-    else if (b.dataset.continue) { b.disabled = true; act('/api/thread/handoff-continue', { project: S.project, thread: S.thread }); }
+    else if (b.dataset.continue) { b.disabled = true; if (!(await act('/api/thread/handoff-continue', { project: S.project, thread: S.thread }))) b.disabled = false; }
     else if (b.dataset.ruleAfter) {
       const on = b.getAttribute('aria-pressed') === 'true';
       act('/api/thread/handoff-rule', { project: S.project, thread: S.thread, after: b.dataset.ruleAfter, to: on ? null : b.dataset.ruleTo }, on ? 'Automatic hand-off off' : 'Automatic hand-off on');
@@ -398,7 +264,7 @@ import { activityHtml } from '/activity.js';
   function applyAvailability() {
     const work = S.kind === 'work';
     const av = chatAvailability(S.lanes);
-    $('soloNotice').innerHTML = work ? memberNoticeHtml(workMembers(), S.agents) : soloNoticeHtml(av);
+    $('soloNotice').innerHTML = work ? memberNoticeHtml(workMembers(S), S.agents) : soloNoticeHtml(av);
     if (work) return;
     const both = !av.missing.length;
     const whyBoth = both ? '' : `Needs both Claude and Grok. ${av.missing.map((m) => m.why).join(' ')}`;
@@ -418,22 +284,32 @@ import { activityHtml } from '/activity.js';
     const empty = $('empty');
     empty.dataset.both ??= empty.querySelector('p').innerHTML; // the two-agent text, kept to restore
     empty.querySelector('h2').textContent = av.only ? `Ask ${NAME[av.only]}` : 'Ask both teammates at once';
-    if (av.only) empty.querySelector('p').textContent = `Send a message and ${NAME[av.only]} answers. Add a key for ${NAME[av.missing[0].id]} in Settings to ask both side by side, or to let them collaborate.`;
+    if (av.only) empty.querySelector('p').textContent = `Send a message and ${NAME[av.only]} answers. Add a key for ${NAME[av.missing[0].id]} in Settings to ask both side by side, or to let them collaborate. Chats can't open your files: for that, use + Work beside a project.`;
     else empty.querySelector('p').innerHTML = empty.dataset.both;
   }
 
   function renderBusy() {
     const work = S.kind === 'work';
     $('composer').classList.toggle('work', work);
-    $('stop').hidden = work ? !agentLive() : !S.busy;
-    $('send').disabled = S.busy || !S.ready || agentLive();
-    for (const id of ['synth', 'judge', 'review', 'trim', 'new']) $(id).disabled = S.busy;
+    $('stop').hidden = work ? !agentLive(S) : !S.busy;
+    $('send').disabled = !S.ready || (!work && (S.busy || chatAvailability(S.lanes).none)); // an agent that works takes the next task after this one
+    for (const id of ['synth', 'judge', 'review', 'trim']) $(id).disabled = S.busy;
     const answered = S.events.some((e) => AGENTS.includes(e.author));
-    for (const id of ['synth', 'judge', 'review', 'export', 'copy']) if (!S.busy) $(id).disabled = !answered;
+    for (const id of ['synth', 'judge', 'review', 'trim', 'export', 'copy']) if (!S.busy) $(id).disabled = !answered;
     applyAvailability();
     syncComposer();
     renderChips();
+    renderAuto();
   }
+  function renderAuto() {
+    $('autoRow').hidden = S.kind !== 'work';
+    $('autoRow').innerHTML = S.kind === 'work' ? autoHtml(S.projects?.[S.project]) : '';
+  }
+  $('autoRow').addEventListener('click', (e) => {
+    if (!e.target.closest('#autoBtn')) return;
+    const on = !S.projects[S.project].auto;
+    act('/api/project/auto', { project: S.project, on }, on ? 'Auto is on for this project' : 'Every edit and command will ask');
+  });
 
   // ---- projects and threads sidebar ----------------------------------------------------------
   const ago = (ms) => {
@@ -442,23 +318,36 @@ import { activityHtml } from '/activity.js';
     if (d < 86400) return `${Math.round(d / 3600)} h ago`;
     return new Date(ms).toLocaleDateString();
   };
+  const sidebar = { ask: 0, html: '', stale: false };
   async function loadSessions() {
+    const ask = ++sidebar.ask;
     let projects = [];
     try { projects = await api('/api/projects'); } catch { return; }
+    if (ask !== sidebar.ask) return; // a newer look is on its way
+    const had = S.folders?.[S.project];
     S.folders = Object.fromEntries(projects.map((p) => [p.id, p.folder]));
+    if (S.kind === 'work' && had !== S.folders[S.project]) queueLog(); // paths are shown relative to it
+    S.projects = Object.fromEntries(projects.map((p) => [p.id, p]));
+    renderAuto();
     const lists = await Promise.all(projects.map((p) => api(`/api/threads?project=${encodeURIComponent(p.id)}`).catch(() => [])));
-    $('sessions').innerHTML = projects.map((p, i) => {
+    if (ask !== sidebar.ask) return;
+    const html = projects.map((p, i) => {
       const here = p.id === S.project;
       const threads = lists[i].map((t) => {
         const n = S.badges[`${p.id}/${t.id}`] ?? 0;
-        const dot = t.kind === 'work' ? `<i class="dot ${esc(t.status ?? 'idle')}" title="${esc(t.status ?? 'idle')}"></i>` : '';
+        const dot = t.status || t.kind === 'work' ? `<i class="dot ${esc(t.status ?? 'idle')}" title="${esc(t.status ?? 'idle')}"></i>` : '';
         return `<button class="thr" data-project="${esc(p.id)}" data-thread="${esc(t.id)}" aria-current="${here && t.id === S.thread}">${dot}${esc(t.title)}${n ? `<b class="badge" title="waiting for your approval">${n}</b>` : ''}<small><i class="kind">${esc(t.kind)}</i>${esc(ago(t.mtime))} · ${t.turns} ${t.kind === 'work' ? 'message' : 'answer'}${t.turns === 1 ? '' : 's'}</small></button>`;
       }).join('');
       return `<section class="proj${here ? ' here' : ''}"><div class="proj-h"><span class="pname" title="${esc(p.folder ?? 'Conversations without a project')}">${esc(p.name)}</span>`
         + `${p.folderMissing ? '<span class="warn" title="This project\'s folder is missing">folder missing</span>' : ''}`
+        + `${p.builtin ? '' : `<button class="add${p.wholeDrive ? ' warn' : ''}" data-folder="${esc(p.id)}" aria-label="Change folder" title="Change folder (now ${esc(p.folder)}${p.wholeDrive ? ', a whole drive: agents can read it but not edit' : ''})">✎</button>`}`
         + `<button class="add" data-new="${esc(p.id)}" title="New chat thread">+ Chat</button>`
         + `${p.builtin ? '' : `<button class="add" data-work="${esc(p.id)}" aria-haspopup="menu" title="Start an agent working in ${esc(p.folder)}">+ Work</button>`}</div>${threads}</section>`;
     }).join('');
+    sidebar.stale = Boolean(document.querySelector('.workmenu')); // an open + Work menu is not pulled away: redrawn when it closes
+    if (sidebar.stale || html === sidebar.html) return;
+    sidebar.html = html;
+    $('sessions').innerHTML = html;
   }
   let sessionsTimer = null;
   const queueSessions = () => { clearTimeout(sessionsTimer); sessionsTimer = setTimeout(loadSessions, 250); };
@@ -467,6 +356,7 @@ import { activityHtml } from '/activity.js';
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.new) { openThread(b.dataset.new, null); $('input').focus(); return; }
+    if (b.dataset.folder) { openProjectDlg({ id: b.dataset.folder }); return; }
     if (b.dataset.work) { toggleWorkMenu(b); return; }
     if (b.dataset.agent || b.dataset.agents) {
       closeWorkMenu(); document.body.classList.remove('nav'); showActivity(false);
@@ -482,6 +372,7 @@ import { activityHtml } from '/activity.js';
     for (const a of workMenuAv) a.destroy();
     workMenuAv = [];
     document.querySelector('.workmenu')?.remove();
+    if (sidebar.stale) loadSessions();
   }
   function toggleWorkMenu(btn) {
     const open = document.querySelector('.workmenu');
@@ -497,7 +388,6 @@ import { activityHtml } from '/activity.js';
     menu.querySelector('button:not([disabled])')?.focus();
   }
   document.addEventListener('click', (e) => { if (!e.target.closest('.workmenu, [data-work]')) closeWorkMenu(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeWorkMenu(); });
   $('new').addEventListener('click', () => { openThread(S.project, null); $('input').focus(); });
   $('menu').addEventListener('click', () => document.body.classList.toggle('nav'));
 
@@ -542,14 +432,32 @@ import { activityHtml } from '/activity.js';
   });
 
   // ---- new project ---------------------------------------------------------------------------
-  $('newProject').addEventListener('click', () => {
-    $('projName').value = ''; $('projFolder').value = ''; $('projErr').textContent = '';
+  let editingProject = null; // the project whose folder is being changed; null = a new one
+  function openProjectDlg({ id = null } = {}) {
+    editingProject = id;
+    $('projTitle').textContent = id ? 'Change project folder' : 'New project';
+    $('projNameRow').hidden = Boolean(id);
+    $('createProject').textContent = id ? 'Change folder' : 'Create';
+    $('projPick').hidden = !setup?.canPickFolder;
+    $('projName').value = ''; $('projFolder').value = id ? S.folders?.[id] ?? '' : ''; $('projErr').textContent = '';
     $('projectDlg').showModal();
+  }
+  $('newProject').addEventListener('click', () => openProjectDlg());
+  $('projPick').addEventListener('click', async () => {
+    const r = await act('/api/pick-folder', {});
+    if (r?.folder) $('projFolder').value = r.folder;
   });
   $('cancelProject').addEventListener('click', () => $('projectDlg').close());
   $('projectForm').addEventListener('submit', async (e) => {
     e.preventDefault(); // Enter or the Create button: create, and keep the dialog open on an error
     try {
+      if (editingProject) {
+        const p = await api('/api/project/folder', { project: editingProject, folder: $('projFolder').value.trim() });
+        $('projectDlg').close();
+        toast(`"${p.name}" now works in ${p.folder}`);
+        await Promise.all([loadSessions(), loadSetup()]);
+        return;
+      }
       const p = await api('/api/projects', { name: $('projName').value.trim(), folder: $('projFolder').value.trim() });
       $('projectDlg').close();
       await openThread(p.id, null);
@@ -568,30 +476,72 @@ import { activityHtml } from '/activity.js';
     });
   }
   seg('mode', 'mode'); seg('to', 'to');
+  const answeringElsewhere = () => S.busy && S.kind !== 'work' && !isHere(S.busyIn);
   function syncComposer() {
     const collab = S.mode === 'collab';
     $('roundsWrap').hidden = !collab;
     $('to').classList.toggle('off', collab);
     const who = S.to === 'both' ? 'both teammates' : NAME[S.to];
-    $('input').placeholder = S.kind === 'work' && tandem() ? `Message the team: ${workMembers().map((a) => `@${a}`).join(' or ')} to pick, or no one for everyone…`
+    $('input').placeholder = answeringElsewhere() ? 'An answer is still being written in another thread. You can send when it is done, or stop it…'
+      : S.kind === 'work' && tandem(S) ? `Message the team: ${workMembers(S).map((a) => `@${a}`).join(' or ')} to pick, or no one for everyone…`
+      : agentLive(S) ? `What should ${NAME[workAgent()] ?? workAgent()} do next? It starts after the current task…`
       : S.kind === 'work' ? `Give ${NAME[workAgent()] ?? workAgent()} a task…  (Enter to send, Shift+Enter for a new line)`
       : collab ? 'A topic for both teammates to work through together…' : `Ask ${who}…  (Enter to send, Shift+Enter for a new line)`;
   }
+  const unsent = new Map(); // session -> a refused message, when its thread is no longer the open one
+  const putBack = (text) => { $('input').value = [text, $('input').value].filter(Boolean).join('\n'); };
+  let sending = false; // a second Enter while the first is on its way is not a second message
   async function send() {
-    const text = $('input').value.trim();
-    if (!text || S.busy || !S.ready) return;
-    if (S.kind === 'work') {
-      if (agentLive() && !tandem()) return; // a tandem thread queues the task behind its members' runs
-      const w = await act('/api/work', { text });
-      if (w && (w.status !== 'paused' || tandem())) $('input').value = ''; // a paused solo task stays in the box for "Run anyway once"
-      return;
-    }
-    const r = S.mode === 'collab'
-      ? await act('/api/collab', { topic: text, rounds: Number($('rounds').value) || 3 })
-      : await act('/api/ask', { text, to: S.to });
-    if (r) $('input').value = '';
+    const box = $('input'); const text = box.value.trim(); const from = S.session; const team = tandem(S);
+    if (!text || sending || $('send').disabled) return;
+    sending = true;
+    box.value = ''; // at once, so what is typed next is not wiped when the answer comes
+    let sent = null;
+    try {
+      if (S.kind === 'work') sent = await act('/api/work', { text });
+      else if (S.mode === 'collab') sent = await act('/api/collab', { topic: text, rounds: Number($('rounds').value) || 3 });
+      else sent = await act('/api/ask', { text, to: S.to });
+    } finally { sending = false; }
+    if (sent && (sent.status !== 'paused' || team)) return;
+    if (S.session === from) putBack(text); else unsent.set(from, text); // refused, or paused: a solo task stays for "Run anyway once"
   }
   $('composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+  // ---- @ offers the project's files ------------------------------------------------------------
+  const pick = { files: [], at: 0, token: null, ask: 0 };
+  function drawPick() {
+    const open = pick.files.length > 0;
+    $('filePick').innerHTML = filePickHtml(pick.files, pick.at);
+    $('filePick').hidden = !open;
+    $('input').setAttribute('aria-expanded', String(open));
+    if (open) $('input').setAttribute('aria-activedescendant', `file-${pick.at}`); else $('input').removeAttribute('aria-activedescendant');
+  }
+  function closePick() { pick.ask++; pick.files = []; drawPick(); }
+  async function offerFiles() {
+    const token = S.project === 'chats' ? null : atToken($('input').value, $('input').selectionStart);
+    if (!token) { closePick(); return; }
+    const ask = ++pick.ask;
+    let r; try { r = await api(`/api/files?${new URLSearchParams({ project: S.project, q: token.query })}`); } catch { return; } // no list: typing the path still works
+    if (ask !== pick.ask) return; // typed on since
+    Object.assign(pick, { files: r.files, at: 0, token });
+    drawPick();
+  }
+  function takeFile(file) {
+    const box = $('input');
+    const r = insertFile(box.value, box.selectionStart, pick.token, file);
+    box.value = r.text; box.setSelectionRange(r.caret, r.caret); box.focus();
+    closePick();
+  }
+  $('input').addEventListener('input', offerFiles);
+  $('input').addEventListener('blur', closePick);
+  $('filePick').addEventListener('mousedown', (e) => { const b = e.target.closest('button'); if (b) { e.preventDefault(); takeFile(b.dataset.file); } }); // before blur closes the list
+  $('input').addEventListener('keydown', (e) => {
+    const does = pick.files.length ? pickKey(e) : null;
+    if (does === null) return;
+    if (does === 'take') takeFile(pick.files[pick.at]);
+    else if (does === 'close') closePick();
+    else { pick.at = (pick.at + does + pick.files.length) % pick.files.length; drawPick(); }
+    e.preventDefault(); e.stopImmediatePropagation(); // not a send, not a shortcut
+  });
   $('input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
@@ -631,22 +581,27 @@ import { activityHtml } from '/activity.js';
     const k = S.keychain ?? {};
     $('anthropicHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set ANTHROPIC_API_KEY in your environment instead.` : `An Anthropic Console API key (console.anthropic.com, API keys). Claude's calls are billed to that account. ${S.lanes.claude?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
     $('keyHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set XAI_API_KEY in your environment instead.` : `Stored in ${k.backend}, never in a file. ${S.lanes.grok?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
-    $('key').value = '';
+    $('key').value = ''; $('anthropicKey').value = '';
+    $('keyErr').textContent = '';
+    $('anthropicKeyErr').textContent = '';
     $('vault').value = S.settings.vault ?? '';
     $('cap').value = S.settings.maxUsd ?? '';
     $('claudeModel').value = S.lanes.claude?.model ?? '';
     $('grokModel').value = S.lanes.grok?.model ?? '';
     $('settings').showModal();
   });
-  $('saveKey').addEventListener('click', async () => {
-    const r = await act('/api/key', { provider: 'xai', value: $('key').value }, (x) => x.warning || `Key saved to ${x.stored}`);
-    if (r) $('key').value = '';
-  });
-  $('saveAnthropicKey').addEventListener('click', async () => {
-    const r = await act('/api/key', { provider: 'anthropic', value: $('anthropicKey').value }, (x) => x.warning || `Key saved to ${x.stored}`);
-    if (r) $('anthropicKey').value = '';
-  });
-  $('saveSettings').addEventListener('click', async () => {
+  const KEY_FIELDS = [['anthropic', 'anthropicKey'], ['xai', 'key']];
+  async function saveKeyField([provider, id]) {
+    const r = await saveKey(provider, $(id).value, `${id}Err`);
+    if (r) $(id).value = '';
+    return r;
+  }
+  $('saveAnthropicKey').addEventListener('click', () => saveKeyField(KEY_FIELDS[0]));
+  $('saveKey').addEventListener('click', () => saveKeyField(KEY_FIELDS[1]));
+  $('closeSettings').addEventListener('click', () => $('settings').close());
+  $('settingsForm').addEventListener('submit', async (e) => { // Save, or Enter in any field
+    e.preventDefault();
+    for (const field of KEY_FIELDS) if ($(field[1]).value.trim() && !(await saveKeyField(field))) return; // a pasted key counts too; a refused one stays on screen
     const r = await act('/api/settings', { vault: $('vault').value.trim(), maxUsd: $('cap').value === '' ? null : $('cap').value, claudeModel: $('claudeModel').value.trim(), grokModel: $('grokModel').value.trim() }, 'Settings saved');
     if (r) $('settings').close();
   });
@@ -667,7 +622,12 @@ import { activityHtml } from '/activity.js';
   let setup = null; let setupOpen = false; let setupTimer = null;
   function renderSetup() {
     $('setup').hidden = !setupOpen;
-    if (setupOpen) $('setup').innerHTML = setupHtml(setup, { canPickFolder: setup.canPickFolder });
+    for (const behind of [$('side'), $('main')]) behind.inert = setupOpen; // not reachable by Tab either
+    if (setupOpen) {
+      const typed = [...$('setup').querySelectorAll('input')].map((i) => [i.id, i.value]);
+      $('setup').innerHTML = setupHtml(setup, { canPickFolder: setup.canPickFolder });
+      for (const [id, value] of typed) if (value && $(id)) $(id).value = value; // saving one field doesn't empty the others
+    }
     $('setupBanner').innerHTML = setupOpen ? '' : setupBannerHtml(setup);
   }
   /** Re-read setup; `redraw` re-renders the open screen too (not on background refreshes: it would wipe what's being typed). */
@@ -677,17 +637,23 @@ import { activityHtml } from '/activity.js';
   }
   on('state', () => { clearTimeout(setupTimer); setupTimer = setTimeout(() => loadSetup({ redraw: false }), 400); });
   $('setupBanner').addEventListener('click', (e) => { if (e.target.closest('[data-open-setup]')) { setupOpen = true; loadSetup(); } });
+  $('setup').addEventListener('keydown', (e) => { // Enter in a field presses its button
+    if (e.key !== 'Enter' || e.isComposing || !e.target.matches('input')) return;
+    e.preventDefault();
+    (e.target.closest('.row').querySelector('button:not(.ghost)') ?? $('setupCreateProject'))?.click();
+  });
   $('setup').addEventListener('click', async (e) => {
     const b = e.target.closest('button');
     if (!b || b.disabled) return;
     if (b.dataset.key) {
       const input = $(`setup-${b.dataset.key}-key`);
       b.disabled = true;
-      const r = await act('/api/key', { provider: b.dataset.key, value: input.value }, (x) => x.warning || `Key saved to ${x.stored}`);
+      const r = await saveKey(b.dataset.key, input.value, `setup-${b.dataset.key}-err`);
       b.disabled = false;
-      if (r) await loadSetup();
+      if (r) { input.value = ''; await loadSetup(); }
       return;
     }
+    if (b.dataset.changeFolder) { openProjectDlg({ id: b.dataset.changeFolder }); return; }
     if (b.id === 'setupSaveCap') { if (await act('/api/settings', { maxUsd: $('setupCap').value }, 'Spending cap set')) await loadSetup(); return; }
     if (b.id === 'pickFolder') {
       const r = await act('/api/pick-folder', {});
@@ -703,6 +669,47 @@ import { activityHtml } from '/activity.js';
     if (b.id === 'setupCheck') { b.disabled = true; await loadSetup({ fresh: true }); return; }
     if (b.id === 'setupDone') { if (await act('/api/setup/done', {}, 'You\'re set up')) { setupOpen = false; await loadSetup(); } return; }
     if (b.id === 'setupLater') { setupOpen = false; renderSetup(); }
+  });
+
+  // ---- keyboard shortcuts (ui/keys.js) --------------------------------------------------------
+  const MAC = /mac/i.test(navigator.platform);
+  async function stepThread(dir) {
+    const keys = [...$('sessions').querySelectorAll('.thr')].map((b) => `${b.dataset.project}/${b.dataset.thread}`);
+    const key = stepKey(keys, steppingTo ?? `${S.project}/${S.thread}`, dir);
+    if (!key || key === `${S.project}/${S.thread}`) return;
+    steppingTo = key;
+    const { project, thread } = split(key);
+    if (!(await openThread(project, thread)) && steppingTo === key) steppingTo = null; // refused, e.g. mid-answer
+  }
+  function toggleDiff() {
+    const close = $('log').querySelector('[data-closediff]');
+    (close ?? [...$('log').querySelectorAll('[data-diff]')].at(-1))?.click();
+  }
+  const SHORTCUT_ACTIONS = {
+    help: () => ($('keysDlg').open ? $('keysDlg').close() : $('keysDlg').showModal()),
+    new: () => $('new').click(),
+    next: () => stepThread(1),
+    prev: () => stepThread(-1),
+    stop: () => { if (document.querySelector('.workmenu')) closeWorkMenu(); else if (!$('stop').hidden) $('stop').click(); },
+    diff: () => toggleDiff(),
+    models: () => { $('settingsBtn').click(); $('claudeModel').focus(); },
+    settings: () => $('settingsBtn').click(),
+  };
+  $('keysList').innerHTML = shortcutsHtml({ mac: MAC });
+  $('keysBtn').addEventListener('click', () => SHORTCUT_ACTIONS.help());
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.isComposing) return;
+    const id = shortcutFor(e, { mac: MAC });
+    const covered = setupOpen || document.querySelector('dialog[open]'); // what's behind setup or a dialog isn't reachable by key either
+    if (covered && !(id === 'help' && (setupOpen || $('keysDlg').open))) return; // Escape closes a dialog by itself
+    if (!id) {
+      const pick = /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey ? document.querySelectorAll('.workmenu button')[e.key - 1] : null;
+      if (pick) { e.preventDefault(); pick.click(); }
+      return;
+    }
+    e.preventDefault();
+    if (e.repeat && id !== 'next' && id !== 'prev') return;
+    SHORTCUT_ACTIONS[id]();
   });
 
   syncComposer();
