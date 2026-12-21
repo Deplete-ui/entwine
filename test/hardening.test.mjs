@@ -198,7 +198,7 @@ test('work: a second thread in the same folder waits for the folder instead of b
 });
 
 test('chat: other threads can be opened while an answer is written; coming back shows what was written so far', async () => {
-  const slow = (name) => new MockProvider(name, { delayMs: 15 });
+  const slow = (name) => new MockProvider(name, { delayMs: 15, reply: () => 'word '.repeat(60) }); // about a second: still going when it is looked at again
   const e = new Engine({ home: tmp(), keychain, providers: { claude: slow('claude'), grok: slow('grok') } });
   e.createProject({ name: 'p', folder: tmp() });
   const events = []; e.on('event', (type, data) => events.push([type, data]));

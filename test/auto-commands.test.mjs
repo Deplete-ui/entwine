@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { reviewCall } from '../src/agents/autopilot.mjs';
+import { nativePath } from '../src/agents/command-rules.mjs';
 
 const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-autocmd-')));
 const root = path.join(top, 'proj');
@@ -547,4 +548,9 @@ test('auto: .git is recognised through a link, and spelled the way Windows also 
   assert.match(why('echo x >> gitlink/config', 'sh') ?? '', /settings/);
   const edit = (file_path) => reviewCall({ tool: 'Write', input: { file_path }, cwd: root }) ?? '';
   for (const f of ['.claude./settings.json', '.claude /settings.json', '.mcp.json::$DATA']) assert.match(edit(f), /settings/, f);
+});
+
+test('auto: a path is read the way the shell reads it on this system', () => {
+  const cases = [['/c/x', 'sh', true, 'c:/x'], ['..\\x', 'cmd', true, '..\\x'], ['..\\x', 'powershell', false, '../x'], ['C:\\Windows\\win.ini', 'powershell', false, '/C:/Windows/win.ini'], ['a\\b', 'sh', false, 'a\\b'], ['/c/x', 'sh', false, '/c/x']];
+  for (const [p, shell, win, want] of cases) assert.equal(nativePath(p, shell, win), want, p);
 });

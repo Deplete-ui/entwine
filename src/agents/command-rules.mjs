@@ -367,8 +367,15 @@ function scriptFile(name, ctx, given = null) {
 }
 
 // ---- paths ------------------------------------------------------------------------------------
-/** Git Bash writes C:\x as /c/x. */
-const toNative = (p, { shell }) => (WIN && shell === 'sh' ? p.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:') : p);
+/**
+ * A path as this system reads it. On Windows, Git Bash writes C:\x as /c/x; elsewhere PowerShell still
+ * takes ..\x for ../x, and a drive is never part of the project.
+ */
+export function nativePath(p, shell, win = WIN) {
+  if (win) return shell === 'sh' ? p.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:') : p;
+  return shell === 'sh' ? p : p.replaceAll('\\', '/').replace(/^[a-zA-Z]:/, '/$&');
+}
+const toNative = (p, { shell }) => nativePath(p, shell);
 const full = (p, ctx) => path.resolve(ctx.cwd, toNative(p, ctx));
 const NOWHERE = /^(\/dev\/(null|stdout|stderr|stdin)|nul|\$null)$/i;
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
@@ -417,7 +424,7 @@ function pathsStay(args, ctx) {
     if (ctx.shell === 'cmd' && /^\/[a-z?][a-z0-9:+-]*$/i.test(a)) continue; // dir /b
     const flag = a.startsWith('-');
     const v = !flag ? a.replace(/^\w+=(?=~)/, '') : a.includes('=') ? a.slice(a.indexOf('=') + 1) : ctx.shell === 'powershell' && /^-\w+:/.test(a) ? a.slice(a.indexOf(':') + 1) : a.replace(/^-\w/, '');
-    const isPath = /^[~\\/]|^[a-zA-Z]:|(^|[\\/])\.\.([\\/]|$)/.test(v) || (!flag && exists(path.resolve(ctx.cwd, v)));
+    const isPath = /^[~\\/]|^[a-zA-Z]:|(^|[\\/])\.\.([\\/]|$)/.test(v) || (!flag && exists(full(v, ctx)));
     if (isPath && !stays(v, ctx)) return OUTSIDE;
   }
   return null;
