@@ -3,8 +3,7 @@
 // once; writes, edits and commands go through `ask` (the manager's approvals) first. It yields the
 // same events as the Claude lane, plus `cost` (one per API call) and `paused` (the spending cap).
 import { workPrompt } from './tandem.mjs';
-import { XaiProvider } from '../providers/xai.mjs';
-import { parseSSE } from '../sse.mjs';
+import { ApiError, XaiProvider, completionChunks } from '../providers/xai.mjs';
 import { TOOL_RESULT_CAP } from './claude-agent.mjs';
 import { runCommand } from './command.mjs';
 import { resolveInside } from './confine.mjs';
@@ -15,8 +14,6 @@ export const MAX_TOOL_CALLS = 400; // a backstop: the spending cap and pace.mjs 
 const ASKS = new Set(['Write', 'Edit', 'Bash', 'WebSearch']);
 const TOOL_NAMES = TOOL_DEFS.map((t) => t.function.name);
 const CAP_REASON = 'the spending cap is reached: raise the cap, or run this task anyway once';
-
-class ApiError extends Error {}
 
 const capText = (s) => (s.length > TOOL_RESULT_CAP ? `${s.slice(0, TOOL_RESULT_CAP)}…[truncated]` : s);
 /** Never let a key reach an event, a thread or a log, whatever an error body echoes back. */
@@ -66,31 +63,19 @@ async function callModel({ baseUrl, apiKey, model, messages, signal, fetchFn }) 
     const body = await res.text().catch(() => '');
     throw new ApiError(`xAI ${res.status} for model ${model}: ${body.slice(0, 400)}`);
   }
-  let text = ''; let usage = null; let finished = false;
+  let text = ''; let usage = null;
   const calls = [];
-  try {
-    for await (const data of parseSSE(res.body)) {
-      if (data === '[DONE]') break;
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
-      if (j.error) throw new ApiError(`xAI reported an error mid-reply: ${String(j.error.message ?? JSON.stringify(j.error)).slice(0, 400)}`);
-      if (j.usage) usage = j.usage;
-      const choice = j.choices?.[0];
-      if (choice?.finish_reason) finished = true;
-      if (typeof choice?.delta?.content === 'string') text += choice.delta.content;
-      for (const tc of choice?.delta?.tool_calls ?? []) {
-        const c = (calls[tc.index ?? calls.length] ??= { id: '', name: '', args: '' });
-        if (tc.id) c.id = tc.id;
-        if (tc.function?.name && !c.name) c.name = tc.function.name;
-        if (tc.function?.arguments) c.args += tc.function.arguments;
-      }
+  for await (const j of completionChunks(res.body, signal)) {
+    if (j.usage) usage = j.usage;
+    const delta = j.choices?.[0]?.delta;
+    if (typeof delta?.content === 'string') text += delta.content;
+    for (const tc of delta?.tool_calls ?? []) {
+      const c = (calls[tc.index ?? calls.length] ??= { id: '', name: '', args: '' });
+      if (tc.id) c.id = tc.id;
+      if (tc.function?.name && !c.name) c.name = tc.function.name;
+      if (tc.function?.arguments) c.args += tc.function.arguments;
     }
-  } catch (err) {
-    if (signal.aborted || err instanceof ApiError) throw err;
-    // a cut after the reply finished loses only its usage: keep the reply, its cost is unknown
-    if (!finished) throw new ApiError(`the connection to xAI dropped mid-reply (${err.message})`);
   }
-  if (!finished) throw new ApiError('the stream from xAI ended before the reply did');
   return { text, usage, calls: calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) };
 }
 
@@ -240,6 +225,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
     }
     let messages = [{ role: 'system', content: systemPrompt(cwd) }, ...history, { role: 'user', content: prompt }];
     let used = 0;
+    let blank = false; // whether the last reply had nothing in it
     for (;;) {
       if (state.stopped) return;
       if (!budget.canSpend()) { yield { type: 'paused', reason: CAP_REASON }; return; }
@@ -250,6 +236,12 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
       tally.costUsd += cost ?? 0;
       if (cost == null) tally.unknown = true;
       yield { type: 'cost', costUsd: cost ?? null, billed: true };
+      if (!reply.text.trim() && !reply.calls.length) { // Grok now and then thinks, then sends nothing: ask once more
+        if (blank) throw new ApiError('Grok sent a blank reply twice in a row, so the task stopped. What it changed so far is kept.');
+        blank = true;
+        continue;
+      }
+      blank = false;
       if (reply.text) { tally.text = reply.text; yield { type: 'text', text: reply.text }; }
       messages.push(assistantMessage(reply));
       if (!reply.calls.length) return;

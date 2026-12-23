@@ -18,6 +18,7 @@ export class TerminalView {
       this.lanes = new Map(lanes.map((l) => [l.name, this.renderer.lane(l.name, l.label)]));
     });
     orch.on('lane:delta', ({ name, text }) => this.lanes.get(name)?.write(text));
+    orch.on('lane:retry', ({ name, message }) => this.lanes.get(name)?.write(`\n[${message}]\n`));
     orch.on('lane:error', ({ name, message }) => this.lanes.get(name)?.error(message));
     orch.on('lane:end', ({ name, footer }) => this.lanes.get(name)?.end(footer));
     orch.on('lanes:end', () => {

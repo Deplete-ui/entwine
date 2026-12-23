@@ -64,10 +64,11 @@ import { activityHtml } from '/activity.js';
     queueLog(); renderLive(); renderTrack(); renderTitle();
   });
   on('lanes:start', ({ run, lanes, quiet }) => {
-    S.live = { run, quiet, lanes: new Map(lanes.map((l) => [l.name, { ...l, text: '', footer: '', error: '', done: false, t0: Date.now() }])) };
+    S.live = { run, quiet, lanes: new Map(lanes.map((l) => [l.name, { ...l, text: '', footer: '', error: '', retry: '', done: false, t0: Date.now() }])) };
     renderLive(); renderTrack();
   });
   on('lane:delta', ({ name, text }) => { const l = S.live?.lanes.get(name); if (l) { l.text += text; queueLive(); } });
+  on('lane:retry', ({ name, message }) => { const l = S.live?.lanes.get(name); if (l) { l.text = ''; l.retry = message; renderLive(); } });
   on('lane:error', ({ name, message }) => { const l = S.live?.lanes.get(name); if (l) { l.error = message; renderLive(); } });
   on('lane:end', ({ name, footer }) => { const l = S.live?.lanes.get(name); if (l) { l.footer = footer; l.done = true; renderLive(); } });
   on('projects', () => loadSessions());
@@ -223,7 +224,7 @@ import { activityHtml } from '/activity.js';
     if (!L) { $('live').innerHTML = ''; renderTitle(); return; }
     const cards = [...L.lanes.values()].map((l) => {
       const secs = ((Date.now() - l.t0) / 1000).toFixed(0);
-      return `<article class="turn ${esc(l.name)}${l.done ? '' : ' writing'}"><div class="who"><b>${esc(l.label === l.name ? NAME[l.name] : `${NAME[l.name] ?? l.name} · ${l.label.split('·').slice(1).join('·').trim()}`)}</b><span>${esc(l.done ? l.footer.replace(/^\[|\]$/g, '') : `${secs}s`)}</span></div>${l.error ? `<div class="err">${esc(l.error)}</div>` : ''}<div class="stream">${esc(l.text)}</div></article>`;
+      return `<article class="turn ${esc(l.name)}${l.done ? '' : ' writing'}"><div class="who"><b>${esc(l.label === l.name ? NAME[l.name] : `${NAME[l.name] ?? l.name} · ${l.label.split('·').slice(1).join('·').trim()}`)}</b><span>${esc(l.done ? l.footer.replace(/^\[|\]$/g, '') : `${secs}s`)}</span></div>${l.error ? `<div class="err">${esc(l.error)}</div>` : l.retry ? `<div class="small">${esc(l.retry)}</div>` : ''}<div class="stream">${esc(l.text)}</div></article>`;
     }).join('');
     keepBottom(() => { $('live').innerHTML = `<div class="pair">${cards}</div>`; });
     renderTitle(); renderMembers();

@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+**Fixed**
+- A blank reply from Grok ended the round without a word. It is now asked once more, and if that fails too, the thread says why.
+- Errors in a chat disappeared as soon as the round ended. They now stay in the thread.
+- A chat reply that was cut off midway was saved as if it were whole. It is now asked for again.
+- A Grok task that ended on a blank reply counted as done.
+
 ## 0.2.0-beta.2
 
 **New**

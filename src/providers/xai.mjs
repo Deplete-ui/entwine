@@ -3,6 +3,33 @@ import { projectMessages } from '../transcript.mjs';
 
 const PRICE_TIMEOUT_MS = 10_000; // a /models lookup still unanswered after this gives up (cost unknown)
 
+/** xAI could not answer. `retry`: it broke off in the middle, so the same call may well work. */
+export class ApiError extends Error {
+  constructor(message, { retry = false } = {}) { super(message); this.retry = retry; }
+}
+
+/**
+ * The parsed chunks of one streamed completion. Throws ApiError when xAI reports an error in the
+ * stream or the stream ends before the reply does; a cut after that loses only the usage.
+ */
+export async function* completionChunks(body, signal) {
+  let finished = false;
+  try {
+    for await (const data of parseSSE(body)) {
+      if (data === '[DONE]') break;
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j.error) throw new ApiError(`xAI reported an error mid-reply: ${String(j.error.message ?? JSON.stringify(j.error)).slice(0, 400)}`, { retry: true });
+      if (j.choices?.[0]?.finish_reason) finished = true;
+      yield j;
+    }
+  } catch (err) {
+    if (signal?.aborted || err instanceof ApiError) throw err;
+    if (!finished) throw new ApiError(`the connection to xAI dropped mid-reply (${err.message})`, { retry: true });
+  }
+  if (!finished) throw new ApiError('the stream from xAI ended before the reply did', { retry: true });
+}
+
 /**
  * Grok via the xAI API (OpenAI-compatible chat completions, SSE streaming).
  * Cost is computed from xAI's own published per-token prices (GET /v1/models), fetched once per
@@ -108,12 +135,11 @@ export class XaiProvider {
       const hint = [400, 401, 403, 404].includes(res.status) ? ' (run `entwine doctor`)' : '';
       throw new Error(`xAI ${res.status} for model ${this.model}: ${body.slice(0, 400)}${hint}`);
     }
-    for await (const data of parseSSE(res.body)) {
-      if (data === '[DONE]') break;
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
+    for await (const j of completionChunks(res.body, signal)) {
       const text = j.choices?.[0]?.delta?.content;
       if (text) yield { type: 'text', text };
+      const why = j.choices?.[0]?.finish_reason;
+      if (why && why !== 'stop') yield { type: 'meta', finishReason: why };
       if (j.usage) {
         yield {
           type: 'usage',

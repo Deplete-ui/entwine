@@ -7,9 +7,13 @@ import { guardReply } from './guard.mjs';
 import { Budget, BudgetError } from './budget.mjs';
 import { mergeAll, renderMerged, SYNTH_FORMAT } from './merge.mjs';
 import { assessConvergence, probeFor, POSITIONS_FORMAT } from './convergence.mjs';
+import { redact } from './log.mjs';
 
 /** Approximate chars of system prompt + framing added on top of the transcript, for projections. */
 const OVERHEAD_CHARS = 4000;
+const TRIES = 2; // a model that finishes without an answer, or is cut off, is asked once more
+const CHARS_PER_TOKEN = 3.5;
+const USAGE_KEYS = ['inputTokens', 'outputTokens', 'costUsd', 'billed', 'model', 'ms'];
 
 const JUDGE_SYSTEM = [
   'You are a neutral reviewer. Below is a discussion between a user and two AI teammates, labeled Participant A and Participant B, who worked together on the user\'s question.',
@@ -32,6 +36,7 @@ const SUMMARY_SYSTEM = [
  * The engine never draws anything itself. It emits events, and views subscribe:
  *   lanes:start {run, lanes:[{name,label}], quiet}   lane:delta {run, name, text}
  *   lane:error {run, name, message}                   lane:end {run, name, footer, meta, aborted}
+ *   lane:retry {run, name, message}: its text so far is void, and it is being asked again
  *   lanes:end {run}   note {text}   output {text, kind}
  * plus the transcript's own `append` event for every committed turn. The terminal is one view
  * (TerminalView, attached when `out` is given); the desktop app's local server is another.
@@ -45,6 +50,7 @@ export class Orchestrator extends EventEmitter {
     this.budget = budget;
     this.controller = null;
     this.run = 0;
+    this.failures = {}; // why each lane of the latest turn has no answer
     this.live = null; // what is being written now ({ run, quiet, lanes }), for a view that opens midway
     // `out: null` = headless (server mode): events only, no terminal drawing.
     this.view = out ? new TerminalView(this, out, { tty, panes }) : null;
@@ -64,8 +70,10 @@ export class Orchestrator extends EventEmitter {
     const results = await this.#runLanes(targets.map((name) => ({ name, call: (p, signal) => p.stream(snapshot, { signal }) })), { quiet });
     // Commit in a fixed order so the log is deterministic regardless of finish order.
     const ok = [];
+    this.failures = {};
     results.forEach((r, i) => {
-      if (!r?.text) return;
+      if (r.error) this.#noAnswer(targets[i], r.error, r.used);
+      if (!r.text) return;
       const meta = { ...r.meta };
       if (meta.cliVersion && meta.cliVersion === this.#lastCliVersion(targets[i])) delete meta.cliVersion; // log on change only
       this.transcript.append(targets[i], r.text, meta);
@@ -74,24 +82,31 @@ export class Orchestrator extends EventEmitter {
     return ok;
   }
 
+  /** Say in the thread itself why a teammate has no turn there: the live view is gone once the round ends. */
+  #noAnswer(name, reason, used) {
+    this.failures[name] = reason;
+    this.transcript.notice(`${name} didn't answer: ${reason}`, { kind: 'no-answer', hidden: true, agent: name, ...pick(used ?? {}, USAGE_KEYS) });
+  }
+
   async #runLanes(jobs, { quiet = false } = {}) {
     const run = ++this.run;
     this.controller = new AbortController();
     const { signal } = this.controller;
     const lanes = jobs.map((j) => ({ name: j.name, label: j.label ?? j.name }));
-    this.live = { run, quiet, lanes: lanes.map((l) => ({ ...l, text: '', footer: '', error: '', done: false, t0: Date.now() })) };
+    this.live = { run, quiet, lanes: lanes.map((l) => ({ ...l, text: '', footer: '', error: '', retry: '', done: false, t0: Date.now() })) };
     this.emit('lanes:start', { run, quiet, lanes });
     const laneFor = (name) => {
       const now = this.live.lanes.find((l) => l.name === name);
       return {
         write: (text) => { now.text += text; this.emit('lane:delta', { run, name, text }); },
+        retry: (message) => { Object.assign(now, { text: '', retry: message }); this.emit('lane:retry', { run, name, message }); },
         error: (message) => { now.error = message; this.emit('lane:error', { run, name, message }); },
         end: (footer, meta = null, aborted = false) => { Object.assign(now, { footer, done: true }); this.emit('lane:end', { run, name, footer, meta, aborted }); },
       };
     };
     try {
       const results = await Promise.allSettled(jobs.map((j) => this.#runOne(j.name, j.call, laneFor(j.name), signal)));
-      return results.map((r) => (r.status === 'fulfilled' ? r.value : null));
+      return results.map((r) => (r.status === 'fulfilled' ? r.value : { error: r.reason.message, used: r.reason.used }));
     } finally {
       this.controller = null;
       this.live = null;
@@ -99,36 +114,73 @@ export class Orchestrator extends EventEmitter {
     }
   }
 
+  /** One lane's answer, asked for up to TRIES times; throws, with the reason, when there is none. */
   async #runOne(name, call, lane, signal) {
     const p = this.providers[name];
-    const t0 = performance.now();
-    let text = '';
-    const meta = { model: p.model || undefined };
+    let used = null; // by every try so far: one that gave no answer is paid for all the same
     try {
       const problem = p.check();
       if (problem) throw new Error(problem);
-      for await (const d of call(p, signal)) {
+      for (let attempt = 1; ; attempt++) {
+        const r = await this.#attempt(name, call(p, signal), lane, signal);
+        const meta = used ? addUsage(used, r.meta) : r.meta;
+        used = meta;
+        if (signal.aborted) return this.#aborted(lane, r.text, meta);
+        const g = guardReply(r.text, name);
+        if (!r.cut && g.text.trim()) {
+          if (g.guard) meta.guard = g.guard;
+          lane.end(footer(meta), meta);
+          return { text: g.text, meta };
+        }
+        const why = r.cut ?? whyBlank(r.meta, g.guard);
+        if (attempt === TRIES) throw new Error(`${why} (asked twice)`);
+        const affordable = await this.#canRetry(r.meta);
+        if (signal.aborted) return this.#aborted(lane, '', meta);
+        if (!affordable) throw new Error(`${why}, and asking again could pass the spending cap`);
+        lane.retry(redact(`${name}: ${why}. Asking again…`, [p.apiKey]));
+      }
+    } catch (err) {
+      if (signal.aborted) return this.#aborted(lane, '', used ?? { model: p.model || undefined });
+      const message = redact(err.message, [p.apiKey]);
+      lane.error(`[${name} error] ${message}`);
+      lane.end('');
+      throw Object.assign(new Error(message, { cause: err }), { used });
+    }
+  }
+
+  /** One call, read to its end: { text, meta, cut }, where `cut` says why it broke off (it may work again). */
+  async #attempt(name, chunks, lane, signal) {
+    const t0 = performance.now();
+    const meta = { model: this.providers[name].model || undefined };
+    let text = ''; let cut = null;
+    try {
+      for await (const d of chunks) {
         if (d.type === 'text') { text += d.text; lane.write(d.text); }
         else if (d.type === 'usage') {
           Object.assign(meta, { inputTokens: d.inputTokens, outputTokens: d.outputTokens, costUsd: d.costUsd, billed: d.billed, model: d.model || meta.model });
           if (d.reasoningTokens) meta.reasoningTokens = d.reasoningTokens;
         } else if (d.type === 'meta') {
           if (d.cliVersion) meta.cliVersion = d.cliVersion;
+          if (d.finishReason) meta.finishReason = d.finishReason;
           if (d.model && !meta.model) meta.model = d.model;
         }
       }
-      meta.ms = Math.round(performance.now() - t0);
-      this.budget.record(name, meta);
-      if (signal.aborted) return this.#aborted(lane, text, meta);
-      const g = guardReply(text, name);
-      if (g.guard) meta.guard = g.guard;
-      lane.end(footer(meta), meta);
-      return { text: g.text, meta };
     } catch (err) {
-      if (signal.aborted) return this.#aborted(lane, text, meta);
-      lane.error(`[${name} error] ${err.message}`);
-      lane.end('');
-      throw err;
+      if (!signal.aborted && !err.retry) throw err;
+      if (!signal.aborted) cut = err.message;
+    }
+    meta.ms = Math.round(performance.now() - t0);
+    this.budget.record(name, meta);
+    return { text, meta, cut };
+  }
+
+  /** Whether one more call fits under the spending cap, beside the lanes still being written. */
+  async #canRetry(meta) {
+    const writing = this.live.lanes.filter((l) => !l.done).map((l) => l.name);
+    const chars = meta.inputTokens ? meta.inputTokens * CHARS_PER_TOKEN : this.transcript.contextChars() + OVERHEAD_CHARS;
+    try { await this.budget.assertCanAfford(this.providers, writing, chars, 'asking again'); return true; } catch (e) {
+      if (e instanceof BudgetError) return false;
+      throw e;
     }
   }
 
@@ -205,8 +257,13 @@ export class Orchestrator extends EventEmitter {
 
   #paused(stage, ok) {
     const missing = AGENTS.filter((a) => !ok.includes(a));
-    this.#note(`collaboration paused at ${stage}: ${missing.join(' and ')} didn't finish. Nothing is lost: ask again, or ask for a joint answer.`);
+    this.#note(`collaboration paused at ${stage}: ${missing.join(' and ')} didn't finish${this.#whyMissing(missing)}. Nothing is lost: ask again, or ask for a joint answer.`);
     return ok;
+  }
+
+  #whyMissing(names) {
+    const why = names.filter((n) => this.failures[n]).map((n) => (names.length > 1 ? `${n}: ${this.failures[n]}` : this.failures[n]));
+    return why.length ? ` (${why.join('; ')})` : '';
   }
 
   /** The blind round-1 answers of the latest collaboration, for independence labels. */
@@ -279,9 +336,10 @@ export class Orchestrator extends EventEmitter {
     this.transcript.notice(`Blind judge: ${judgeName}. Mapping A=${mapping.A}, B=${mapping.B} (seed ${seed}).`, { kind: 'judge-mapping', hidden: true, mapping, judge: judgeName, seed });
     this.#note(`\nBlind judge this time: ${judgeName}, in a fresh context with the teammates relabeled A/B. The role rotates. Writing style can still give authorship away.`);
     const [r] = await this.#runLanes([{ name: judgeName, label: `${judgeName} · blind judge`, call: (p, signal) => p.complete(body, { system: JUDGE_SYSTEM, signal }) }]);
-    if (!r?.text || r.meta.aborted) return [];
+    if (r.error) this.#noAnswer(judgeName, r.error, r.used);
+    if (!r.text || r.meta.aborted) return [];
     this.#note(`(A = ${mapping.A}, B = ${mapping.B})`);
-    this.transcript.notice(`A blind judge (${judgeName}, fresh context) reviewed the discussion with the teammates relabeled: A = ${mapping.A}, B = ${mapping.B}. Its review follows.`, { kind: 'judge', role: 'judge', judge: judgeName, mapping, summaryText: r.text, summaryBy: `${judgeName} (blind judge)`, ...pick(r.meta, ['inputTokens', 'outputTokens', 'costUsd', 'billed', 'model', 'ms']) });
+    this.transcript.notice(`A blind judge (${judgeName}, fresh context) reviewed the discussion with the teammates relabeled: A = ${mapping.A}, B = ${mapping.B}. Its review follows.`, { kind: 'judge', role: 'judge', judge: judgeName, mapping, summaryText: r.text, summaryBy: `${judgeName} (blind judge)`, ...pick(r.meta, USAGE_KEYS) });
     return [judgeName];
   }
 
@@ -304,9 +362,9 @@ export class Orchestrator extends EventEmitter {
     try {
       await this.budget.assertCanAfford(this.providers, [by], body.length + 2000, 'the trim summary');
       const [r] = await this.#runLanes([{ name: by, label: `${by} · summarizing the trimmed turns`, call: (p, signal) => p.complete(body, { system: SUMMARY_SYSTEM, signal }) }], { quiet: true });
-      if (r?.meta.aborted) { this.#note('trim cancelled; nothing was removed.'); return null; }
+      if (r.meta?.aborted) { this.#note('trim cancelled; nothing was removed.'); return null; }
       // Hard cap so the summary fits the space reserved for it (asked for <=200 words, ~1,400 chars).
-      if (r?.text) return this.transcript.commitTrim(plan, { text: r.text.length > 1600 ? `${r.text.slice(0, 1600)}…` : r.text, by });
+      if (r.text) return this.transcript.commitTrim(plan, { text: r.text.length > 1600 ? `${r.text.slice(0, 1600)}…` : r.text, by });
     } catch (e) {
       if (!(e instanceof BudgetError)) throw e;
       this.#note(e.message);
@@ -322,6 +380,21 @@ function convergenceLine(c, r, rounds) {
   if (c.status === 'unknown') return `◆ round ${r}: can't tell yet: ${c.missing.join(' and ')} didn't post a Positions block.${left ? ' Continuing.' : ''}`;
   const pts = c.contested.map((p) => `"${p.text.length > 70 ? `${p.text.slice(0, 67)}...` : p.text}" (${p.by.join(', ')})`).join('; ');
   return `◆ round ${r}: ${c.contested.length} point(s) still contested: ${pts}. ${left ? `Probing them in round ${r + 1}.` : 'Carrying them into the joint synthesis.'}`;
+}
+
+/** Why a reply that ended without an error has nothing in it. */
+function whyBlank(meta, guard) {
+  if (guard?.cutChars) return 'it wrote someone else\'s part of the chat instead of its own';
+  if (meta.finishReason === 'length') return 'it ran out of room before it answered';
+  if (meta.finishReason === 'content_filter') return 'its provider\'s filter held the answer back';
+  if (meta.reasoningTokens) return `it thought for ${meta.reasoningTokens.toLocaleString('en-US')} tokens, then sent no answer`;
+  return 'it sent an empty reply';
+}
+
+/** `meta` with what an earlier try used added in. */
+function addUsage(before, meta) {
+  const sums = ['inputTokens', 'outputTokens', 'reasoningTokens', 'costUsd', 'ms'].filter((k) => before[k] != null || meta[k] != null);
+  return { ...before, ...meta, ...Object.fromEntries(sums.map((k) => [k, (before[k] ?? 0) + (meta[k] ?? 0)])), billed: meta.billed ?? before.billed };
 }
 
 function pick(o, keys) { return Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]])); }

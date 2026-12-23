@@ -63,6 +63,7 @@ export function chatHtml(S) {
       else if (m.kind === 'merged-synthesis') h += `<div class="merged md" id="ev-${i}">${md(m.summaryText)}</div>`;
       else if (m.kind === 'judge') h += `<div class="judge" id="ev-${i}"><div class="who"><b>Blind judge: ${nameOf(m.judge)}</b><span>A = ${esc(m.mapping?.A)}, B = ${esc(m.mapping?.B)}</span></div><div class="md">${md(m.summaryText)}</div></div>`;
       else if (m.kind === 'trimmed') h += `<div class="small">✂ ${esc(e.text)}${m.summaryText ? `<details><summary>Summary of what was removed</summary><div class="md">${md(m.summaryText)}</div></details>` : ''}</div>`;
+      else if (m.kind === 'no-answer') h += `<div class="small fail">${esc(e.text)}</div>`;
       else if (!m.hidden) h += `<div class="small">${esc(e.text)}</div>`;
     }
   });

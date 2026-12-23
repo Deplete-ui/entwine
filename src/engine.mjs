@@ -27,7 +27,7 @@ import { resolveClaude } from './providers/claude-bin.mjs';
 const THEMES = ['system', 'light', 'dark'];
 
 /** Events a view needs, forwarded from the orchestrator. */
-export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
+export const ORCH_EVENTS = ['lanes:start', 'lane:delta', 'lane:retry', 'lane:error', 'lane:end', 'lanes:end', 'note', 'output'];
 const SESSION_FILE = /^[\w.-]+\.jsonl$/;
 const KEY_CHECK_MS = 10_000;
 const DIAGNOSTIC_LOG_LINES = 50;
@@ -504,7 +504,7 @@ export class Engine extends EventEmitter {
   }
 
   #send(type, data) {
-    if (type === 'failure' || type === 'lane:error') this.log.error(type, null, data);
+    if (['failure', 'lane:retry', 'lane:error'].includes(type)) this.log.error(type, null, data);
     try { this.emit('event', type, data); } catch { /* a broken view must not break a run */ }
   }
 

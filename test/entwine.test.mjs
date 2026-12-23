@@ -262,7 +262,8 @@ test('@both: same snapshot, deterministic commit order, failure isolated', async
   const t = new Transcript();
   const o = new Orchestrator({ providers: { claude: new MockProvider('claude'), grok: bad }, transcript: t, out: sink() });
   assert.deepEqual(await o.say('hello', ['claude', 'grok']), ['claude']);
-  assert.deepEqual(t.events.map((e) => e.author), ['user', 'claude']);
+  assert.deepEqual(t.events.map((e) => e.author), ['user', 'claude', 'notice']);
+  assert.equal(t.events.at(-1).text, "grok didn't answer: boom");
 });
 
 test('collab: blind parallel opening, symmetric parallel rounds, joint synthesis', async () => {
