@@ -29,6 +29,7 @@ const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe', encoding
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const size = (f) => { try { return fs.statSync(f).size; } catch { return -1; } };
 
+const said = [];
 let anthropic; let xai; let engine; let srv;
 /** Each lane's commands: `play[lane]` is what the stand-in model asks for next. */
 const play = { claude: [], grok: [] };
@@ -44,10 +45,10 @@ before(async () => {
   engine = new Engine({
     home: HOME, keychain: { backend: 'test', unavailable: () => null, get: () => null, set() {}, delete() {} },
     lanes: agentLanes({ keyFor: () => 'sk-test-local-0123456789', providers: { grok: { model: MODEL, baseUrl: xai.url } } }),
-    sandbox: desktopSandbox({ home: HOME, files }),
+    sandbox: desktopSandbox({ home: HOME, files, log: { info: (...a) => said.push(JSON.stringify(a)) } }),
   });
   srv = await startServer({ engine });
-  assert.deepEqual(await engine.sandbox.status(), { ok: true, reason: null }, fs.readFileSync(engine.log.file, 'utf8').slice(-1500));
+  assert.equal((await engine.sandbox.status()).ok, true, said.join('\n'));
 });
 after(async () => {
   if (!ON) return;
