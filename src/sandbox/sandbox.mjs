@@ -76,7 +76,7 @@ export class Sandbox {
     return { ok: false, reason };
   }
 
-  async #test() {
+  async #test({ again = false } = {}) {
     if (!this.helper) return { ok: false, reason: REASONS.app };
     if (this.windows) {
       const state = await this.windows.state();
@@ -84,7 +84,6 @@ export class Sandbox {
       if (!state.installed) return this.#no(state.detail ?? 'not installed', REASONS.windows);
       for (const n of ['sandbox', 'worktrees']) fs.mkdirSync(path.join(this.home, n), { recursive: true });
       await this.windows.open([path.join(this.home, 'sandbox'), path.join(this.home, 'worktrees'), ...this.folders()], { each: true });
-      this.windows.tidy().catch((err) => this.log?.info('old sandbox folders were not tidied', { detail: err.message })); // nothing waits for it but the next change
     }
     const base = path.join(this.home, 'sandbox', 'check');
     fs.rmSync(base, { recursive: true, force: true });
@@ -100,7 +99,9 @@ export class Sandbox {
     const [wrote, escaped] = [fs.existsSync(yes), fs.existsSync(no)];
     fs.rmSync(base, { recursive: true, force: true });
     if (escaped) return this.#no('a command wrote outside its folder', REASONS.failed);
+    if (!again && /timed out/.test(r.error)) return this.#test({ again: true }); // Windows makes the account's own folders the first time, which can take longer than the engine waits
     if (r.error || !wrote) return this.#no(`${r.error ?? ''} ${said}`.trim() || 'the command changed nothing');
+    this.windows?.tidy?.().catch((err) => this.log?.info('old sandbox folders were not tidied', { detail: err.message })); // nothing waits for it but the next change
     return { ok: true, reason: null };
   }
 

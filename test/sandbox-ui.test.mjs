@@ -113,4 +113,6 @@ test('engine: checking again tells every window, a setup that fails half-way too
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sbx-try-')); const { EventEmitter } = await import('node:events'); const { PassThrough } = await import('node:stream');
   const s = new Sandbox({ helper: path.join(home, 'x', 'h.mjs'), home: path.join(home, 'h'), userHome: path.join(home, 'u'), start: () => { tries++; return { child: Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() }), result: Promise.resolve({ error: 'busy' }) }; } });
   assert.equal((await s.status()).reason, REASONS.failed); await s.status(); assert.equal(tries, 2);
+  s.start = () => { tries++; return { child: Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() }), result: Promise.resolve({ error: 'srt-win timed out after 30000ms' }) }; };
+  tries = 0; assert.equal((await s.status()).ok, false); assert.equal(tries, 2, 'the first start of all is slow on Windows: once more by itself');
 });
