@@ -25,7 +25,7 @@ desktop app only. The core keeps zero dependencies and only knows how to ask.
 - **Outside means asked.** Sign-in commands and other folders always ask, also when the user's own Claude settings allow them. One yes is one run, from the project folder, never an "always": what a script does can change. If the line can't be read back, a command allowed outside is refused rather than run inside.
 - **No "allow this folder once".** No system reports refused writes in time, so there is nothing to hang it on; the thread says which files were taken away.
 - **The rules are worked out for each command,** so a repo or a teammate's branch made a moment ago counts.
-- **What a command leaves must not run later.** Denied: git's hooks, config and the files that point it elsewhere (submodules and other worktrees too), editor and agent settings. entwine's own git takes no file monitor, bare repo or inner repo from the folder, and no program is found in the folder by its bare name.
+- **What a command leaves must not run later.** Denied: git's hooks, config and the files that point it elsewhere (submodules and other worktrees too), editor and agent settings. On Windows and Linux entwine puts empty `hooks` and `info` folders and a `commondir` of "." (the folder itself) in the repo's git dir where they're missing: git works as before, and what exists can be denied. Not covered: a repository a command makes inside the project, whose config `git status` in the project runs once it is added. entwine's own git takes no file monitor, bare repo or inner repo from the folder, and no program is found in the folder by its bare name.
 - **Existing projects never turn it on by themselves.** New ones start with it where the self-test passed.
 
 ## Windows

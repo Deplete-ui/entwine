@@ -195,7 +195,7 @@ for (const lane of LANES) {
 live('claude: the folder, exit codes, a background command and big input work as without a sandbox', async () => {
   const p = project('shell-claude', { 'sub/x.txt': 'x', 'five.js': 'process.exit(5)' });
   const long = `echo '${'long é '.repeat(350)}' | wc -c`;
-  const r = await work(p, { claude: ['cd sub', 'pwd && ls', 'node ../five.js', long, { command: 'sleep 1; echo late > late.txt', background: true }, 'sleep 3; cat late.txt', "cat <<'EOF'\nq \"d\" 's' $X\nEOF", 'ls | head -1', 'pwd && ls | grep x |\n  wc -l', 'cd .. && git log --oneline | cat; cat a.txt | wc -l'] }, { answer: () => 'allow' });
+  const r = await work(p, { claude: ['cd sub', 'pwd && ls', 'node ../five.js', long, { command: 'sleep 1; echo late > late.txt', background: true }, 'sleep 3; cat late.txt', "cat <<'EOF'\nq \"d\" 's' $X\nEOF", 'ls | tail -1', 'pwd && ls | grep x.txt |\n  wc -l', 'cd .. && git log --oneline | cat; cat a.txt | wc -l'] }, { answer: () => 'allow' });
   const t = r.results.claude.map((x) => x.text);
   assert.match(t[1], /sub[^]*x\.txt/, show(r)); assert.match(t[2], /5/); assert.equal(r.results.claude[2].failed, true); assert.match(t[3], /2801/); assert.match(t[5], /late/); assert.match(t[6], /q "d" 's' \$X/); assert.match(t[7], /x\.txt/); assert.match(t[8], /sub\s+1/); assert.match(t[9], /first\s+1/);
   assert.equal(r.status.claude.status, 'idle', show(r));
