@@ -14,11 +14,12 @@ const TOOL_ENV = ['JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'GOROOT', 'DO
 const NO_PROMPTS = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS: '' };
 
 /** Told to the agent, so it doesn't fight what it can't see. */
-export const SANDBOX_NOTE = "Your shell commands run in entwine's sandbox: they can change only the project folder, its git data and temp files, and reach only the usual package sites (another website asks the user first). Git hooks, git config, and editor and agent settings can't be changed from a command. A command that needs the user's sign-in (git push, gh, npm publish) or a path outside the project asks the user and then runs outside it: run it as a command of its own.";
+export const SANDBOX_NOTE = "Your shell commands run in entwine's sandbox: they can change only the project folder, its git data and temp files, and reach only the usual package sites (another website asks the user first). Git hooks, git config, and editor and agent settings can't be changed from a command. A command that needs the user's sign-in (git push, gh, npm publish), a path outside the project, or git init in the project folder asks the user and then runs outside it: run it as a command of its own.";
 /** Claude Code hands a wrapped command to Windows in one piece, and refuses one that doesn't fit (measured: 6,000 to 8,000 characters, fewer with accents or quotes). */
 export const CLAUDE_NOTE = process.platform === 'win32' ? `${SANDBOX_NOTE} Keep a command under 2,500 characters: put longer text or scripts in a file with your file tools first.` : SANDBOX_NOTE;
 
-const globalGit = (env) => new Promise((resolve) => {
+/** The user's own git settings, as git lists them. */
+export const globalGit = (env = commandEnv()) => new Promise((resolve) => {
   execFile('git', ['config', '--global', '--list', '-z'], { env, windowsHide: true, timeout: GIT_MS, encoding: 'utf8' }, (err, out) => resolve(err ? '' : out));
 });
 const quoted = (v) => `"${v.replace(/[\\"]/g, '\\$&').replaceAll('\n', '\\n')}"`;
@@ -34,10 +35,11 @@ export function gitConfigText(list) {
   }).join('');
 }
 
-/** The environment a sandboxed command gets on top of the policy's: git settings it can read, no sign-in prompts. */
-export async function sandboxEnv(policy, env = process.env, platform = process.platform) {
+/** The environment a sandboxed command gets on top of the policy's: the user's git settings (from globalGit) in a file it can read, no sign-in prompts. */
+export function sandboxEnv(policy, settings, env = process.env, platform = process.platform) {
   const file = path.join(policy.env.TMP, 'gitconfig');
-  fs.writeFileSync(file, gitConfigText(await globalGit(commandEnv(env))));
+  fs.rmSync(file, { force: true }); // commands may write in this folder: never through a link one left here
+  fs.writeFileSync(file, gitConfigText(settings), { flag: 'wx' });
   const tools = platform === 'win32' ? Object.fromEntries(TOOL_ENV.filter((k) => env[k]).map((k) => [k, env[k]])) : {};
   return { ...tools, ...NO_PROMPTS, GIT_CONFIG_GLOBAL: file };
 }
@@ -51,15 +53,16 @@ const nodeEnv = (env) => ({ ...commandEnv(env), ...(process.versions.electron ? 
  * `waiting(on)` says when the command waits for that answer.
  */
 export function startSandboxed({ helper, srtWin = null, policy, env, line, shell, ask = () => false, waiting = () => {}, spawnFn = spawn }) {
+  let asking = 0; // commands ask for several websites at once: the clock goes on when all are answered
   const child = spawnFn(process.execPath, [helper], { cwd: policy.cwd, env: nodeEnv(process.env), stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, detached: process.platform !== 'win32' });
   let result = null; let start; const started = new Promise((r) => { start = r; });
   child.on('message', async (m) => {
     if (m.type === 'started') start();
     else if (m.type === 'result') result = m;
     else if (m.type === 'ask') {
-      waiting(true);
+      if (!asking++) waiting(true);
       const answer = await Promise.resolve().then(() => ask(m.host)).catch(() => false);
-      waiting(false);
+      if (!--asking) waiting(false);
       if (child.connected) child.send({ id: m.id, answer: answer === true }, () => {});
     }
   });

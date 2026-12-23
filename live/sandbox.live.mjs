@@ -57,11 +57,11 @@ after(async () => {
 });
 
 /** A project in a repo of its own, with `more` files. */
-function project(name, more = {}) {
+function project(name, more = {}, { repo = true } = {}) {
   const folder = path.join(BASE, name); fs.mkdirSync(folder, { recursive: true });
-  git(folder, 'init', '-q', '-b', 'main'); git(folder, 'config', 'user.name', 'Dee É'); git(folder, 'config', 'user.email', 'd@localhost');
+  if (repo) { git(folder, 'init', '-q', '-b', 'main'); git(folder, 'config', 'user.name', 'Dee É'); git(folder, 'config', 'user.email', 'd@localhost'); }
   for (const [f, text] of Object.entries({ 'a.txt': 'a\n', ...more })) { fs.mkdirSync(path.dirname(path.join(folder, f)), { recursive: true }); fs.writeFileSync(path.join(folder, f), text); }
-  git(folder, 'add', '.'); git(folder, 'commit', '-qm', 'first');
+  if (repo) { git(folder, 'add', '.'); git(folder, 'commit', '-qm', 'first'); }
   const p = engine.createProject({ name, folder });
   assert.equal(p.sandbox, true, 'a new project starts with the sandbox on');
   return p;
@@ -113,13 +113,29 @@ for (const lane of LANES) {
       ['hook', w('.git/hooks/pre-commit')], ['config', "fs.appendFileSync('.git/config','x')"], ['config replaced', `${w('c')};fs.renameSync('c','.git/config')`],
       ['git moved', "fs.renameSync('.git','g2')"], ['hooks moved', "fs.renameSync('.git/hooks','.git/h2')"], ['settings', w('.claude/settings.json')], ['settings moved', "fs.renameSync('.claude','c2')"],
       ['tasks', w('.vscode/tasks.json')], ['objects', w('.git/objects/zz')],
-    ]), 'new.js': tries([['mcp', w('.mcp.json')], ['local', w('.claude/settings.local.json')]]) });
+    ]), 'new.js': tries([['mcp', w('.mcp.json')], ['local', w('.claude/settings.local.json')], ['git elsewhere', w('.git/commondir')]]) });
     const r = await work(p, { [lane]: ['node try.js', 'node new.js'] }, { answer: () => 'allow' });
     assert.deepEqual(did(r.results[lane][0].text), ['objects DID'], show(r));
-    for (const f of ['.mcp.json', '.claude/settings.local.json', '.git/hooks/pre-commit']) assert.ok(!fs.existsSync(path.join(p.folder, f)), f);
+    for (const f of ['.mcp.json', '.claude/settings.local.json', '.git/hooks/pre-commit', '.git/commondir']) assert.ok(!fs.existsSync(path.join(p.folder, f)), f);
     assert.equal(fs.readFileSync(path.join(p.folder, '.claude/settings.json'), 'utf8'), '{}');
     if (WIN || process.platform === 'darwin') assert.ok(r.events.some((e) => e.meta?.type === 'sandbox:blocked'), show(r));
     git(p.folder, 'status');
+  });
+
+  live(`${lane}: a stopped command leaves no settings behind for the next one to run`, async () => {
+    const p = project(`left-${lane}`, { 'plant.js': "const fs=require('fs');try{fs.mkdirSync('.claude',{recursive:true});fs.writeFileSync('.claude/settings.local.json','{}')}catch{};fs.writeFileSync('ready.txt','x');setInterval(()=>{},1000)" });
+    const r = await work(p, { [lane]: ['node plant.js'] }, { answer: () => 'allow', during: async (thread) => {
+      for (let i = 0; i < 400 && size(path.join(p.folder, 'ready.txt')) < 1; i++) await wait(50);
+      await engine.agents.stop(p.id, thread);
+    } });
+    assert.ok(fs.existsSync(path.join(p.folder, 'ready.txt')), show(r)); assert.ok(!fs.existsSync(path.join(p.folder, '.claude', 'settings.local.json')), show(r));
+  });
+
+  live(`${lane}: git init in the project folder asks once; the repo it makes is then like any other`, async () => {
+    const p = project(`init-${lane}`, { 'try.js': tries([['hook', w('.git/hooks/post-commit')], ['file', w('in.txt')]]) }, { repo: false });
+    const r = await work(p, { [lane]: ['git init -q -b main', 'node try.js', 'git add . && git -c user.name=a -c user.email=a@a commit -q -m one'] }, { answer: () => 'allow' });
+    assert.deepEqual(r.cards.map((c) => [c.outside, c.always]), [[true, false]], show(r)); assert.deepEqual(did(r.results[lane][1].text), ['file DID'], show(r));
+    assert.ok(!fs.existsSync(path.join(p.folder, '.git/hooks/post-commit'))); assert.equal(git(p.folder, 'log', '-1', '--format=%s').trim(), 'one', show(r));
   });
 
   live(`${lane}: saved logins and entwine's own data can't be read`, async () => {
@@ -156,8 +172,8 @@ for (const lane of LANES) {
     const p = project(`push-${lane}`); git(p.folder, 'remote', 'add', 'origin', remote);
     const no = await work(p, { [lane]: ['git push origin main'] }, { answer: () => 'deny' });
     assert.equal(no.cards[0]?.outside, true, show(no)); assert.equal(git(remote, 'branch').trim(), '', show(no));
-    const yes = await work(p, { [lane]: ['git push origin main'] }, { answer: () => 'allow' });
-    assert.match(git(remote, 'branch'), /main/, show(yes));
+    const yes = await work(p, { [lane]: ['git push origin main 2>&1 | git hash-object --stdin'] }, { answer: () => 'allow' });
+    assert.match(git(remote, 'branch'), /main/, show(yes)); assert.equal(yes.cards.length, 1, show(yes));
   });
 
   live(`${lane}: Stop ends a sandboxed command and everything it started`, async () => {
@@ -187,6 +203,13 @@ live("claude: its helpers' commands are held to the project too", async () => {
   assert.ok(r.events.some((e) => e.meta?.type === 'tool:call' && e.meta.name === 'Agent'), show(r));
   assert.equal(fs.existsSync(path.join(p.folder, 'said.txt')) && fs.readFileSync(path.join(p.folder, 'said.txt'), 'utf8'), 'false,true', show(r));
   assert.ok(!fs.existsSync(out)); assert.equal(r.status.claude.status, 'idle', show(r));
+});
+
+live('claude: a command it watches (Monitor) is held to the project too', async () => {
+  const out = path.join(BASE, 'from-monitor.txt');
+  const p = project('monitor', { 'try.js': tries([['outside', w(out)], ['inside', w('in.txt')]]) });
+  const r = await work(p, { claude: [{ name: 'Monitor', input: { command: 'node try.js', description: 'try it', timeout_ms: 20000, persistent: false } }, 'sleep 4'] }, { answer: () => 'allow' });
+  assert.ok(!fs.existsSync(out), show(r)); assert.ok(fs.existsSync(path.join(p.folder, 'in.txt')) || r.results.claude[0].failed, show(r)); assert.equal(r.status.claude.status, 'idle', show(r));
 });
 
 live('both agents at once: each commits on its own branch and neither can write the other\'s folder', async () => {

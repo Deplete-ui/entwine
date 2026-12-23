@@ -13,21 +13,25 @@ import { Transcript } from '../transcript.mjs';
 import { WorkspaceError, membersOf, isDir, isWholeDrive } from '../workspace.mjs';
 import { matchingRule, ruleFor, ruleLabel, WEBSITE } from './always-rules.mjs';
 import { editedFile, isEdit, reachesOut, reviewCall } from './autopilot.mjs';
-import { blockedNote } from './command.mjs';
+import { blockedNote, OUTSIDE_ENV } from './command.mjs';
 import { isInside } from './confine.mjs';
 import { Pace, CONTINUE } from './pace.mjs';
 import { KEEP_RUNS, UndoStore } from './undo.mjs';
 import { mentionsIn, peerBlock, workPrompt, memberLabel, handoffIn, handoffGuard } from './tandem.mjs';
 import * as worktrees from './worktrees.mjs';
 import { commandIn } from '../sandbox/claude-shell.mjs';
-import { needsSignIn } from '../sandbox/policy.mjs';
+import { needsSignIn, startsRepo } from '../sandbox/policy.mjs';
 
 const COMMANDS = new Set(['Bash', 'PowerShell']);
 const SANDBOXED = new Set(['Bash', 'Monitor', 'PowerShell']); // the Claude Code tools that run a shell command
 const SIGN_IN = 'it needs your sign-in, which commands in the sandbox can\'t use';
+const NEW_REPO = 'it makes this folder a git repository, whose settings commands in the sandbox can\'t write';
 const NEW_WEBSITE = 'a command wants to reach a website that isn\'t one of the usual package sites';
 const WENT_AROUND = 'a command ran without entwine\'s sandbox, which is on for this project, so entwine stopped the run. Update entwine, or turn the sandbox off for this project';
 const UNREAD = 'entwine could not tell which command this is, so it can not run it outside the sandbox. Nothing was run. Ask the user to run it';
+/** A yes to a command outside covers what the card showed: the command, started in the project's folder. */
+const awayText = (at, folder) => `This command runs outside the sandbox, so it has to start in the project folder, and this shell is in ${at}. Nothing was run. Run cd "${folder}" first; then this again, with the folder it needs in it (cd sub && …).`;
+const RUNS_KEPT_MS = 7 * 86_400_000; // a crash leaves a run's folder behind
 const TRIP_MS = 5000; // how long after a command's result its sandbox may still report in (one sent to the background answers at once)
 const MIN_BUDGET = 0.01; // the least a lane is given when the cap is nearly reached
 const wholeDriveText = (folder) => `This project is the whole drive ${folder}, so agents can read it but not edit files in it. Tell the user to click the pencil beside the project's name and pick a folder inside it.`;
@@ -66,6 +70,11 @@ const subdirs = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: tr
 /** Whether any agent has a worktree under <home>/worktrees/<project>/<thread>/<agent>. */
 const hasWorktrees = (dir) => subdirs(dir).flatMap(subdirs).some((wt) => fs.existsSync(path.join(wt, '.git')));
 const sameFolder = (a, b) => isInside(a, b) && isInside(b, a);
+const samePlace = (a, b) => { try { return fs.realpathSync.native(a) === fs.realpathSync.native(b); } catch { return false; } };
+/** Whether `command` names `host` itself, not a longer name that has it inside. */
+const names = (command, host) => (command.match(/[a-z0-9.-]+/gi) ?? []).some((w) => w.toLowerCase() === host.toLowerCase());
+/** A failed call whose command did run: Claude Code says so with its exit code. */
+const ranAnyway = (text) => /^\s*Exit code \d+/.test(String(text));
 
 /** The members a task in a thread of several is for. */
 function targetsOf(task, to, members) {
@@ -87,6 +96,9 @@ export class AgentManager extends EventEmitter {
   constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, lanes = null, approveUrl, home = workspace?.home, git = worktrees, sandbox = null }) {
     super();
     Object.assign(this, { workspace, budget, approvals, runTask, lanes, approveUrl, home, git, sandbox });
+    for (const d of subdirs(path.join(home ?? '', 'runs'))) { // never one another entwine may be using
+      try { if (Date.now() - fs.statSync(d).mtimeMs > RUNS_KEPT_MS) fs.rmSync(d, { recursive: true, force: true }); } catch { /* gone, or in use */ }
+    }
   }
 
   /** The lane that runs `agent`; 409 when it isn't registered or can't run now. */
@@ -206,7 +218,8 @@ export class AgentManager extends EventEmitter {
   }
 
   #begin(t, fields) {
-    const run = { ...fields, id: crypto.randomUUID(), pace: new Pace(), moved: false, ranCommand: false, box: null, outside: [], allowed: [], boxed: 0, commands: 0, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
+    const run = { ...fields, id: crypto.randomUUID(), pace: new Pace(), moved: false, ranCommand: false, box: null, outside: [], allowed: [], started: [], token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
+    run.stopped = new Promise((r) => { run.endWait = r; }); // Stop while its sandbox is still being made ready
     this.#runs.set(run.key, run);
     // a task that waited has other events after it: mark where this run starts and which task it answers (Grok's history reads it)
     if (membersOf(t.events[0]).length > 1 || run.taskAt !== t.events.length - 1) t.append(run.agent, '', { type: 'agent:start', taskAt: run.taskAt });
@@ -230,7 +243,7 @@ export class AgentManager extends EventEmitter {
     for (const a of new Set(dropped.map((q) => q.agent))) {
       if (!this.#runs.has(runKey(projectId, threadId, a))) t.append(a, '', { type: 'agent:status', status: 'stopped', reason: 'you stopped it before it started' });
     }
-    for (const run of runs) { run.stopReason ??= 'user'; this.approvals.denyAll(run.key, RUN_ENDED); }
+    for (const run of runs) { run.stopReason ??= 'user'; run.endWait(); this.approvals.denyAll(run.key, RUN_ENDED); }
     if (dropped.length) this.#emitStatus(projectId, threadId);
     await Promise.all(runs.map((r) => r.handle?.stop()));
     await Promise.all(runs.map((r) => r.done));
@@ -300,6 +313,7 @@ export class AgentManager extends EventEmitter {
     const runs = [...this.#runs.values()];
     for (const run of runs) {
       run.stopReason = 'app';
+      run.endWait();
       this.approvals.denyAll(run.key, APP_CLOSED);
     }
     await Promise.all(runs.map((r) => r.handle?.stop()));
@@ -373,7 +387,7 @@ export class AgentManager extends EventEmitter {
     if (!item) return false;
     if (decision !== 'always') return this.approvals.answer(id, decision);
     const run = this.#runs.get(item.agentKey);
-    const rule = run ? ruleFor(item.tool, item.input, run.cwd) : null;
+    const rule = run && !item.outside ? ruleFor(item.tool, item.input, run.cwd) : null;
     if (!rule) return false;
     this.transcript(run.projectId, run.threadId).append(run.agent, '', { type: 'approval:rule', ...rule });
     return this.approvals.answer(id, 'allow');
@@ -428,23 +442,23 @@ export class AgentManager extends EventEmitter {
       t.append(run.agent, '', { type: 'approval:blocked', tool, path: editedFile(tool, input) ?? null, why: wholeDriveText(folder) });
       return { behavior: 'deny', message: wholeDriveText(folder) };
     }
-    const outside = this.#goesOutside(run, tool, input);
-    const rule = matchingRule(t.events, tool, input, run.cwd);
+    const out = this.#whyOutside(run, tool, input); const outside = out !== null;
+    const rule = outside ? undefined : matchingRule(t.events, tool, input, run.cwd); // what a script does can change: outside, every run asks
     if (rule) {
-      if (outside) run.outside.push(input.command);
       t.append(run.agent, '', { type: 'approval:auto', tool, input, rule }); // allowed by a rule, still in the thread
       return { behavior: 'allow', updatedInput: input };
     }
     const toolUseId = body?.tool_use_id ?? null;
-    const why = asksAlways ? null : this.#whyAsk(run, tool, input, drive) ?? (outside ? SIGN_IN : null);
+    const why = asksAlways ? null : this.#whyAsk(run, tool, input, drive) ?? (outside ? out || 'it runs outside the sandbox' : null);
     if (why === null && !asksAlways) {
+      if (isEdit(tool)) this.#theirs(run, tool, input);
       t.append(run.agent, '', { type: 'approval:auto', auto: true, tool, toolUseId }); // the call itself is already in the thread
       return { behavior: 'allow', updatedInput: input };
     }
     const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId, outside, ...(why ? { why } : {}) });
     const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
     t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input, ...(why ? { why } : {}), ...(outside ? { outside } : {}) });
-    const alwaysLabel = ruleLabel(ruleFor(tool, input, run.cwd));
+    const alwaysLabel = outside ? null : ruleLabel(ruleFor(tool, input, run.cwd));
     this.emit('approval', { state: 'pending', id, ...where, tool, input, ...(why ? { why } : {}), ...(outside ? { outside } : {}), cwd: run.cwd, always: alwaysLabel !== null, alwaysLabel });
     this.#emitStatus(run.projectId, run.threadId);
     const onAbort = () => this.approvals.cancel(id, RUN_ENDED);
@@ -452,6 +466,7 @@ export class AgentManager extends EventEmitter {
     if (signal?.aborted) onAbort();
     const d = await decision;
     signal?.removeEventListener('abort', onAbort);
+    if (d.behavior === 'allow' && isEdit(tool)) this.#theirs(run, tool, input);
     if (d.behavior === 'allow') { try { this.#keepCopy(run, tool, input); } catch { /* the user allowed it: it just can't be undone */ } }
     if (d.behavior === 'allow' && typeof input.command === 'string' && tool !== WEBSITE) {
       run.allowed.push(input.command);
@@ -475,11 +490,13 @@ export class AgentManager extends EventEmitter {
 
   // --- the sandbox (src/sandbox/): Grok's commands are started here, Claude Code's by its wrapper, which asks over HTTP
 
-  /** Whether this command can't do its work in the sandbox: it needs the user's sign-ins, or another folder. Then it asks, and runs outside. */
-  #goesOutside(run, tool, input) {
-    if (!run.box || !SANDBOXED.has(tool) || typeof input.command !== 'string') return false;
+  /** Why this command can't do its work in the sandbox, so it asks and runs outside ('' where the review of the command says why), or null when it can. */
+  #whyOutside(run, tool, input) {
+    if (!run.box || !SANDBOXED.has(tool) || typeof input.command !== 'string') return null;
     const shell = tool === 'PowerShell' ? 'powershell' : this.lanes?.get(run.agent)?.shell;
-    return needsSignIn(input.command, shell) || reachesOut({ command: input.command, cwd: run.cwd, shell, moved: run.moved });
+    if (needsSignIn(input.command, shell)) return SIGN_IN;
+    if (startsRepo(input.command, shell) && !fs.existsSync(path.join(run.cwd, '.git'))) return NEW_REPO;
+    return reachesOut({ command: input.command, cwd: run.cwd, shell, moved: run.moved }) ? '' : null;
   }
 
   /** What a lane needs to run its commands in the project's sandbox; null where that is off. Throws when it is on and can't run. */
@@ -487,14 +504,18 @@ export class AgentManager extends EventEmitter {
     const project = this.workspace.project(run.projectId);
     if (!project.sandbox) return null;
     if (!this.sandbox) throw new Error('This project\'s sandbox is on, but it comes with the desktop app. Nothing was run.');
-    run.box = await this.sandbox.forRun({ cwd: run.cwd, folder: project.folder, project: run.projectId, task: `${run.threadId}-${run.agent}` });
+    run.box = await this.sandbox.forRun({ cwd: run.cwd, folder: project.folder, at: project.sandboxAt, project: run.projectId, task: `${run.threadId}-${run.agent}`, onFound: (blocked) => this.#noteBlocked(run, blocked) });
     return {
-      outside: (command) => this.#takeOutside(run, command),
       claude: (opts) => run.box.claude(opts),
-      start: (how) => {
-        const s = run.box.start({ ...how, ask: async (host) => (await this.#askWebsite(run, how.command, host)).behavior === 'allow' });
-        s.result.then((r) => this.#noteBlocked(run, r.blocked));
-        return s;
+      /** For one command: `{ start }`, or null when the user allowed it outside. */
+      next: async (command) => {
+        if (this.#takeOutside(run, command)) return null;
+        const box = await run.box.next();
+        return { start: (how) => {
+          const s = box.start({ ...how, ask: async (host) => (await this.#askWebsite(run, how.command, host)).behavior === 'allow' });
+          s.result.then((r) => this.#noteBlocked(run, r.blocked));
+          return s;
+        } };
       },
     };
   }
@@ -507,7 +528,7 @@ export class AgentManager extends EventEmitter {
   }
 
   #askWebsite(run, command, host, opts) {
-    if (run.allowed.some((c) => c === command && c.includes(host))) return { behavior: 'allow' }; // the user read this command, address and all
+    if (run.allowed.some((c) => c === command && names(c, host))) return { behavior: 'allow' }; // the user read this command, address and all
     return this.approve(run.key, { tool_name: WEBSITE, input: { host, command } }, opts);
   }
 
@@ -515,17 +536,27 @@ export class AgentManager extends EventEmitter {
     if (blocked?.length) this.transcript(run.projectId, run.threadId).append(run.agent, '', { type: 'sandbox:blocked', blocked });
   }
 
-  /** Claude Code is about to run a command: in the sandbox (`{}`), outside it (the user allowed that), or not at all. */
-  async sandboxStart(agentKey, { script } = {}, opts) {
+  /** Claude Code is about to run a command, in the process `pid`, from the folder `at`: in the sandbox (`{ policy, env }`), outside it (the user allowed that), or not at all (`{ deny }`). */
+  async sandboxStart(agentKey, { script, pid, cwd: at } = {}, opts) {
     const run = this.#runs.get(agentKey);
     if (!run?.box) return { deny: RUN_ENDED };
-    run.boxed++;
     const command = commandIn(String(script ?? ''));
-    if (command === null) return run.outside.length ? { deny: UNREAD } : {}; // what the user allowed outside must not quietly run inside
-    if (this.#takeOutside(run, command)) return { outside: true };
-    if (!this.#goesOutside(run, 'Bash', { command })) return {};
+    run.started.push(command);
+    if (command === null && run.outside.length) return { deny: UNREAD }; // what the user allowed outside must not quietly run inside
+    const allowed = command !== null && this.#takeOutside(run, command);
+    if (!allowed && (command === null || this.#whyOutside(run, 'Bash', { command }) === null)) return this.#inside(run, pid);
+    if (typeof at === 'string' && !samePlace(at, run.cwd)) return { deny: awayText(at, run.cwd) };
+    if (allowed) return { outside: true, env: OUTSIDE_ENV };
     const d = await this.approve(agentKey, { tool_name: 'Bash', input: { command } }, opts); // the user's own Claude settings allow it, so it hasn't asked yet
-    return d.behavior === 'allow' && this.#takeOutside(run, command) ? { outside: true } : { deny: d.message ?? RUN_ENDED };
+    return d.behavior === 'allow' && this.#takeOutside(run, command) ? { outside: true, env: OUTSIDE_ENV } : { deny: d.message ?? RUN_ENDED };
+  }
+
+  async #inside(run, pid) {
+    try {
+      const { policy, env } = await run.box.next();
+      if (Number.isInteger(pid)) run.box.watch.during(pid, policy);
+      return { policy, env };
+    } catch (err) { return { deny: `entwine: the sandbox could not start, so this command did not run (${err.message})` }; }
   }
 
   async sandboxHost(agentKey, { script, host } = {}, opts) {
@@ -535,23 +566,34 @@ export class AgentManager extends EventEmitter {
     return { behavior };
   }
 
-  sandboxDone(agentKey, { blocked } = {}) {
+  sandboxDone(agentKey, { blocked, pid } = {}) {
     const run = this.#runs.get(agentKey);
-    const list = (Array.isArray(blocked) ? blocked : []).slice(0, BLOCKED_MAX).map((b) => ({ kind: String(b?.kind), target: String(b?.target).slice(0, REASON_CAP), ...(b?.aside ? { aside: String(b.aside).slice(0, REASON_CAP) } : {}) }));
+    const list = [...(Array.isArray(blocked) ? blocked : []).slice(0, BLOCKED_MAX).map((b) => ({ kind: String(b?.kind), target: String(b?.target).slice(0, REASON_CAP) })), ...(run?.box?.watch.release(pid) ?? [])];
     if (!run?.box || !list.length) return {};
     this.#noteBlocked(run, list);
     return { note: blockedNote(list) };
   }
 
   /** Claude Code said a command ran: its wrapper must have reported in, or the sandbox was gone around and the run stops. */
-  async #checkBoxed(run, out) {
-    const count = ++run.commands;
+  async #checkBoxed(run, command, out) {
+    const reported = () => { // its own report, or one entwine couldn't read the command of
+      const i = [command, null].map((c) => run.started.indexOf(c)).find((n) => n >= 0) ?? -1;
+      if (i >= 0) run.started.splice(i, 1);
+      return i >= 0;
+    };
     const until = Date.now() + TRIP_MS;
-    while (run.boxed < count && Date.now() < until) await new Promise((r) => { setTimeout(r, 100); });
-    if (run.boxed >= count || out.error) return;
+    let ok = reported();
+    while (!ok && Date.now() < until) { await new Promise((r) => { setTimeout(r, 100); }); ok = reported(); }
+    if (ok || out.error) return;
     out.error = WENT_AROUND;
     this.approvals.denyAll(run.key, RUN_ENDED);
     run.handle.stop()?.catch?.(() => {});
+  }
+
+  /** An edit the user allowed, or that needs no asking: the file isn't one a command made. */
+  #theirs(run, tool, input) {
+    const file = editedFile(tool, input);
+    if (typeof file === 'string') run.box?.watch.forget(path.resolve(run.cwd, file));
   }
 
   #undoStore(projectId, threadId) {
@@ -576,7 +618,9 @@ export class AgentManager extends EventEmitter {
     if (isWholeDrive(folder)) return { behavior: 'deny', message: wholeDriveText(folder) };
     const file = [body?.input?.file_path, body?.input?.notebook_path].find((f) => typeof f === 'string' && path.isAbsolute(f));
     const why = asksAlways ? 'every edit asks in this project' : this.#whyAsk(run, 'Write', { file_path: file }, false);
-    return why ? { behavior: 'ask', message: why } : { behavior: 'allow' };
+    if (why) return { behavior: 'ask', message: why };
+    this.#theirs(run, 'Write', { file_path: file });
+    return { behavior: 'allow' };
   }
 
   /** Put back the files a finished run changed in the project folder. */
@@ -659,6 +703,7 @@ export class AgentManager extends EventEmitter {
     } catch (err) {
       out = { ...out, error: err.message };
     } finally {
+      this.#noteBlocked(run, run.box?.watch.close()); // before what it left is committed
       if (run.branch) await this.#commit(run, t);
       let next = null;
       try { next = await this.#nextHandoff(run, t, out); } catch { /* a diff that failed: no hand-off rather than a stuck run */ }
@@ -767,11 +812,12 @@ export class AgentManager extends EventEmitter {
   async #once(run, t, { task, sessionId, resume }) {
     const capped = Number.isFinite(this.budget.maxUsd) && !run.overCapOnce; // "run this task anyway once" spends past the cap
     const undo = this.#undoStore(run.projectId, run.threadId);
-    const sandbox = await this.#sandboxFor(run);
+    const sandbox = await Promise.race([this.#sandboxFor(run), run.stopped]);
+    if (run.stopReason) return { started: false, end: null, exit: null };
     const lane = this.#lane(run.agent);
     const checks = []; // Claude Code runs its own commands: each must have gone through the sandbox
     run.handle = lane.runTask({
-      cwd: run.cwd, ...(sandbox ? { sandbox } : {}), sessionId, resume, model: null, prompt: run.prompt ?? task,
+      cwd: run.cwd, runs: path.join(this.home, 'runs'), ...(sandbox ? { sandbox } : {}), sessionId, resume, model: null, prompt: run.prompt ?? task,
       approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
       ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
       budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped, maxUsd: capped && this.#billed.get(run.agent) !== false ? this.#share(run) : null },
@@ -796,10 +842,7 @@ export class AgentManager extends EventEmitter {
           undo.seal(run.id, path.resolve(run.cwd, file));
         }
         if (COMMANDS.has(call?.name)) run.ranCommand = true;
-        if (sandbox && lane.keepsFolder && SANDBOXED.has(call?.name)) {
-          if (!e.isError) checks.push(this.#checkBoxed(run, out));
-          else if (run.boxed > run.commands) run.commands++; // it failed; one that was refused never started
-        }
+        if (sandbox && lane.keepsFolder && SANDBOXED.has(call?.name) && (!e.isError || ranAnyway(e.text))) checks.push(this.#checkBoxed(run, call.input?.command, out));
         if (COMMANDS.has(call?.name) && this.lanes?.get(run.agent)?.keepsFolder && /\b(cd|chdir|pushd|popd|Set-Location|sl)\b/i.test(String(call.input?.command))) run.moved = true;
         const circling = run.pace.step({ name: call?.name ?? '', input: call?.input, text: e.text, changed });
         if (circling && !out.paused && !run.stopReason) {

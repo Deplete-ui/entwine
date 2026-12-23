@@ -39,10 +39,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq bubblewrap socat ripgrep
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          ls /etc/apparmor.d | grep -i -E 'bwrap|unpriv' || true
-          sudo aa-status | grep -i -E 'bwrap|unpriv' || true
           profile=/etc/apparmor.d/bwrap-userns-restrict
-          if [ -e "$profile" ]; then cat "$profile"; sudo ln -sf "$profile" /etc/apparmor.d/disable/; sudo apparmor_parser -R "$profile"; fi
+          if [ -e "$profile" ]; then sudo ln -sf "$profile" /etc/apparmor.d/disable/; sudo apparmor_parser -R "$profile"; fi
       - run: npm ci
         working-directory: desktop
       - name: Claude Code

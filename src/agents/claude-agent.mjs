@@ -95,9 +95,10 @@ export function parseAgentLine(j, state) {
  * Run one task. `events` yields parsed events and always ends with
  * `{ type: 'exit', code, stderr }`; `stop()` kills the whole process tree and resolves once it is gone.
  */
-export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, sandbox = null, apiKey = null, budget = null, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
+export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, runs = os.tmpdir(), sandbox = null, apiKey = null, budget = null, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
   if (!apiKey) return { events: (async function* noKey() { yield { type: 'auth:refused', reason: NO_KEY }; yield { type: 'exit', code: null, stderr: '' }; })(), stop: async () => {} };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-agent-'));
+  fs.mkdirSync(runs, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(runs, 'entwine-agent-'));
   const mcpConfigFile = path.join(dir, 'mcp.json');
   // In the desktop app process.execPath is electron.exe: it runs the bridge as plain Node only with ELECTRON_RUN_AS_NODE.
   const env = { HUB_APPROVE_URL: approve.url, HUB_APPROVE_TOKEN: approve.token, ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };

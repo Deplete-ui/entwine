@@ -42,7 +42,7 @@ const posixShell = (script) => {
 
 /** Claude Code started this process, through the wrapper. */
 function httpLink(file, gitFolder) {
-  const { hub, ...request } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { hub, srtWin } = JSON.parse(fs.readFileSync(file, 'utf8'));
   /** Waits as long as the user takes: node:http has no headers timeout (fetch does, 300 s). */
   const post = (body) => new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
@@ -62,14 +62,13 @@ function httpLink(file, gitFolder) {
       script = await readStdin();
       const shell = WIN ? path.join(gitFolder, 'bin', 'bash.exe') : posixShell(script);
       if (WIN && !fs.existsSync(shell)) throw new Error(`Git Bash is not at ${shell}`);
-      return { ...request, script, bash: shell, cwd: process.cwd() };
+      return { srtWin, script, bash: shell, cwd: process.cwd() };
     },
-    start: () => post({ hook: 'sandbox_start', script }),
+    start: () => post({ hook: 'sandbox_start', script, pid: process.pid, cwd: process.cwd() }),
     ask: async (host) => (await post({ hook: 'sandbox_host', script, host })).behavior === 'allow',
     started: () => {},
     done: async (result) => {
-      if (!result.blocked?.length) return;
-      const { note } = await post({ hook: 'sandbox_done', blocked: result.blocked }).catch(() => ({}));
+      const { note } = await post({ hook: 'sandbox_done', pid: process.pid, blocked: result.blocked ?? [] }).catch(() => ({}));
       if (note) process.stderr.write(`\n${note}\n`);
     },
   };
@@ -117,15 +116,6 @@ const finished = (child) => new Promise((resolve) => {
   child.on('close', (code) => resolve(code ?? 1));
 });
 
-/** A file that must not appear did (Windows): set it aside under another name, so nothing runs it. */
-function setAside(files) {
-  return files.filter((f) => fs.existsSync(f)).map((f) => {
-    const aside = `${f}.blocked-${Date.now()}`;
-    fs.renameSync(f, aside);
-    return { kind: 'write', target: f, aside };
-  });
-}
-
 /**
  * Windows lets a command rename a folder it may change even when something inside is denied to it, and
  * then put its own copy in place. It refuses while anything inside is open, so hold the denied paths open.
@@ -146,6 +136,9 @@ async function runSandboxed(request, link) {
   const { policy, cwd = policy.cwd } = request;
   if (policy.allowWrite.some((dir) => within(dir, import.meta.filename))) throw new Error("the sandbox's own files are in a folder this command may change");
   process.env.CLAUDE_CODE_TMPDIR = policy.env.TMPDIR; // the engine sets TMPDIR from it
+  // The engine guards a fixed list of files in and under the folder it is started from (.git/config, .bashrc…): on Linux by putting
+  // empty ones in the project, where "git add ." trips over them; and no "git init" or "git clone" works in there. entwine has a list of its own.
+  process.chdir(policy.env.TMPDIR);
   await engage(request, link.ask);
   const { line, shell, file } = shellFor(request);
   const commandId = randomBytes(18).toString('base64url');
@@ -158,7 +151,7 @@ async function runSandboxed(request, link) {
   unpin();
   if (file) fs.rmSync(file, { force: true });
   if (process.platform === 'darwin') await sleep(SETTLE_MS);
-  const blocked = [...refusals(commandId), ...setAside(policy.watch)];
+  const blocked = refusals(commandId);
   SandboxManager.cleanupAfterCommand?.();
   await SandboxManager.reset().catch(() => {});
   return { code, blocked };
@@ -169,10 +162,10 @@ async function main() {
   let result;
   try {
     const request = await link.request();
-    const answer = await link.start();
-    if (answer.deny) { process.stderr.write(`${answer.deny}\n`); process.exit(NOT_RUN); }
-    if (answer.outside) result = { code: await finished(spawn(request.bash, ['-c', request.script], { env: childEnv(process.env), windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })) };
-    else result = await runSandboxed(request, link);
+    const { deny, outside, ...answer } = await link.start();
+    if (deny) { process.stderr.write(`${deny}\n`); process.exit(NOT_RUN); }
+    if (outside) result = { code: await finished(spawn(request.bash, ['-c', request.script], { env: childEnv(process.env, answer.env), windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })) };
+    else result = await runSandboxed({ ...request, ...answer }, link);
   } catch (err) {
     const reason = String(err?.message ?? err).slice(0, 600);
     result = { code: NOT_RUN, error: reason };

@@ -103,7 +103,7 @@ import { activityHtml } from '/activity.js';
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
     Object.assign(S, { events: st.events, busy: st.busy, busyIn: st.busyIn, live: st.live && { ...st.live, lanes: new Map(st.live.lanes.map((l) => [l.name, { ...l }])) }, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, agents: st.agents ?? [], badges: st.pendingByThread ?? {} });
-    if (S.sandbox?.works !== st.sandbox?.works) boxes.clear(); // tried since, or set up: ask again
+    if (S.sandbox?.works !== st.sandbox?.works || S.sandbox?.reason !== st.sandbox?.reason) boxes.clear(); // tried since, or set up: ask again
     S.sandbox = st.sandbox ?? null;
     applyTheme(S.settings.theme);
     $('themeBtn').textContent = themeLabel(S.settings.theme);
@@ -342,10 +342,10 @@ import { activityHtml } from '/activity.js';
     try {
       const r = await api('/api/sandbox/setup', { remove });
       boxes.clear(); renderAuto(); renderSandboxSettings();
-      if (!remove && !r.ok) { $(errId).textContent = `Set up, but the sandbox can't run yet: ${r.reason}.`; return false; }
+      if (!remove && !r.ok) throw new Error(`Set up, but the sandbox can't run yet: ${r.reason}.`);
       toast(remove ? 'The Windows setup is removed' : 'The sandbox is ready. Turn it on per project, beside Auto.');
       return true;
-    } catch (e) { $(errId).textContent = e.message; return false; } finally { btn.disabled = false; btn.textContent = label; }
+    } catch (e) { $(errId).textContent = e.message; if (errId === 'sandboxErr' && !$('sandboxDlg').open) toast(e.message, true); return false; } finally { btn.disabled = false; btn.textContent = label; }
   }
   $('sandboxYes').addEventListener('click', async () => { if (await changeSandboxSetup(false, $('sandboxYes'), 'sandboxErr')) $('sandboxDlg').close(); });
   $('sandboxSetup2').addEventListener('click', askSandboxSetup);

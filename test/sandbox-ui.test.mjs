@@ -94,3 +94,23 @@ test('engine: the Windows setup installs, removes and says how it went', async (
   assert.deepEqual(did, ['in', 'out']);
   await assert.rejects(made(ok).engine.setupSandbox({}), /only Windows/);
 });
+
+test("engine: the sandbox holds for the folder it was turned on for, not for one a link put in its place leads to", async () => {
+  const { engine, folder } = made(ok); const sandbox = engine.sandbox; sandbox.helper = path.join(folder, '..', 'engine', 'helper.mjs');
+  const { id } = engine.createProject({ name: 'p', folder }); await engine.setProjectSandbox({ project: id, on: true });
+  const run = () => { const p = engine.workspace.project(id); return sandbox.forRun({ cwd: p.folder, folder: p.folder, at: p.sandboxAt, project: id, task: 't' }); };
+  const box = await run(); assert.ok((await box.next()).policy.allowWrite.includes(fs.realpathSync.native(folder)));
+  const theirs = path.join(folder, '..', 'theirs'); fs.mkdirSync(theirs); fs.rmdirSync(folder); fs.symlinkSync(theirs, folder, 'junction');
+  await assert.rejects(run(), /leads somewhere else/);
+  await engine.setProjectSandbox({ project: id, on: true }); await run();
+});
+
+test('engine: checking again tells every window, a setup that fails half-way too, and a one-off failure is not kept', async () => {
+  const told = []; let tries = 0;
+  const { engine } = made(ok, { install: async () => { throw new Error('installed, but a folder is closed'); } });
+  engine.on?.('event', (e) => told.push(e)); const send = () => engine.state().sandbox;
+  await assert.rejects(engine.setupSandbox({}), /a folder is closed/); assert.equal(send().works, true, 'checked all the same');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sbx-try-')); const { EventEmitter } = await import('node:events'); const { PassThrough } = await import('node:stream');
+  const s = new Sandbox({ helper: path.join(home, 'x', 'h.mjs'), home: path.join(home, 'h'), userHome: path.join(home, 'u'), start: () => { tries++; return { child: Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() }), result: Promise.resolve({ error: 'busy' }) }; } });
+  assert.equal((await s.status()).reason, REASONS.failed); await s.status(); assert.equal(tries, 2);
+});

@@ -212,7 +212,11 @@ export function runGrokTask({ cwd, prompt, history = [], ask, sandbox = null, bu
     if (state.stopped) return { text: 'the run was stopped', isError: true };
     if (d?.behavior !== 'allow') return { text: `Denied: ${d?.message || 'the user denied this'}`, isError: true };
     if (name === 'WebSearch') return budget.canSpend() ? webSearch({ query: input.query, apiKey, model: xai.model, baseUrl: xai.baseUrl, fetchFn, signal: ac.signal }) : { text: CAP_REASON, isError: true };
-    if (name === 'Bash') return runCommand({ cwd, command: input.command, signal: ac.signal, sandbox: sandbox?.outside(input.command) ? null : sandbox });
+    if (name === 'Bash') {
+      let box = null;
+      try { box = sandbox && await sandbox.next(input.command); } catch (err) { return { text: `the sandbox could not start, so this command did not run: ${err.message}`, isError: true }; }
+      return runCommand({ cwd, command: input.command, signal: ac.signal, sandbox: box, outside: Boolean(sandbox && !box) });
+    }
     return runFileTool(cwd, name, input);
   }
 

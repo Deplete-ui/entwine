@@ -171,7 +171,7 @@ export class Engine extends EventEmitter {
   /** Whether a project's commands run in the sandbox, whether they can, and the words for it. */
   async sandboxInfo({ project, fresh = false } = {}) {
     const p = this.workspace.project(String(project ?? ''));
-    if (fresh) await this.sandbox.status({ fresh: true });
+    if (fresh) await this.#checkSandbox();
     const { state, reason } = await this.sandbox.stateOf(p);
     return { project: p.id, on: p.sandbox === true, state, reason, text: sandboxText(state, reason), brief: sandboxBrief(state), setup: reason === REASONS.windows };
   }
@@ -180,6 +180,13 @@ export class Engine extends EventEmitter {
   async trySandbox() {
     await this.sandbox.status();
     this.#send('state', this.state());
+  }
+
+  /** Try it again, and tell every window what came of it. */
+  async #checkSandbox() {
+    const r = await this.sandbox.status({ fresh: true });
+    this.#send('state', this.state());
+    return r;
   }
 
   /** Turn a project's sandbox on (refused where it can't run) or off. The next task uses it. */
@@ -199,11 +206,10 @@ export class Engine extends EventEmitter {
   async setupSandbox({ remove = false } = {}) {
     if (!this.sandbox.windows) throw new HttpError(409, 'only Windows needs this');
     if (this.agents.live) throw new HttpError(409, 'an agent is working: stop it or wait, then try again');
-    await (remove ? this.sandbox.windows.uninstall() : this.sandbox.windows.install());
-    const { ok, reason } = await this.sandbox.status({ fresh: true });
-    this.log.info(remove ? 'sandbox setup removed' : 'sandbox set up', { ok, reason });
-    this.#send('state', this.state());
-    return { ok, reason };
+    let r;
+    try { await (remove ? this.sandbox.windows.uninstall() : this.sandbox.windows.install()); } finally { r = await this.#checkSandbox(); } // it may have changed something before it failed
+    this.log.info(remove ? 'sandbox setup removed' : 'sandbox set up', r);
+    return { ok: r.ok, reason: r.reason };
   }
 
   /** Put back the files one agent run changed. */

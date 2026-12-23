@@ -21,8 +21,8 @@ test('windows: it waits while a command runs, and says so when that takes too lo
 
 test('windows: a folder Windows keeps closed does not close the others', async () => {
   const { s, calls } = setup((v, l) => { if (l.includes(at('.ssh'))) throw err('profile_grant_failed'); });
-  await s.open([at('.ssh'), at('p')]); assert.deepEqual(calls.at(-1), ['open', [at('app'), at('p')]]);
-  const n = calls.length; await s.open([at('.ssh')]); assert.equal(calls.length, n, 'not asked again');
+  await s.open([at('.ssh'), at('p')], { each: true }); assert.deepEqual(calls.at(-1), ['open', [at('app'), at('p')]]);
+  await s.open([at('p')]);
 });
 
 test('windows: not set up, set up, and a no to the permission window', async () => {
@@ -30,4 +30,10 @@ test('windows: not set up, set up, and a no to the permission window', async () 
   assert.equal((await st({ provisioned: false }, { state: 'absent' })).installed, false);
   assert.equal((await st({ provisioned: true, credPresent: true, inSandboxGroup: true }, { state: 'cannot-read' })).installed, true);
   await assert.rejects(setup(() => ({ cancelled: true })).s.install(), /did not get your permission/);
+});
+
+test('windows: a folder an agent needs and Windows keeps closed is an error that names it, and is tried again', async () => {
+  let shut = true; const { s } = setup((v, l) => { if (shut && l.includes(at('q'))) throw err('profile_operation_in_progress'); });
+  await assert.rejects(s.open([at('q')]), (e) => e.message.includes(at('q')) && /profile_operation_in_progress/.test(e.message));
+  shut = false; await s.open([at('q')]);
 });

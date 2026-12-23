@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { claudeSandbox, commandIn } from '../src/sandbox/claude-shell.mjs';
-import { gitConfigText } from '../src/sandbox/launch.mjs';
+import { gitConfigText, sandboxEnv, startSandboxed } from '../src/sandbox/launch.mjs';
 
 // recorded from Claude Code 2.1.351 (Windows, Git Bash)
 const PRE = "source /c/Users/x/.claude/shell-snapshots/snapshot-bash-1-a.sh 2>/dev/null || true && export TEMP='C:\\Users\\x\\Temp' TMP='C:\\Users\\x\\Temp' && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && _cc_keep=/c/Users/x && {";
@@ -41,7 +41,7 @@ function wrapped() {
   const helper = path.join(dir, 'helper.mjs');
   fs.writeFileSync(helper, "let s='';for await (const c of process.stdin)s+=c;console.log('BOXED '+JSON.stringify([s,process.argv[2]&&JSON.parse((await import('node:fs')).readFileSync(process.argv[2],'utf8')).hub.token,process.env.NODE_OPTIONS??null]));process.exit(7)");
   const tmp = path.join(dir, 'tmp');
-  const made = claudeSandbox({ dir, helper, policy: { env: { TMP: tmp, TEMP: tmp, TMPDIR: tmp } }, env: {}, hub: { url: 'http://127.0.0.1:1', token: 'tok' } });
+  const made = claudeSandbox({ dir, helper, policy: { env: { TMP: tmp, TEMP: tmp, TMPDIR: tmp } }, hub: { url: 'http://127.0.0.1:1', token: 'tok' } });
   const sh = process.platform === 'win32' ? path.join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '..', '..', '..', 'bin', 'bash.exe') : '/bin/sh';
   const run = (script, env = {}) => {
     try { return { code: 0, out: execFileSync(sh, ['-c', '"$P" "$S"'], { encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: '', ...env, P: made.env.CLAUDE_CODE_SHELL_PREFIX, S: script } }) }; } catch (e) { return { code: e.status, out: e.stdout }; }
@@ -59,12 +59,13 @@ test('claude: commands go to the helper, with their exit code; hooks and MCP ser
   }
   assert.match(run('echo plain').out, /^BOXED/, 'without the mark of a hook, anything is a command');
   assert.deepEqual(run('echo hook; exit 3', { CLAUDE_PROJECT_DIR: '/p' }), { code: 3, out: 'hook\n' });
+  assert.equal(run('echo "[$ANTHROPIC_API_KEY$AWS_SECRET_ACCESS_KEY]"', { CLAUDE_PROJECT_DIR: '/p', ANTHROPIC_API_KEY: 'k', AWS_SECRET_ACCESS_KEY: 'k' }).out, '[]\n', 'no hook gets a key');
 });
 
 test("claude: the settings turn off what would go around the prefix, and Claude Code's own sandbox", () => {
   const { made } = wrapped();
   for (const env of [made.env, made.settings.env]) {
-    assert.equal(env.CLAUDE_CODE_USE_POWERSHELL_TOOL, '0');
+    assert.equal(env.CLAUDE_CODE_USE_POWERSHELL_TOOL, '0'); assert.equal(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '0', 'on Linux it is a sandbox of its own');
     assert.equal(env.CLAUDE_CODE_DISABLE_IN_PROCESS_SHELL_READS, '1');
     assert.ok(env.CLAUDE_CODE_SHELL_PREFIX && env.TEMP && env.TMPDIR);
   }
@@ -77,4 +78,21 @@ test('git settings: who the user is and line endings go in; signing, sign-ins an
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gc-')), 'c'); fs.writeFileSync(file, gitConfigText(list));
   const back = execFileSync('git', ['config', '--file', file, '--list'], { encoding: 'utf8' }).trim().split('\n');
   assert.deepEqual(back, ['user.name=Dee "É"', 'user.email=d@d', 'core.autocrlf=true', 'filter.lfs.process=git-lfs filter-process', 'alias.st=status']);
+});
+
+test('git settings: written to a file of their own, never through a link a command left', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gl-')); const theirs = path.join(dir, 'theirs'); fs.writeFileSync(theirs, 'keep');
+  const tmp = path.join(dir, 't'); fs.mkdirSync(tmp);
+  try { fs.symlinkSync(theirs, path.join(tmp, 'gitconfig')); } catch { fs.linkSync(theirs, path.join(tmp, 'gitconfig')); } // Windows: links to files need a right; a hard link does the same
+  const env = sandboxEnv({ env: { TMP: tmp } }, 'user.name\nDee\0');
+  assert.equal(fs.readFileSync(theirs, 'utf8'), 'keep'); assert.match(fs.readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8'), /Dee/);
+});
+
+test('start: the clock goes on only when every website it asked for is answered', async () => {
+  const { EventEmitter } = await import('node:events'); const child = Object.assign(new EventEmitter(), { connected: true, sent: [], send(m) { this.sent.push(m); } });
+  const answers = []; const clock = [];
+  startSandboxed({ helper: 'h', policy: { cwd: '.' }, env: {}, line: 'x', shell: 's', spawnFn: () => child, ask: () => new Promise((r) => { answers.push(r); }), waiting: (on) => clock.push(on) });
+  child.emit('message', { type: 'ask', id: 1, host: 'a' }); child.emit('message', { type: 'ask', id: 2, host: 'b' });
+  await new Promise((r) => { setImmediate(r); }); answers[0](true); await new Promise((r) => { setImmediate(r); }); assert.deepEqual(clock, [true]);
+  answers[1](true); await new Promise((r) => { setImmediate(r); }); assert.deepEqual(clock, [true, false]);
 });

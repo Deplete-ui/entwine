@@ -35,6 +35,6 @@ const KIND = { write: 'changing', read: 'reading' };
 /** What the sandbox kept a command from doing, as far as the system says. */
 export function blockedHtml(e, { folder } = {}) {
   const near = (p) => { const t = String(p ?? ''); return folder && t.startsWith(folder) ? t.slice(folder.length).replace(/^[\\/]/, '') : t; };
-  const items = (e.meta?.blocked ?? []).map((b) => `${KIND[b.kind] ?? 'reaching'} <code>${esc(near(b.target))}</code>${b.aside ? ` (what it wrote is now <code>${esc(near(b.aside))}</code>)` : ''}`);
+  const items = (e.meta?.blocked ?? []).map((b) => `${KIND[b.kind] ?? 'reaching'} <code>${esc(near(b.target))}</code>${b.aside ? ` (what it wrote is now <code>${esc(near(b.aside))}</code>)` : b.left ? ' (it could not be moved away: delete it)' : ''}`);
   return items.length ? `<div class="small">The sandbox stopped a command from ${items.join(', ')}.</div>` : '';
 }

@@ -50,8 +50,9 @@ export class Workspace {
   /** Point a project at another folder; its id, name and threads stay. */
   setFolder(id, folder) {
     if (id === CHATS.id) throw new WorkspaceError(400, 'the Chats project has no folder');
-    const project = { ...this.#project(id), folder: String(folder ?? '') };
     checkFolder(folder);
+    const was = this.#project(id);
+    const project = { ...was, folder: String(folder), ...(was.sandbox ? sandboxOn(folder) : {}) };
     this.#write(this.#read().map((p) => (p.id === id ? project : p)));
     return described(project);
   }
@@ -63,10 +64,13 @@ export class Workspace {
     return { id, auto: Boolean(on) };
   }
 
-  /** Whether agents' commands in the project run in the sandbox (src/sandbox/). Kept here, outside the project, where no command can change it. */
+  /**
+   * Whether agents' commands in the project run in the sandbox (src/sandbox/), and where its folder really
+   * is: a command could put a link in the folder's place. Kept here, outside the project, where none can change it.
+   */
   setSandbox(id, on) {
     this.#project(id);
-    this.#write(this.#read().map(({ sandbox, ...p }) => ({ ...p, ...((p.id === id ? on : sandbox) ? { sandbox: true } : {}) })));
+    this.#write(this.#read().map((p) => { if (p.id !== id) return p; const { sandbox, sandboxAt, ...rest } = p; return { ...rest, ...(on ? sandboxOn(p.folder) : {}) }; }));
     return { id, sandbox: Boolean(on) };
   }
 
@@ -157,6 +161,7 @@ export class Workspace {
 
 /** A saved project as the app shows it. */
 const described = (p) => ({ ...p, builtin: false, folderMissing: !isDir(p.folder), wholeDrive: isWholeDrive(p.folder), auto: !p.ask, sandbox: p.sandbox === true });
+const sandboxOn = (folder) => ({ sandbox: true, sandboxAt: fs.realpathSync.native(folder) });
 
 const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
 

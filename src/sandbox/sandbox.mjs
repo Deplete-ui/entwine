@@ -3,9 +3,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { killTree } from '../agents/command.mjs';
 import { claudeSandbox } from './claude-shell.mjs';
-import { sandboxEnv, startSandboxed } from './launch.mjs';
+import { globalGit, sandboxEnv, startSandboxed } from './launch.mjs';
 import { gitDirs, sandboxPolicy, whyNot } from './policy.mjs';
+import { Watch } from './watch.mjs';
 import { WindowsSetup } from './windows.mjs';
 
 const WIN = process.platform === 'win32';
@@ -17,6 +19,8 @@ export const REASONS = {
   windows: "Windows setup isn't done",
   failed: 'it failed to start',
 };
+
+const real = (p) => fs.realpathSync.native(p);
 
 const NETWORK_WIN = WIN ? ' Network limits can be bypassed here.' : '';
 /** The words for a project's sandbox. They promise only what it does. */
@@ -52,14 +56,19 @@ export class Sandbox {
   reason = null;
   setUp = false; // whether the Windows setup is there
 
-  constructor({ helper = null, home, userHome = os.homedir(), windows = null, log = null, start = startSandboxed }) {
-    Object.assign(this, { helper, home, userHome, windows, log, start, folders: () => [] }); // `folders`: the projects it is on for
+  constructor({ helper = null, home, userHome = os.homedir(), windows = null, log = null, start = startSandboxed, testMs = TEST_MS }) {
+    Object.assign(this, { helper, home, userHome, windows, log, start, testMs, folders: () => [] }); // `folders`: the projects it is on for
   }
 
-  /** `{ ok, reason }`, from one real command allowed to write one folder and trying two. Kept until `fresh`. */
+  /** `{ ok, reason }`, from one real command allowed to write one folder and trying two. Kept until `fresh`, unless the reason may be gone the next time. */
   status({ fresh = false } = {}) {
     if (fresh) this.#tested = null;
-    return (this.#tested ??= this.#test().catch((err) => this.#no(err.message)).then((r) => { this.works = r.ok; this.reason = r.reason; return r; }));
+    const test = this.#tested ??= this.#test().catch((err) => this.#no(err.message)).then((r) => {
+      this.works = r.ok; this.reason = r.reason;
+      if (r.reason === REASONS.failed && this.#tested === test) this.#tested = null;
+      return r;
+    });
+    return test;
   }
 
   #no(detail, reason = reasonFor(detail)) {
@@ -74,7 +83,7 @@ export class Sandbox {
       this.setUp = state.installed;
       if (!state.installed) return this.#no(state.detail ?? 'not installed', REASONS.windows);
       for (const n of ['sandbox', 'worktrees']) fs.mkdirSync(path.join(this.home, n), { recursive: true });
-      await this.windows.open([path.join(this.home, 'sandbox'), path.join(this.home, 'worktrees'), ...this.folders()]);
+      await this.windows.open([path.join(this.home, 'sandbox'), path.join(this.home, 'worktrees'), ...this.folders()], { each: true });
     }
     const base = path.join(this.home, 'sandbox', 'check');
     fs.rmSync(base, { recursive: true, force: true });
@@ -84,7 +93,7 @@ export class Sandbox {
     const { child, result } = this.start({ helper: this.helper, srtWin: this.windows?.srtWin, policy, env: {}, ...selfTestLine(yes, no) });
     let said = '';
     for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { said += d; });
-    const late = setTimeout(() => child.kill(), TEST_MS);
+    const late = setTimeout(() => killTree(child, { group: true }), this.testMs);
     const r = await result;
     clearTimeout(late);
     const [wrote, escaped] = [fs.existsSync(yes), fs.existsSync(no)];
@@ -92,6 +101,12 @@ export class Sandbox {
     if (escaped) return this.#no('a command wrote outside its folder', REASONS.failed);
     if (r.error || !wrote) return this.#no(`${r.error ?? ''} ${said}`.trim() || 'the command changed nothing');
     return { ok: true, reason: null };
+  }
+
+  /** A command entwine started itself: what it wasn't to create is taken away when it ends, however it ends. */
+  #started(watch, policy, run) {
+    watch.during(run.child.pid, policy);
+    return { ...run, result: run.result.then((r) => ({ ...r, blocked: [...(r.blocked ?? []), ...watch.release(run.child.pid)] })) };
   }
 
   /** Why `folder` can't have it, whatever this computer can do; or null. */
@@ -106,18 +121,27 @@ export class Sandbox {
     return reason ? { state: 'cant', reason } : { state: sandbox ? 'on' : 'off', reason: null };
   }
 
-  /** Everything one agent run in `cwd` needs. Throws, with words for the user, when it can't run. */
-  async forRun({ cwd, folder, project, task, hide = [] }) {
+  /**
+   * Everything one agent run in `cwd` needs. Throws, with words for the user, when it can't run.
+   * `at`: where the project's folder really was when the sandbox was turned on.
+   * `next()` gives what one command may do, as the folder is now; `watch` holds what they must not create.
+   */
+  async forRun({ cwd, folder, at = null, project, task, hide = [], onFound }) {
     const { state, reason } = await this.stateOf({ folder, sandbox: true });
     if (state !== 'on') throw new Error(`This project's sandbox is on, but it can't run here: ${reason}. Nothing was run. You can turn it off for this project.`);
-    const policy = sandboxPolicy({ cwd, git: await gitDirs(cwd), project, task, home: this.home, userHome: this.userHome, hide });
-    if (this.windows) await this.windows.open([...policy.allowWrite]);
-    const shared = { helper: this.helper, srtWin: this.windows?.srtWin ?? null, policy, env: await sandboxEnv(policy) };
-    return {
-      policy,
-      start: (how) => this.start({ ...shared, ...how }),
-      claude: ({ dir, hub }) => claudeSandbox({ ...shared, dir, hub }),
+    if ((at && real(folder) !== at) || (cwd !== folder && fs.lstatSync(cwd).isSymbolicLink())) throw new Error(`This project's folder now leads somewhere else (${real(cwd)}), not where it did when the sandbox was turned on. Nothing was run. If you moved it yourself, turn the sandbox off and on again.`);
+    const shared = { helper: this.helper, srtWin: this.windows?.srtWin ?? null };
+    const settings = await globalGit(); // the user's, read once: no command can change them
+    const watch = new Watch({ onFound });
+    const next = async () => {
+      watch.check(); // a command that was killed may have left something: it must not count as the user's
+      const policy = sandboxPolicy({ cwd, git: await gitDirs(cwd), project, task, home: this.home, userHome: this.userHome, hide });
+      if (this.windows) await this.windows.open([...policy.allowWrite]);
+      const env = sandboxEnv(policy, settings);
+      return { policy, env, start: (how) => this.#started(watch, policy, this.start({ ...shared, policy, env, ...how })) };
     };
+    const { policy } = await next();
+    return { watch, next, claude: ({ dir, hub }) => claudeSandbox({ ...shared, policy, dir, hub }) };
   }
 }
 

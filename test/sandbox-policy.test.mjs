@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { gitDirs, needsSignIn, sandboxPolicy, whyNot } from '../src/sandbox/policy.mjs';
+import { gitDirs, needsSignIn, sandboxPolicy, startsRepo, whyNot } from '../src/sandbox/policy.mjs';
 
 const real = (p) => fs.realpathSync.native(p);
 const scratch = () => real(fs.mkdtempSync(path.join(os.tmpdir(), 'sbx pölicy ')));
@@ -20,12 +20,13 @@ const paths = (list) => list.map((e) => e.path ?? e);
 
 test('policy: a worktree may write its folder, its git dir and the common one, never their hooks or config', async () => {
   const { base, main, grok, claude } = repo();
-  const p = sandboxPolicy({ cwd: grok, git: await gitDirs(grok), platform: 'linux', ...roots(base) });
+  const p = sandboxPolicy({ cwd: grok, git: await gitDirs(grok), platform: 'darwin', ...roots(base) });
   const common = path.join(main, '.git');
   assert.ok([grok, common].every((d) => p.allowWrite.includes(d)), JSON.stringify(p.allowWrite));
   assert.ok(!p.allowWrite.some((d) => claude === d || claude.startsWith(d + path.sep)), "the other agent's folder is not writable");
   for (const f of ['hooks', 'config', 'info']) assert.ok(p.denyWrite.includes(path.join(common, f)), f);
-  for (const f of ['config.worktree']) assert.ok(p.denyWrite.includes(path.join(common, 'worktrees', 'grok', f)), f);
+  for (const f of ['config.worktree', 'commondir', 'gitdir']) for (const wt of ['grok', 'claude']) assert.ok(p.denyWrite.includes(path.join(common, 'worktrees', wt, f)), `${wt} ${f}`);
+  assert.ok(p.denyWrite.includes(path.join(common, 'commondir')), 'where git finds its config and hooks');
   assert.ok(p.denyWrite.includes(path.join(grok, '.git')), 'the pointer to the git dir');
 });
 
@@ -35,13 +36,36 @@ test('policy: settings that run programs on their own are write-denied in the wo
   for (const f of ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.mcp.json', '.vscode', '.idea']) assert.ok(p.denyWrite.includes(path.join(cwd, ...f.split('/'))), f);
 });
 
-test('policy: on Windows only files that exist are denied (srt would create the others), and the rest are watched', () => {
+test("policy: a submodule's hooks and config, and hooks kept in the project itself, are denied too", async () => {
+  const { base, main } = repo(); const mod = path.join(main, '.git', 'modules', 'libs', 'x'); fs.mkdirSync(path.join(mod, 'hooks'), { recursive: true }); fs.writeFileSync(path.join(mod, 'HEAD'), 'ref: refs/heads/main');
+  git(main, 'config', 'core.hooksPath', '.githooks');
+  const p = sandboxPolicy({ cwd: main, git: await gitDirs(main), platform: 'darwin', ...roots(base) });
+  for (const f of [path.join(mod, 'hooks'), path.join(mod, 'config'), path.join(main, '.githooks')]) assert.ok(p.denyWrite.includes(f), f);
+});
+
+test("policy: a temp or cache folder that was swapped for a link is made again, never followed", () => {
+  const base = scratch(); const cwd = path.join(base, 'p'); fs.mkdirSync(cwd); const theirs = path.join(base, 'theirs'); fs.mkdirSync(theirs); fs.writeFileSync(path.join(theirs, 'keep'), 'x');
+  const make = () => sandboxPolicy({ cwd, git: null, platform: 'darwin', ...roots(base) });
+  const before = make().allowWrite;
+  for (const d of before.filter((x) => x !== cwd)) { fs.rmdirSync(d); fs.symlinkSync(theirs, d, 'junction'); }
+  const after = make().allowWrite;
+  assert.deepEqual(after, before); assert.ok(after.every((d) => fs.realpathSync.native(d) === d)); assert.deepEqual(fs.readdirSync(theirs), ['keep']);
+});
+
+test('policy: outside git, a .git that appears is not a command\'s to make', () => {
+  const base = scratch(); const cwd = path.join(base, 'p'); fs.mkdirSync(cwd); const at = path.join(cwd, '.git');
+  assert.ok(sandboxPolicy({ cwd, git: null, platform: 'darwin', ...roots(base) }).denyWrite.includes(at));
+  for (const platform of ['win32', 'linux']) assert.ok(sandboxPolicy({ cwd, git: null, platform, ...roots(base) }).watch.includes(at), platform);
+});
+
+test('policy: on Windows and Linux only files that exist are denied (srt would create the others), and the rest are watched', () => {
   const base = scratch(); const cwd = path.join(base, 'p'); fs.mkdirSync(path.join(cwd, '.vscode'), { recursive: true });
   const p = sandboxPolicy({ cwd, git: null, platform: 'win32', ...roots(base) });
   assert.deepEqual(p.denyWrite, [path.join(cwd, '.vscode')]);
   assert.ok(p.watch.includes(path.join(cwd, '.mcp.json')) && p.watch.includes(path.join(cwd, '.claude', 'settings.json')));
   assert.ok(!p.watch.includes(path.join(cwd, '.vscode')));
-  assert.deepEqual(sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base) }).watch, []);
+  assert.deepEqual(sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base) }).watch, p.watch);
+  assert.deepEqual(sandboxPolicy({ cwd, git: null, platform: 'darwin', ...roots(base) }).watch, []);
 });
 
 test('policy: temp and caches point into entwine\'s folder, per project, and exist', () => {
@@ -86,10 +110,15 @@ test('policy: a whole drive, the home folder, or a folder above either can\'t tu
 test('gitDirs: null outside git; a sub-folder of a repo finds the repo\'s', async () => {
   assert.equal(await gitDirs(scratch()), null);
   const { main } = repo(); const sub = path.join(main, 'sub'); fs.mkdirSync(sub);
-  assert.deepEqual(await gitDirs(sub), { gitDir: path.join(main, '.git'), commonDir: path.join(main, '.git') });
+  assert.deepEqual(await gitDirs(sub), { gitDir: path.join(main, '.git'), commonDir: path.join(main, '.git'), hooks: path.join(main, '.git', 'hooks') });
 });
 
 test('sign-ins: commands that send with your saved login are known; ordinary ones are not', () => {
   for (const c of ['git push', 'git -C sub push origin main', 'cd x && git push', 'gh pr create', 'npm publish', 'git clone git@github.com:a/b.git', 'git -c a=b push', 'ssh host ls', 'docker push x']) assert.equal(needsSignIn(c), true, c);
   for (const c of ['git status', 'npm test', 'echo git push', 'git commit -m "git push later"', 'rm -rf build', 'node push.js', 'npm install', 'git pull --rebase', 'git clone https://github.com/a/b', 'git -c push status']) assert.equal(needsSignIn(c), false, c);
+});
+
+test('a new repo in the project folder itself is known; one in a folder of its own is not one', () => {
+  for (const c of ['git init', 'git init -q -b main', 'git init .', 'npm init -y && git init', 'git clone https://github.com/a/b .']) assert.equal(startsRepo(c), true, c);
+  for (const c of ['git init sub', 'git clone https://github.com/a/b', 'git clone https://github.com/a/b x', 'npm init', 'echo git init', 'git status']) assert.equal(startsRepo(c), false, c);
 });

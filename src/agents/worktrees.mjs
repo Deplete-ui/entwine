@@ -8,7 +8,8 @@ import { commandEnv } from './command.mjs';
 
 const GIT_MS = 60_000;
 // file names as they are (é), not octal-escaped; and past Windows' 260-character limit, which a worktree's longer path reaches first
-const BASE = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true'];
+// and nothing an agent's command could have left in the folder decides what git runs: a file system monitor, a repo without a .git, a repo inside this one
+const BASE = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true', '-c', 'core.fsmonitor=false', '-c', 'safe.bareRepository=explicit', '-c', 'diff.ignoreSubmodules=dirty'];
 const FALLBACK_ID = ['-c', 'user.name=entwine', '-c', 'user.email=entwine@localhost'];
 const PLAIN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv']; // the patch itself, whatever the user's git config adds
 const READY = 'entwine-ready'; // in a worktree's git dir once its checkout is complete

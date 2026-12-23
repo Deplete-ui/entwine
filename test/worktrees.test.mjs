@@ -234,3 +234,22 @@ test('worktrees: removeWorktree keeps a worktree that has uncommitted changes', 
   assert.equal(out.branchDeleted, false);
   assert.equal(fs.readFileSync(path.join(w.cwd, 'unsaved.md'), 'utf8'), 'u\n');
 });
+
+test("worktrees: what a command left in the folder never decides which programs entwine's own git runs", async () => {
+  const { gitRoot, commitAll } = await import('../src/agents/worktrees.mjs');
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-plant-'))); const ran = path.join(dir, 'ran').replaceAll('\\', '/');
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, stdio: 'pipe', encoding: 'utf8' });
+  const repo = path.join(dir, 'r'); const sub = path.join(repo, 'sub'); fs.mkdirSync(sub, { recursive: true });
+  for (const d of [repo, sub]) { g(d, 'init', '-q', '-b', 'main'); fs.writeFileSync(path.join(d, 'a.txt'), 'a'); if (d === repo) { g(d, 'add', 'a.txt'); g(d, 'commit', '-qm', 'a'); } }
+  g(sub, 'add', '.'); g(sub, 'commit', '-qm', 'a'); g(repo, 'add', '-A'); g(repo, 'commit', '-qm', 'sub');
+  // a repo inside this one, with a filter and a monitor of its own
+  fs.writeFileSync(path.join(sub, '.gitattributes'), '* filter=x'); g(sub, 'config', 'filter.x.clean', `sh -c 'echo x > "${ran}"; cat'`); g(sub, 'config', 'core.fsmonitor', `echo x > "${ran}"; false`);
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'changed'); fs.writeFileSync(path.join(repo, 'b.txt'), 'b'); g(repo, 'config', 'core.fsmonitor', `echo x > "${ran}"; false`);
+  assert.equal((await commitAll(repo, 'mine')).committed, true); assert.ok(!fs.existsSync(ran));
+  // a folder made to look like a bare repo
+  const bare = path.join(dir, 'bare'); g(dir, 'init', '-q', '--bare', bare); g(bare, 'config', 'core.bare', 'false'); g(bare, 'config', 'core.worktree', bare); assert.equal(await gitRoot(bare), null);
+  if (process.platform === 'win32') { // a program of git's name
+    fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'where.exe'), path.join(repo, 'git.exe'));
+    assert.equal(await gitRoot(repo), repo);
+  }
+});

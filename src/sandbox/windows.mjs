@@ -37,9 +37,17 @@ export class WindowsSetup {
     return { installed, detail: installed ? null : JSON.stringify({ provisioned: user?.provisioned, wfp: wfp?.state }) };
   }
 
-  /** Let commands reach these folders, besides those opened before. */
-  open(folders) {
-    const next = this.#last.then(() => this.#widen(folders));
+  /** Let commands reach these folders, besides those opened before. `each`: go on with the others where Windows keeps one closed, and try again those it did. Otherwise that one is an error. */
+  open(folders, { each = false } = {}) {
+    const next = this.#last.then(async () => {
+      if (each) this.#refused.clear();
+      await this.#widen(folders);
+      const no = each ? undefined : [path.dirname(this.srtWin), ...folders].find((f) => this.#refused.has(f));
+      if (no === undefined) return;
+      const why = this.#refused.get(no);
+      this.#refused.delete(no); // the next run tries again
+      throw new Error(`Windows keeps ${no} closed to the sandbox (${why}). Nothing was run`);
+    });
     this.#last = next.catch(() => {});
     return next;
   }
@@ -48,7 +56,7 @@ export class WindowsSetup {
     const wanted = [path.dirname(this.srtWin), ...folders].filter((f) => !this.#open.some((o) => isInside(o, f)) && !this.#refused.has(f));
     if (wanted.length) {
       try { await this.#grant([...this.#open, ...wanted]); } catch (err) {
-        if (err.code === BUSY || wanted.length === 1) throw err;
+        if (err.code === BUSY) throw err;
         for (const f of wanted) { // one folder Windows keeps closed must not take the others with it
           try { await this.#grant([...this.#open, f]); } catch (e) { if (e.code === BUSY) throw e; this.#refused.set(f, e.message); }
         }

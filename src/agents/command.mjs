@@ -30,13 +30,27 @@ export function killTree(child, { spawnFn = spawn, platform = process.platform, 
   child.kill('SIGTERM');
 }
 
+/**
+ * Windows looks for a program in the folder it is started from before anywhere else, so a file named
+ * git.exe in a project would run in git's place. With this set, entwine's own programs are never found there.
+ */
+const ONLY_FROM_PATH = 'NoDefaultCurrentDirectoryInExePath';
+const setHere = process.platform === 'win32' && process.env[ONLY_FROM_PATH] === undefined;
+if (setHere) process.env[ONLY_FROM_PATH] = '1';
+
 /** The environment a command runs with: the hub's, minus every key and hub setting. */
 export function commandEnv(env = process.env) {
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !SECRET_ENV.test(k)));
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !SECRET_ENV.test(k) && !(setHere && k === ONLY_FROM_PATH))); // a project's own gradlew keeps working by its bare name
 }
 
+/**
+ * What a command gets on top when the user let it out of the sandbox: other commands could write in
+ * the folder it starts in, so no program is found there by its bare name, and no git repo without a .git.
+ */
+export const OUTSIDE_ENV = { ...(process.platform === 'win32' ? { [ONLY_FROM_PATH]: '1' } : {}), GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.bareRepository', GIT_CONFIG_VALUE_0: 'explicit' };
+
 /** What the agent is told when the sandbox stopped part of its command. */
-export const blockedNote = (blocked) => `[entwine's sandbox stopped this command from ${blocked.map(({ kind, target, aside }) => `${{ write: 'changing', read: 'reading' }[kind] ?? 'reaching'} ${target}${aside ? ` (now ${aside})` : ''}`).join(', ')}]`;
+export const blockedNote = (blocked) => `[entwine's sandbox stopped this command from ${blocked.map(({ kind, target, aside, left }) => `${{ write: 'changing', read: 'reading' }[kind] ?? 'reaching'} ${target}${aside ? ` (now ${aside})` : left ? ' (it could not be moved away: delete it)' : ''}`).join(', ')}]`;
 
 const kb = (n) => `${Math.round(n / 1024)} KB`;
 const MB = 1024 * 1024;
@@ -68,9 +82,9 @@ function shell(command) {
 /**
  * Run one approved command in `cwd`. Resolves (never rejects) with the output to show the model:
  * `{ text, isError, exitCode, killed: 'timeout'|'output'|'stop'|null }`.
- * With `sandbox` (see src/sandbox/sandbox.mjs) it runs there or not at all.
+ * With `sandbox` (see src/sandbox/sandbox.mjs) it runs there or not at all; `outside`: the user let it out of there.
  */
-export function runCommand({ cwd, command, signal, sandbox = null, timeoutMs = 120_000, hardCapBytes = 2 * MB }) {
+export function runCommand({ cwd, command, signal, sandbox = null, outside = false, timeoutMs = 120_000, hardCapBytes = 2 * MB }) {
   if (signal?.aborted) return Promise.resolve({ text: '[stopped before it started]', isError: true, exitCode: null, killed: 'stop' });
   // cmd drops CRs and stops at a line break, so what ran would differ from the approved text
   if (process.platform === 'win32' && /[\r\n]/.test(command)) return Promise.resolve({ text: 'a command here must be one line: join commands with &', isError: true, exitCode: null, killed: null });
@@ -80,7 +94,7 @@ export function runCommand({ cwd, command, signal, sandbox = null, timeoutMs = 1
     const hold = () => clearTimeout(timer); // the clock stops while the command waits for its turn or for the user
     const run = () => { hold(); if (!done) timer = setTimeout(() => kill('timeout'), timeoutMs); };
     try {
-      if (sandbox) { boxed = sandbox.start({ ...inside, command, waiting: (on) => (on ? hold() : run()) }); child = boxed.child; } else child = spawn(file, args, { cwd, env: commandEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts });
+      if (sandbox) { boxed = sandbox.start({ ...inside, command, waiting: (on) => (on ? hold() : run()) }); child = boxed.child; } else child = spawn(file, args, { cwd, env: { ...commandEnv(), ...(outside ? OUTSIDE_ENV : {}) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts });
     } catch (err) {
       resolve({ text: `could not start the shell: ${err.message}`, isError: true, exitCode: null, killed: null });
       return;

@@ -7,8 +7,16 @@ import path from 'node:path';
 const q = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 const slashes = (p) => p.replaceAll('\\', '/');
 
+/**
+ * Claude Code's own sign-ins, and those for the clouds it can run on: no command, hook or MCP server gets them.
+ * Claude Code would do this itself (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB), but on Linux it then puts every
+ * command in a sandbox of its own, and ours can't start inside that.
+ */
+const KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'ANTHROPIC_FOUNDRY_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_BEARER_TOKEN_BEDROCK', 'GOOGLE_APPLICATION_CREDENTIALS', 'AZURE_CLIENT_SECRET', 'AZURE_CLIENT_CERTIFICATE_PATH'];
+
 /** `file`: the request the helper reads. A hook or MCP server has CLAUDE_PROJECT_DIR set and is not one of Claude Code's own command lines. */
 export const wrapperText = ({ node, helper, file }) => `#!/bin/sh
+unset ${KEYS.join(' ')}
 case "$1" in
   *'{ eval '*|*'pwd -P >|'*) ;;
   *) if [ -n "$CLAUDE_PROJECT_DIR" ]; then
@@ -22,20 +30,20 @@ printf '%s' "$1" | ELECTRON_RUN_AS_NODE=1 ${q(slashes(node))} ${q(slashes(helper
 `;
 
 /**
- * Write the wrapper and its request into the run's folder. Returns what Claude Code is started
+ * Write the wrapper and where it reports to into the run's folder. Returns what Claude Code is started
  * with: `settings` to merge into its --settings (a project's own settings can't override those) and `env`.
  */
-export function claudeSandbox({ dir, node = process.execPath, helper, policy, env, srtWin = null, hub }) {
+export function claudeSandbox({ dir, node = process.execPath, helper, policy, srtWin = null, hub }) {
   const file = path.join(dir, 'sandbox.json');
   const wrapper = path.join(dir, 'shell');
-  const hidden = process.platform === 'win32' ? policy : { ...policy, denyRead: [...(policy.denyRead ?? []), fs.realpathSync.native(dir)] }; // the token is in there
-  fs.writeFileSync(file, JSON.stringify({ hub, policy: hidden, env, srtWin }), { mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ hub, srtWin }), { mode: 0o600 }); // what each command may do, the hub says as it starts
   fs.writeFileSync(wrapper, wrapperText({ node, helper, file }), { mode: 0o700 });
   const { TMP, TEMP, TMPDIR } = policy.env;
   const vars = {
     CLAUDE_CODE_SHELL_PREFIX: slashes(wrapper),
     CLAUDE_CODE_USE_POWERSHELL_TOOL: '0', // it doesn't use the prefix
     CLAUDE_CODE_DISABLE_IN_PROCESS_SHELL_READS: '1', // nor does a command it answers itself
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '0', // the wrapper does it
     TMP, TEMP, TMPDIR, CLAUDE_CODE_TMPDIR: TMPDIR, // it notes each command's folder in a temp file, which the command has to be able to write
   };
   return { env: vars, settings: { env: vars, sandbox: { enabled: false }, permissions: { deny: ['PowerShell'] } } };

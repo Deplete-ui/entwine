@@ -17,10 +17,11 @@ export const DOMAINS = [
   'proxy.golang.org', 'sum.golang.org', 'index.crates.io', 'static.crates.io',
 ];
 
-/** In a git dir: what makes git run programs, or changes where it writes. */
-const GIT_RUNS = ['hooks', 'config', 'config.worktree', 'info'];
+/** In a git dir: what makes git run programs, or changes where it reads and writes. */
+const GIT_RUNS = ['hooks', 'config', 'config.worktree', 'info', 'commondir', 'gitdir'];
+const MODULES_DEEP = 4; // how far down .git/modules a submodule's git dir is looked for: its name may have slashes
 /** In the working folder: what makes an editor or an agent run programs later. */
-const FOLDER_RUNS = ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.claude/skills', '.claude/hooks', '.mcp.json', '.vscode', '.idea', '.husky'];
+const FOLDER_RUNS = ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.claude/skills', '.claude/hooks', '.mcp.json', '.vscode', '.idea', '.husky', '.gitconfig'];
 /** In the user's folder: saved logins, and the browsers' and the system's stores of them. */
 const LOGINS = [
   '.ssh', '.aws', '.gnupg', '.azure', '.kube', '.config/gcloud', '.config/gh', '.docker/config.json', '.git-credentials', '.config/git/credentials',
@@ -33,7 +34,24 @@ const SHARED = ['worktrees', 'sandbox'];
 
 const exists = (p) => fs.existsSync(p);
 const inFolder = (dir, names) => names.map((n) => path.join(dir, ...n.split('/')));
-const made = (dir) => { fs.mkdirSync(dir, { recursive: true }); return fs.realpathSync.native(dir); };
+const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
+const subdirs = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)); } catch { return []; } };
+/** `<home>/<parts…>`, made where missing. A command may change what is in these folders: a link it left in the place of one is removed, never followed. */
+function made(home, ...parts) {
+  fs.mkdirSync(home, { recursive: true });
+  let at = fs.realpathSync.native(home);
+  for (const part of parts) {
+    at = path.join(at, part);
+    if (lstat(at)?.isSymbolicLink()) fs.unlinkSync(at);
+    if (!lstat(at)) fs.mkdirSync(at, { recursive: true });
+  }
+  return at;
+}
+/** The git dirs of a repo's submodules, under its own. */
+function submodules(dir, deep = MODULES_DEEP) {
+  if (!deep) return [];
+  return subdirs(dir).flatMap((d) => (exists(path.join(d, 'HEAD')) ? [d, ...submodules(path.join(d, 'modules'), deep - 1)] : submodules(d, deep - 1)));
+}
 /** `p` with links resolved, even when its last parts don't exist yet. */
 function real(p) {
   try { return fs.realpathSync.native(p); } catch { /* not there: its parent may be */ }
@@ -41,13 +59,13 @@ function real(p) {
   return parent === p ? p : path.join(real(parent), path.basename(p));
 }
 
-/** The git dir of `cwd` and the one its repo's worktrees share, or null outside git. */
+/** The git dir of `cwd`, the one its repo's worktrees share, and where its hooks are; or null outside git. */
 export function gitDirs(cwd) {
   return new Promise((resolve) => {
-    execFile('git', ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], { cwd, env: commandEnv(), windowsHide: true, timeout: GIT_MS, encoding: 'utf8' }, (err, out) => {
+    execFile('git', ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--git-path', 'hooks'], { cwd, env: commandEnv(), windowsHide: true, timeout: GIT_MS, encoding: 'utf8' }, (err, out) => {
       if (err) { resolve(null); return; }
-      const [gitDir, commonDir] = out.trim().split(/\r?\n/).map(real);
-      resolve({ gitDir, commonDir });
+      const [gitDir, commonDir, hooks] = out.trim().split(/\r?\n/).map(real);
+      resolve({ gitDir, commonDir, hooks });
     });
   });
 }
@@ -75,32 +93,34 @@ function folderEnv(tmp, cache) {
 /**
  * The lists for one agent's commands in `cwd`. `git`: from gitDirs. `project` and `task` name its
  * cache and temp folders under entwine's `home`. `hide`: more paths commands may not read.
- * `watch` (Windows): denied paths that don't exist yet. The engine there would create an empty file
- * in their place, so they are checked after each command instead.
+ * `watch` (Windows and Linux): denied paths that don't exist yet. The engine there would put an empty
+ * file in their place, so entwine looks for them itself (watch.mjs).
  */
 export function sandboxPolicy({ cwd, git, project, task, home, userHome, platform = process.platform, hide = [] }) {
   const folder = fs.realpathSync.native(cwd);
-  const tmp = made(path.join(home, 'sandbox', 'tmp', project, task));
-  const cache = made(path.join(home, 'sandbox', 'cache', project));
+  const tmp = made(home, 'sandbox', 'tmp', project, task);
+  const cache = made(home, 'sandbox', 'cache', project);
   const gits = git ? [...new Set([git.gitDir, git.commonDir])] : [];
   const pointer = path.join(folder, '.git');
   const denied = [
-    ...gits.flatMap((d) => inFolder(d, GIT_RUNS)),
-    ...(git && !gits.includes(pointer) && exists(pointer) ? [pointer] : []), // a worktree's .git file says which git dir it uses
+    ...[...gits, ...(git ? [...subdirs(path.join(git.commonDir, 'worktrees')), ...submodules(path.join(git.commonDir, 'modules'))] : [])].flatMap((d) => inFolder(d, GIT_RUNS)),
+    ...(gits.includes(pointer) ? [] : [pointer]), // a worktree's .git file says which git dir it uses; and no repo starts here unasked (startsRepo)
+    ...(git?.hooks && isInside(folder, git.hooks) ? [git.hooks] : []), // core.hooksPath may name a folder of the project
     ...inFolder(folder, FOLDER_RUNS),
-  ];
+  ].filter((p, i, all) => all.indexOf(p) === i);
   const windows = platform === 'win32';
+  const refusesNew = platform === 'darwin'; // the only one that can refuse a file that doesn't exist and leave no trace of it
   const data = real(home);
   const ours = exists(data) ? fs.readdirSync(data).filter((n) => !SHARED.includes(n)).map((n) => path.join(data, n)) : [];
   return {
     cwd: folder,
     allowWrite: [...new Set([folder, ...gits, tmp, cache])],
-    denyWrite: windows ? denied.filter(exists) : denied,
-    watch: windows ? denied.filter((p) => !exists(p)) : [],
+    denyWrite: refusesNew ? denied : denied.filter(exists),
+    watch: refusesNew ? [] : denied.filter((p) => !exists(p) && real(p) === p), // where a link of the user's leads is not a command's to change anyway
     // On Windows commands run as another user, who can read nothing in the user's folder that the setup didn't open.
     denyRead: windows ? [] : [...inFolder(real(userHome), LOGINS), ...ours, ...hide.map(real)].filter(exists),
     domains: DOMAINS,
-    env: folderEnv(tmp, cache),
+    env: { ...folderEnv(tmp, cache), NODE_USE_ENV_PROXY: '1' }, // without it Node's own fetch doesn't look for the engine's proxy, the only way out
   };
 }
 
@@ -115,6 +135,16 @@ function gitSubcommand(args) {
     else if (!args[i].startsWith('-')) return args[i];
   }
   return '';
+}
+
+/** Whether `command` makes the folder it runs in a git repo, whose hooks and config decide what later runs: that takes a yes, and runs outside. */
+export function startsRepo(command, shell = 'sh') {
+  return splitCommand(command, shell).segments.some(({ words: [first, ...args] }) => {
+    if (programOf(first) !== 'git') return false;
+    const verb = gitSubcommand(args); const after = args.slice(args.indexOf(verb) + 1);
+    const places = after.filter((a, i) => !a.startsWith('-') && !['-b', '--initial-branch', '--template', '--separate-git-dir', '--object-format'].includes(after[i - 1]));
+    return verb === 'init' ? !places.length || places[0] === '.' : verb === 'clone' && places[1] === '.';
+  });
 }
 
 /**
