@@ -46,12 +46,6 @@ jobs:
       - name: The one-time Windows setup
         if: runner.os == 'Windows'
         run: node desktop/sandbox/windows.mjs install | tee setup.txt && grep -q '^{"ok":true' setup.txt
-      - name: What bubblewrap says (debugging)
-        if: runner.os == 'Linux'
-        run: |
-          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
-          bwrap --version; bwrap --ro-bind / / --unshare-all --proc /proc --dev /dev true; echo "bwrap $?"
-          bwrap --ro-bind / / --unshare-all --proc /proc --dev /dev bwrap --ro-bind / / --unshare-user true; echo "nested $?"
       - name: From source
         run: node --test live/sandbox.live.mjs
       - name: Build the unpacked app

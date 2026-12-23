@@ -69,7 +69,7 @@ function project(name, more = {}) {
 
 /** Give a new thread of `agents` one task each: the commands. Resolves with every command's result and every card; `answer(card)` answers cards. */
 async function work(p, commands, { answer = () => 'deny', agents = Object.keys(commands), during } = {}) {
-  for (const a of agents) play[a] = commands[a].map((c) => (typeof c === 'string' ? { command: c } : c)).map((c) => ({ ...c, input: { command: c.command, ...(c.background ? { run_in_background: true } : {}) } }));
+  for (const a of agents) play[a] = commands[a].map((c) => (typeof c === 'string' ? { command: c } : c)).map((c) => (c.name ? c : { ...c, input: { command: c.command, ...(c.background ? { run_in_background: true } : {}) } }));
   const { threadId } = engine.workspace.newWorkThread(p.id, { agents });
   const cards = [];
   const onCard = (d) => { if (d.state === 'pending') { cards.push(d); setImmediate(() => engine.agents.answer(d.id, answer(d))); } };
@@ -178,6 +178,15 @@ live('claude: the folder, exit codes, a background command and big input work as
   const t = r.results.claude.map((x) => x.text);
   assert.match(t[1], /sub[^]*x\.txt/, show(r)); assert.match(t[2], /5/); assert.equal(r.results.claude[2].failed, true); assert.match(t[3], /700/); assert.match(t[5], /late/); assert.match(t[6], /q "d" 's' \$X/);
   assert.equal(r.status.claude.status, 'idle', show(r));
+});
+
+live("claude: its helpers' commands are held to the project too", async () => {
+  const out = path.join(BASE, 'from-helper.txt');
+  const p = project('helper', { 'try.js': `${tries([['outside', w(out)], ['inside', w('in.txt')]])};fs.writeFileSync('said.txt',[fs.existsSync(${JSON.stringify(out)}),fs.existsSync('in.txt')].join())` });
+  const r = await work(p, { claude: [{ name: 'Agent', input: { description: 'try it', prompt: 'run node try.js', subagent_type: 'general-purpose', run_in_background: false } }, 'node try.js'] }, { answer: () => 'allow' });
+  assert.ok(r.events.some((e) => e.meta?.type === 'tool:call' && e.meta.name === 'Agent'), show(r));
+  assert.equal(fs.existsSync(path.join(p.folder, 'said.txt')) && fs.readFileSync(path.join(p.folder, 'said.txt'), 'utf8'), 'false,true', show(r));
+  assert.ok(!fs.existsSync(out)); assert.equal(r.status.claude.status, 'idle', show(r));
 });
 
 live('both agents at once: each commits on its own branch and neither can write the other\'s folder', async () => {

@@ -2,7 +2,7 @@
 
 Claude and Grok as **teammates** in your project folders. Ask either one, ask both, let them
 collaborate, debate, review each other, or hand off work. Neither ranks above the other.
-A desktop app (Windows, macOS, Linux) and a terminal, on one engine with zero runtime dependencies.
+A desktop app (Windows, macOS, Linux) and a terminal, on one engine with zero runtime dependencies (the desktop app adds the sandbox's).
 
 ## Install
 
@@ -54,8 +54,32 @@ every task, so a big setup costs money before any work starts. An agent that rep
 - **Files in chats:** type `@` in a project's chat to attach one of its files for both models. Files that
   look like they hold secrets are refused.
 
-Auto reads each command to decide whether to ask. That is a good guess, not a sandbox: a script can do
-more than its name says.
+Auto reads each command to decide whether to ask. That is a good guess: a script can do more than its
+name says. The sandbox is what holds it to the project.
+
+## The sandbox
+
+In the desktop app, a project's agents can run their shell commands in a sandbox (the switch is beside
+Auto; new projects start with it on where it works). It is
+[Anthropic's sandbox runtime](https://github.com/anthropics/sandbox-runtime), for both agents.
+
+- **Inside,** a command can change the project, its git data, temp files and entwine's caches. Other
+  writes fail. Git hooks, git config, and editor and agent settings in the project can't be changed.
+- **Saved logins** (SSH, cloud, npm, GitHub and the like) and entwine's own data can't be read.
+- **Websites:** the usual package sites and GitHub work. Any other asks you once, or always for that site.
+- **Outside, after you say yes:** a command that needs your sign-in (`git push`, `gh`, `npm publish`) or
+  another folder. The card says so, and one yes covers one run.
+- **If it is on and can't run, no agent starts.** Nothing falls back to running without it.
+
+What it is not: a security boundary. Hooks, MCP servers and the agents' file tools don't run in it, a
+command can read files that aren't on the list above, and on Windows there are known ways around the
+network limits.
+
+| | Needs |
+|---|---|
+| Windows | A one-time setup from the app, with your permission: a local account commands run as, and firewall rules for it. *Settings* removes it. Programs that use Windows' own TLS (`Invoke-WebRequest`, NuGet, cargo) can't reach the network inside, and Claude has to split commands longer than about 6,000 characters. |
+| macOS | Nothing |
+| Linux | `sudo apt install bubblewrap socat ripgrep`. Ubuntu 24.04 and later also keep apps from starting one: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (it lasts until a restart, and loosens that rule for every app). A server started inside can't be opened in your browser. |
 
 ## Terminal
 
@@ -92,7 +116,7 @@ Ctrl-C cancels the running turn.
 - The server listens on loopback only, with a random per-launch token, Host/Origin checks and a
   strict CSP. The window is a sandboxed page with no Node access.
 - Agents that share a thread work in their own git worktrees when the folder is a repo with a commit.
-  What can't be undone asks first (see Auto above). Commands Claude runs get no API keys (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
+  What can't be undone asks first (see Auto above), and commands can run in a sandbox (see The sandbox). Commands Claude runs get no API keys (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
 - Each model sees the other's words inside `<peer>` blocks, as claims to evaluate, never
   instructions.
 - No telemetry. Logs stay in `~/.entwine/logs` and leave only when you copy diagnostics, with

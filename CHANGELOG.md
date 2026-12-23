@@ -2,11 +2,20 @@
 
 ## Unreleased
 
+**New**
+- A sandbox for agents' commands, per project, beside Auto: they can change only the project, its git data, temp files and entwine's caches. New websites ask first. A command that needs your sign-in or another folder asks, then runs outside it. Windows needs a one-time setup, and Linux a few packages (see the README).
+
 **Fixed**
+- Two agents starting at the same moment in a git project could fail while their branches were made.
 - A blank reply from Grok ended the round without a word. It is now asked once more, and if that fails too, the thread says why.
 - Errors in a chat disappeared as soon as the round ended. They now stay in the thread.
 - A chat reply that was cut off midway was saved as if it were whole. It is now asked for again.
 - A Grok task that ended on a blank reply counted as done.
+
+**Good to know**
+- The sandbox is not a security boundary: hooks, MCP servers and the agents' file tools don't run in it.
+- Existing projects keep it off until you switch it on.
+- With the sandbox on, Claude has to split very long commands on Windows.
 
 ## 0.2.0-beta.2
 
