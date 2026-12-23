@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     defaults:
       run:
         shell: bash
@@ -62,7 +62,7 @@ jobs:
           export ENTWINE_SMOKE_DIR="$(node -p 'require("os").homedir()')/entwine-smoke"
           case "$RUNNER_OS" in
             Windows) ./dist/win-unpacked/entwine.exe --smoke ;;
-            macOS)   ./dist/mac-arm64/entwine.app/Contents/MacOS/entwine --smoke ;;
+            macOS)   ./dist/mac*/entwine.app/Contents/MacOS/entwine --smoke ;;
             Linux)
               sudo chown root:root dist/linux-unpacked/chrome-sandbox
               sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
@@ -75,7 +75,7 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Windows) app=desktop/dist/win-unpacked/entwine.exe; res=desktop/dist/win-unpacked/resources ;;
-            macOS)   app=desktop/dist/mac-arm64/entwine.app/Contents/MacOS/entwine; res=desktop/dist/mac-arm64/entwine.app/Contents/Resources; export SHELL=/bin/zsh ;;
+            macOS)   app=$(echo desktop/dist/mac*/entwine.app)/Contents/MacOS/entwine; res=$(echo desktop/dist/mac*/entwine.app)/Contents/Resources; export SHELL=/bin/zsh ;;
             Linux)   app=desktop/dist/linux-unpacked/entwine; res=desktop/dist/linux-unpacked/resources ;;
           esac
           ENTWINE_LIVE_RESOURCES="$PWD/$res" ELECTRON_RUN_AS_NODE=1 "$app" live/sandbox.live.mjs
