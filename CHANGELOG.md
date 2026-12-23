@@ -1,11 +1,12 @@
 # Changes
 
-## Unreleased
+## 0.2.0-beta.3
 
 **New**
-- A sandbox for agents' commands, per project, beside Auto: they can change only the project, its git data, temp files and entwine's caches. New websites ask first. A command that needs your sign-in or another folder asks, then runs outside it. Windows needs a one-time setup, and Linux a few packages (see the README).
+- A sandbox for agents' commands, per project, beside Auto: they can change only the project, its git data, temp files and entwine's caches. New websites ask first. A command that needs your sign-in or another folder asks, then runs outside it. Windows needs a one-time setup, and Linux a few packages; newer Ubuntu also needs a system setting changed (see the README).
 
 **Fixed**
+- Commands run by entwine on Windows no longer pick up a program lying in the project folder.
 - Two agents starting at the same moment in a git project could fail while their branches were made.
 - A blank reply from Grok ended the round without a word. It is now asked once more, and if that fails too, the thread says why.
 - Errors in a chat disappeared as soon as the round ended. They now stay in the thread.
