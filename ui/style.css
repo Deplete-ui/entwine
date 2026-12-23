@@ -324,6 +324,11 @@ body.activity #top,body.activity #scroll,body.activity #composer{display:none}
 .autorow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-bottom:8px;font-size:13px;color:var(--soft)}
 .autorow[hidden],.filepick[hidden]{display:none}
 .autorow button[aria-pressed=true]{background:color-mix(in srgb,var(--ok) 18%,transparent);font-weight:700}
+.why.outside{padding-left:8px;border-left:3px solid var(--d)}
+#sandboxWhat ul{padding-left:18px;margin:8px 0}
+#sandboxWhat li{margin:6px 0}
+.autorow summary{cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.autorow details[open]{flex-basis:100%}
 .autowarn{flex-basis:100%;padding-left:8px;border-left:3px solid var(--d)}
 .why{margin:2px 0 8px;font-size:14px}
 .undo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}

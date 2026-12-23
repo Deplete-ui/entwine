@@ -3,6 +3,7 @@
 // thread.js, cards.js and the other modules.
 import { createAvatar } from '/avatars.js';
 import { esc, workMenuHtml, chipsHtml, chatAvailability, soloNoticeHtml, memberNoticeHtml, autoHtml } from '/cards.js';
+import { sandboxHtml, windowsSetupHtml } from '/sandbox.js';
 import { AGENTS, LIVE, NAME, UNKNOWN, agentLive, chatHtml, dirLabel, memberStatus, money, tandem, workHtml, workMembers } from '/thread.js';
 import { patch } from '/patch.js';
 import { atToken, insertFile, filePickHtml, pickKey } from '/files.js';
@@ -102,6 +103,8 @@ import { activityHtml } from '/activity.js';
   function applyState(st) {
     S.ready = true; // the live stream is open: nothing sent from now on can be missed
     Object.assign(S, { events: st.events, busy: st.busy, busyIn: st.busyIn, live: st.live && { ...st.live, lanes: new Map(st.live.lanes.map((l) => [l.name, { ...l }])) }, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, agents: st.agents ?? [], badges: st.pendingByThread ?? {} });
+    if (S.sandbox?.works !== st.sandbox?.works) boxes.clear(); // tried since, or set up: ask again
+    S.sandbox = st.sandbox ?? null;
     applyTheme(S.settings.theme);
     $('themeBtn').textContent = themeLabel(S.settings.theme);
     renderAll(); renderActBadge();
@@ -303,8 +306,56 @@ import { activityHtml } from '/activity.js';
     renderAuto();
   }
   function renderAuto() {
-    $('autoRow').hidden = S.kind !== 'work';
-    $('autoRow').innerHTML = S.kind === 'work' ? autoHtml(S.projects?.[S.project]) : '';
+    const work = S.kind === 'work'; const p = S.projects?.[S.project]; const box = boxes.get(S.project);
+    for (const id of ['autoRow', 'sandboxRow']) $(id).hidden = !work;
+    $('autoRow').innerHTML = work ? autoHtml(p, { boxed: box?.state === 'on' }) : '';
+    const row = work ? sandboxHtml(box, { busy: boxBusy }) : '';
+    if (row !== boxRow) $('sandboxRow').innerHTML = boxRow = row; // unchanged, what the user opened in it stays open
+    if (work && p && (!box || box.on !== p.sandbox || box.folder !== p.folder)) loadBox(p);
+  }
+  // ---- the sandbox ----
+  const boxes = new Map(); // project -> what its sandbox says, as of the switch and folder it was asked for
+  let boxBusy = null; let boxAsk = null; let boxRow = '';
+  const keepBox = (p, info) => { boxes.set(p.id, { ...info, on: p.sandbox, folder: p.folder }); renderAuto(); };
+  async function loadBox(p, fresh = false) {
+    const key = `${p.id} ${p.sandbox} ${p.folder}`;
+    if (boxAsk === key && !fresh) return;
+    boxAsk = key;
+    try { keepBox(p, await api('/api/sandbox/info', { project: p.id, fresh })); } catch (e) { if (fresh) toast(e.message, true); } finally { if (boxAsk === key) boxAsk = null; }
+  }
+  async function whileBox(words, fn) {
+    boxBusy = words; renderAuto();
+    try { await fn(); } finally { boxBusy = null; renderAuto(); }
+  }
+  $('sandboxRow').addEventListener('click', (e) => {
+    const p = S.projects?.[S.project]; const id = e.target.closest('button')?.id;
+    if (!p) return;
+    if (id === 'sandboxSetup') askSandboxSetup();
+    else if (id === 'sandboxCheck') whileBox('Checking…', () => loadBox(p, true));
+    else if (id === 'sandboxBtn') whileBox(p.sandbox ? 'Turning it off…' : 'Turning it on…', () => act('/api/project/sandbox', { project: p.id, on: !p.sandbox }, p.sandbox ? 'Sandbox off for this project, from the next task' : 'Sandbox on for this project, from the next task').then(() => loadSessions()));
+  });
+  function askSandboxSetup() { $('sandboxWhat').innerHTML = windowsSetupHtml(); $('sandboxErr').textContent = ''; $('sandboxDlg').showModal(); }
+  $('sandboxNo').addEventListener('click', () => $('sandboxDlg').close());
+  /** Set it up or take it off; Windows shows its own permission window meanwhile. */
+  async function changeSandboxSetup(remove, btn, errId) {
+    const label = btn.textContent; btn.disabled = true; btn.textContent = remove ? 'Removing…' : 'Setting up… this can take a few minutes'; $(errId).textContent = '';
+    try {
+      const r = await api('/api/sandbox/setup', { remove });
+      boxes.clear(); renderAuto(); renderSandboxSettings();
+      if (!remove && !r.ok) { $(errId).textContent = `Set up, but the sandbox can't run yet: ${r.reason}.`; return false; }
+      toast(remove ? 'The Windows setup is removed' : 'The sandbox is ready. Turn it on per project, beside Auto.');
+      return true;
+    } catch (e) { $(errId).textContent = e.message; return false; } finally { btn.disabled = false; btn.textContent = label; }
+  }
+  $('sandboxYes').addEventListener('click', async () => { if (await changeSandboxSetup(false, $('sandboxYes'), 'sandboxErr')) $('sandboxDlg').close(); });
+  $('sandboxSetup2').addEventListener('click', askSandboxSetup);
+  $('sandboxRemove').addEventListener('click', () => { if (confirm('Remove the sandbox\'s Windows account, group and firewall rules? Projects that have the sandbox on can\'t start agents until you turn it off for them.')) changeSandboxSetup(true, $('sandboxRemove'), 'sandboxHint'); });
+  function renderSandboxSettings() {
+    const { works: ok = null, reason } = S.sandbox ?? {};
+    $('sandboxSettings').hidden = !S.sandbox?.windows;
+    $('sandboxHint').textContent = ok ? 'Set up. Turn it on or off per project, beside Auto.' : ok === null ? 'Not checked yet.' : `Can't run here yet: ${reason}.`;
+    $('sandboxSetup2').hidden = ok === true;
+    $('sandboxRemove').hidden = !S.sandbox?.setUp;
   }
   $('autoRow').addEventListener('click', (e) => {
     if (!e.target.closest('#autoBtn')) return;
@@ -589,6 +640,7 @@ import { activityHtml } from '/activity.js';
     $('cap').value = S.settings.maxUsd ?? '';
     $('claudeModel').value = S.lanes.claude?.model ?? '';
     $('grokModel').value = S.lanes.grok?.model ?? '';
+    renderSandboxSettings();
     $('settings').showModal();
   });
   const KEY_FIELDS = [['anthropic', 'anthropicKey'], ['xai', 'key']];

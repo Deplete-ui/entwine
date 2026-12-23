@@ -12,6 +12,9 @@ export function toolSummary(name, input = {}) {
   return t.length > SUMMARY_MAX ? `${t.slice(0, SUMMARY_MAX)}…` : t;
 }
 
+/** What an agent asks for, after its name. */
+export const askHtml = (tool) => (tool === 'Website' ? 'has a command that wants to reach a <b>new website</b>' : `wants to use <b>${esc(tool)}</b>`);
+
 /** Exactly what an approval would allow, per tool. */
 export function approvalBody(tool, input = {}, { folder = 'the project folder' } = {}) {
   if (tool === 'Bash') return `<pre>${esc(input.command)}</pre><div class="hint">runs in <code>${esc(folder)}</code>${input.description ? ` · ${esc(input.description)}` : ''}</div>`;
@@ -23,6 +26,7 @@ export function approvalBody(tool, input = {}, { folder = 'the project folder' }
     const content = String(input.content ?? '');
     return `<div class="hint">new contents of <code>${esc(input.file_path)}</code> · ${content.length.toLocaleString('en-US')} characters, all shown below</div><pre class="new">${esc(content)}</pre>`;
   }
+  if (tool === 'Website') return `<pre>${esc(input.host)}</pre>${input.command ? `<div class="hint">for this command</div><pre>${esc(input.command)}</pre>` : ''}`;
   return `<pre>${esc(JSON.stringify(input, null, 2))}</pre>`;
 }
 
@@ -101,13 +105,13 @@ export function handoffRulesHtml(members = [], rules = {}) {
 // ---- Auto, undo and pauses ----
 const AUTO_WARNING = '<span class="autowarn"><b>Not a sandbox.</b> Auto judges commands by reading them, so a script could do something it misses. Undo covers edits, not commands.</span>';
 
-/** Beside the message box of a work thread: whether its project's agents run by themselves. */
-export function autoHtml(p) {
+/** Beside the message box of a work thread: whether its project's agents run by themselves. `boxed`: their commands run in the sandbox. */
+export function autoHtml(p, { boxed = false } = {}) {
   if (!p) return '';
   const says = p.wholeDrive ? 'This project is a whole drive: agents can read it but not edit. Click ✎ beside its name to pick a folder.'
     : p.auto ? 'Normal work runs by itself. Deleting, overwriting, sending out or leaving the folder asks you first.'
       : 'Every edit and command asks you first.';
-  return `<button type="button" class="ghost mini" id="autoBtn" aria-pressed="${Boolean(p.auto)}">Auto: ${p.auto ? 'on' : 'off'}</button><span>${says}</span>${p.auto ? AUTO_WARNING : ''}`;
+  return `<button type="button" class="ghost mini" id="autoBtn" aria-pressed="${Boolean(p.auto)}">Auto: ${p.auto ? 'on' : 'off'}</button><span>${says}</span>${p.auto && !boxed ? AUTO_WARNING : ''}`;
 }
 
 /** Why a call still asks in Auto. */

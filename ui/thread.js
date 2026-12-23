@@ -1,7 +1,8 @@
 // The open thread as HTML: a chat, or an agent's work. Pure functions of the app's state S (tested
 // under Node); every value is escaped. app.js draws the avatars into the .avslot elements afterwards.
-import { approvalBody, commitHtml, diffPanelHtml, esc, handoffHtml, handoffPausedHtml, handoffRulesHtml, pausedHtml, toolSummary, undoHtml, undoneHtml, whyHtml } from './cards.js';
+import { approvalBody, commitHtml, diffPanelHtml, askHtml, esc, handoffHtml, handoffPausedHtml, handoffRulesHtml, pausedHtml, toolSummary, undoHtml, undoneHtml, whyHtml } from './cards.js';
 import { inline, md } from './markdown.js';
+import { blockedHtml, outsideHtml } from './sandbox.js';
 
 export const AGENTS = ['claude', 'grok'];
 export const NAME = { claude: 'Claude', grok: 'Grok' };
@@ -82,7 +83,7 @@ function approvalCard(S, e, answer) {
     : waiting
       ? `<div class="actions"><button type="button" class="ghost" data-approval="${esc(m.approvalId)}" data-decision="deny">Deny</button>${alwaysBtn(waiting, m.approvalId)}<button type="button" class="send" data-approval="${esc(m.approvalId)}" data-decision="allow">Allow</button></div>`
       : '<div class="verdict">Not answered: the run ended</div>';
-  return `<div class="approval${waiting ? ' open' : ''}"><h3>${nameOf(e.author)} wants to use <b>${esc(m.tool)}</b></h3>${whyHtml(m.why)}${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
+  return `<div class="approval${waiting ? ' open' : ''}"><h3>${nameOf(e.author)} ${askHtml(m.tool)}</h3>${whyHtml(m.why)}${outsideHtml(m.outside)}${approvalBody(m.tool, m.input, { folder: S.folders[S.project] })}${foot}</div>`;
 }
 const alwaysBtn = (p, id) => (p?.always ? `<button type="button" class="ghost" data-approval="${esc(id)}" data-decision="always" title="Allow this, and the same from now on in this thread">${esc(p.alwaysLabel ?? 'Always in this thread')}</button>` : '');
 /** Whether the user merged this commit's agent branch after it (a later commit shows Merge again). */
@@ -120,6 +121,7 @@ export function workHtml(S) {
     else if (m.type === 'hook') hooks.push(m);
     else if (m.type === 'approval:auto' && m.auto) continue; // ran by itself: its tool row says what it did
     else if (m.type === 'approval:blocked') h += `<div class="small fail">Not changed: ${esc(m.why)}</div>`;
+    else if (m.type === 'sandbox:blocked') h += blockedHtml(e, { folder: S.folders[S.project] });
     else if (m.type === 'undo:ready') h += undoHtml(e, { done: S.events.some((x) => x.meta?.type === 'undo:done' && x.meta.run === m.run), busy: agentLive(S) });
     else if (m.type === 'undo:done') h += undoneHtml(e, { folder: S.folders?.[S.project] });
     else if (m.type === 'approval:auto') h += `<div class="small dim">Allowed by your "always" rule: <b>${esc(m.tool)}</b> ${esc(toolSummary(m.tool, m.input))}</div>`;

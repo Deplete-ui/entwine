@@ -7,10 +7,11 @@ const { app, BrowserWindow, Menu, clipboard, dialog, nativeTheme, session, shell
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const { rootFor } = require('./paths.cjs');
+const { rootFor, sandboxFor } = require('./paths.cjs');
 const { appMenu, contextMenu, webLink } = require('./shell.cjs');
 
-const ROOT = rootFor({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, dirname: __dirname });
+const WHERE = { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, dirname: __dirname };
+const ROOT = rootFor(WHERE);
 const SMOKE = process.argv.includes('--smoke');
 const RELEASES_URL = 'https://github.com/Deplete-ui/entwine/releases';
 // Unsigned Mac builds can't replace themselves: they link the release page instead. Flip once builds are Developer ID signed.
@@ -47,7 +48,8 @@ async function boot() {
     const r = await dialog.showOpenDialog(win, { title: 'Choose a project folder', properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0] ?? null;
   };
-  engine = new Engine({ home, log });
+  const { desktopSandbox } = await load('sandbox/sandbox.mjs');
+  engine = new Engine({ home, log, sandbox: desktopSandbox({ home, log, files: sandboxFor(WHERE) }) });
   engine.agents.on('approval', ({ state }) => { if (state === 'pending' && win && !win.isFocused()) win.flashFrame(true); });
   updates = makeUpdates(engine);
   srv = await startServer({ engine, pickFolder, updates });
@@ -83,6 +85,7 @@ async function boot() {
   win.on('closed', () => { win = null; });
   await win.loadURL(srv.url);
   updates.start().catch((err) => log?.error('update check failed', err));
+  engine.trySandbox().catch((err) => log?.error('trying the sandbox failed', err));
 }
 
 /** In-app updates. From source there is nothing to update, so electron-updater isn't even loaded. */
@@ -139,7 +142,7 @@ Menu.setApplicationMenu(Menu.buildFromTemplate(appMenu(process.platform)));
 
 async function smoke() {
   const { runSmoke } = require('./smoke.cjs');
-  app.exit(await runSmoke({ root: ROOT, version: app.getVersion() }));
+  app.exit(await runSmoke({ root: ROOT, version: app.getVersion(), sandboxFiles: sandboxFor(WHERE) }));
 }
 
 app.whenReady().then(SMOKE ? smoke : boot).catch((err) => {

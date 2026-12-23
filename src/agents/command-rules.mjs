@@ -19,7 +19,7 @@ const DISCARD = loss('it can discard work git can\'t bring back');
 const SEND = loss('it sends or publishes something outside this PC');
 const REWRITE = loss('it can rewrite commits');
 const INLINE = asks('it runs inline code that could change files or send data');
-const OUTSIDE = asks('it reaches outside the project folder');
+const OUTSIDE = { ...asks('it reaches outside the project folder'), outside: true };
 const SETTINGS = asks('it changes settings that decide what later runs may do');
 const VARIABLE = asks('it sets a variable that can change what runs');
 const unknown = (name) => asks(`entwine doesn't know what ${name} does`);
@@ -471,7 +471,8 @@ function reviewWords(words, ctx) {
   }
   if (!known) return unknown(first);
   const own = known(args, ctx);
-  if (own?.loss || TEXT_ONLY.has(base)) return own;
+  if (own?.loss) return pathsStay(withoutText(base, args, ctx), ctx) ? { ...own, outside: true } : own;
+  if (TEXT_ONLY.has(base)) return own;
   const setting = MAKERS.includes(base) && operands(args).some((a) => guarded(a, ctx));
   return pathsStay(withoutText(base, args, ctx), ctx) ?? (setting ? SETTINGS : own);
 }
@@ -523,7 +524,7 @@ class Folders {
   }
 }
 
-/** Null when the whole command line is ordinary work in the project, else `{ why, loss }`: a loss first, else the first reason. */
+/** Null when the whole command line is ordinary work in the project, else `{ why, loss, outside? }`: a loss first, else the first reason; `outside` when any part reaches outside the project folder. */
 export function reviewCommand(command, ctx) {
   if (!command.trim()) return asks('there is no command to read');
   const base = { depth: 0, made: new Set(), ...ctx };
@@ -531,7 +532,8 @@ export function reviewCommand(command, ctx) {
   const { segments, problem } = each ? { segments: [] } : splitCommand(command, base.shell);
   if (problem) return asks(problem);
   const found = each ? each.map((c) => inner(c, base)) : reviewSegments(segments, base);
-  return found.find((r) => r?.loss) ?? found.find((r) => r?.out) ?? found.find(Boolean) ?? null;
+  const first = found.find((r) => r?.loss) ?? found.find((r) => r?.out) ?? found.find(Boolean) ?? null;
+  return first && found.some((r) => r?.outside) ? { ...first, outside: true } : first;
 }
 
 function reviewSegments(segments, base) {

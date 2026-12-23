@@ -1,6 +1,8 @@
 // `entwine --smoke`: proves a build works end to end without touching the user's data.
 // Boots the engine and server on a scratch home, starts the approval bridge exactly as the Claude
-// lane does and gets its MCP initialize reply, runs one Grep in its worker thread, then reports.
+// lane does and gets its MCP initialize reply, runs one Grep in its worker thread, tries the sandbox
+// (which may be missing something here, but not be broken), then reports.
+// ENTWINE_SMOKE_SANDBOX=1: it has to work. ENTWINE_SMOKE_DIR: where the scratch home goes.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -37,9 +39,9 @@ function bridgeInitialize(bridge, execPath) {
 }
 
 /** @returns {Promise<number>} the exit code: 0 when every step passed. */
-async function runSmoke({ root, version, say = (l) => process.stdout.write(`${l}\n`), execPath = process.execPath }) {
+async function runSmoke({ root, version, sandboxFiles = null, say = (l) => process.stdout.write(`${l}\n`), execPath = process.execPath }) {
   const load = (f) => import(pathToFileURL(path.join(root, 'src', f)).href);
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-smoke-'));
+  const home = fs.mkdtempSync(path.join(process.env.ENTWINE_SMOKE_DIR || os.tmpdir(), 'entwine-smoke-'));
   let srv = null;
   try {
     const { Engine } = await load('engine.mjs');
@@ -63,6 +65,14 @@ async function runSmoke({ root, version, say = (l) => process.stdout.write(`${l}
     const found = await withTimeout(runFileTool(home, 'Grep', { pattern: 'smoke marker' }), 'grep');
     if (found.isError || !JSON.stringify(found).includes('probe.txt')) throw new Error(`grep returned ${JSON.stringify(found).slice(0, 200)}`);
     say('grep worker: ok');
+
+    if (sandboxFiles) {
+      const { desktopSandbox, REASONS } = await load('sandbox/sandbox.mjs');
+      const said = [];
+      const { ok, reason } = await desktopSandbox({ home: fs.realpathSync.native(home), files: sandboxFiles, log: { info: (...a) => said.push(JSON.stringify(a)) } }).status(); // has its own time limit
+      if (!ok && (reason === REASONS.failed || process.env.ENTWINE_SMOKE_SANDBOX)) throw new Error(`the sandbox can't run: ${reason} ${said.join(' ')}`);
+      say(ok ? 'sandbox: works' : `sandbox: not here (${reason})`);
+    }
 
     say(`entwine ready ${version}`);
     return 0;

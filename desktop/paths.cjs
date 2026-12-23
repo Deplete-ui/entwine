@@ -8,4 +8,11 @@ function rootFor({ isPackaged, resourcesPath, dirname }) {
   return isPackaged ? resourcesPath : path.join(dirname, '..');
 }
 
-module.exports = { rootFor };
+/** The folder of the sandbox's own programs: unpacked beside the archive when packaged. */
+function sandboxFor({ isPackaged, resourcesPath, dirname }) {
+  const base = isPackaged ? path.join(resourcesPath, 'app.asar.unpacked') : dirname;
+  const engine = path.join(base, 'node_modules', '@anthropic-ai', 'sandbox-runtime');
+  return { helper: path.join(base, 'sandbox', 'helper.mjs'), setup: path.join(base, 'sandbox', 'windows.mjs'), srtWin: path.join(engine, 'vendor', 'srt-win', process.arch === 'arm64' ? 'arm64' : 'x64', 'srt-win.exe') };
+}
+
+module.exports = { rootFor, sandboxFor };

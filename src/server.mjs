@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { HttpError } from './engine.mjs';
 
 export const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
-const SCRIPTS = ['app', 'activity', 'avatars', 'cards', 'files', 'keys', 'markdown', 'patch', 'setup', 'theme', 'thread', 'update'];
+const SCRIPTS = ['app', 'activity', 'avatars', 'cards', 'files', 'keys', 'markdown', 'patch', 'sandbox', 'setup', 'theme', 'thread', 'update'];
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -63,7 +63,10 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
     res.setTimeout(0);
     const ac = new AbortController();
     res.on('close', () => { if (!res.writableFinished) ac.abort(); }); // the bridge went away: deny, so the card doesn't linger
-    const decision = await engine.agents.approve(agentKey, body, { signal: ac.signal });
+    const decision = body.hook === 'sandbox_start' ? await engine.agents.sandboxStart(agentKey, body, { signal: ac.signal })
+      : body.hook === 'sandbox_host' ? await engine.agents.sandboxHost(agentKey, body, { signal: ac.signal })
+        : body.hook === 'sandbox_done' ? engine.agents.sandboxDone(agentKey, body)
+          : await engine.agents.approve(agentKey, body, { signal: ac.signal });
     if (!res.destroyed) send(200, decision);
   }
 
@@ -133,6 +136,9 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/open': () => engine.open(body.name ?? null),
         '/api/projects': () => engine.createProject({ name: body.name, folder: body.folder }),
         '/api/project/folder': () => engine.setProjectFolder({ project: body.project, folder: body.folder }),
+        '/api/project/sandbox': () => engine.setProjectSandbox({ project: body.project, on: body.on }),
+        '/api/sandbox/info': () => engine.sandboxInfo({ project: body.project, fresh: body.fresh === true }),
+        '/api/sandbox/setup': () => engine.setupSandbox({ remove: body.remove === true }),
         '/api/project/auto': () => engine.setProjectAuto({ project: body.project, on: body.on }),
         '/api/work/undo': () => engine.undoWork({ project: body.project, thread: body.thread, run: body.run }),
         '/api/thread/open': () => engine.openThread(String(body.project ?? ''), body.thread ?? null),

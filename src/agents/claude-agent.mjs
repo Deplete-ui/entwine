@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveClaude } from '../providers/claude-bin.mjs';
 import { childEnv, KEY_SOURCE, NO_KEY, refusalFor, claudeErrorText } from '../providers/claude-code.mjs';
 import { killTree } from './command.mjs';
+import { CLAUDE_NOTE } from '../sandbox/launch.mjs';
 
 export const MAX_TURNS = 400; // a backstop: the spending cap and pace.mjs stop a run long before
 export const TOOL_RESULT_CAP = 4000;
@@ -19,7 +20,7 @@ const MCP_TOOL_TIMEOUT_MS = '86400000'; // an approval may wait as long as the u
 export const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'approve-mcp.mjs');
 
 /** The CLI arguments for one task. The prompt is not here: it goes over stdin. */
-export function agentArgs({ sessionId, resume, model = null, mcpConfigFile, settingsFile = null, maxUsd = null }) {
+export function agentArgs({ sessionId, resume, model = null, mcpConfigFile, settingsFile = null, maxUsd = null, note = null }) {
   return [
     '-p', '--output-format', 'stream-json', '--verbose',
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
@@ -30,6 +31,7 @@ export function agentArgs({ sessionId, resume, model = null, mcpConfigFile, sett
     ...(settingsFile ? ['--settings', settingsFile] : []),
     ...(maxUsd === null ? [] : ['--max-budget-usd', String(maxUsd)]), // Claude Code stops itself there, mid-task
     ...(model ? ['--model', model] : []),
+    ...(note ? ['--append-system-prompt', note] : []),
   ];
 }
 
@@ -93,7 +95,7 @@ export function parseAgentLine(j, state) {
  * Run one task. `events` yields parsed events and always ends with
  * `{ type: 'exit', code, stderr }`; `stop()` kills the whole process tree and resolves once it is gone.
  */
-export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, apiKey = null, budget = null, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
+export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, approve, sandbox = null, apiKey = null, budget = null, spawnFn = spawn, launch = resolveClaude(), platform = process.platform, electron = Boolean(process.versions.electron) }) {
   if (!apiKey) return { events: (async function* noKey() { yield { type: 'auth:refused', reason: NO_KEY }; yield { type: 'exit', code: null, stderr: '' }; })(), stop: async () => {} };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-agent-'));
   const mcpConfigFile = path.join(dir, 'mcp.json');
@@ -103,11 +105,12 @@ export function runAgentTask({ cwd, sessionId, resume, model = null, prompt, app
   fs.writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: { hub } }), { mode: 0o600 });
 
   const settingsFile = path.join(dir, 'settings.json');
-  fs.writeFileSync(settingsFile, JSON.stringify(EDIT_HOOK), { mode: 0o600 });
+  const box = sandbox?.claude({ dir, hub: approve }) ?? null; // its shell commands go through the sandbox
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...EDIT_HOOK, ...box?.settings }), { mode: 0o600 });
 
-  const child = spawnFn(launch.command, [...launch.prefix, ...agentArgs({ sessionId, resume, model, mcpConfigFile, settingsFile, maxUsd: budget?.maxUsd ?? null })], {
+  const child = spawnFn(launch.command, [...launch.prefix, ...agentArgs({ sessionId, resume, model, mcpConfigFile, settingsFile, maxUsd: budget?.maxUsd ?? null, note: box ? CLAUDE_NOTE : null })], {
     cwd,
-    env: { ...childEnv(process.env, { apiKey }), ...launch.env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS },
+    env: { ...childEnv(process.env, { apiKey }), ...launch.env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS, ...box?.env },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });

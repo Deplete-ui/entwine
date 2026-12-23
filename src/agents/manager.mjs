@@ -11,15 +11,24 @@ import { runAgentTask } from './claude-agent.mjs';
 import { historyFrom } from './grok-agent.mjs';
 import { Transcript } from '../transcript.mjs';
 import { WorkspaceError, membersOf, isDir, isWholeDrive } from '../workspace.mjs';
-import { matchingRule, ruleFor, ruleLabel } from './always-rules.mjs';
-import { editedFile, isEdit, reviewCall } from './autopilot.mjs';
+import { matchingRule, ruleFor, ruleLabel, WEBSITE } from './always-rules.mjs';
+import { editedFile, isEdit, reachesOut, reviewCall } from './autopilot.mjs';
+import { blockedNote } from './command.mjs';
 import { isInside } from './confine.mjs';
 import { Pace, CONTINUE } from './pace.mjs';
 import { KEEP_RUNS, UndoStore } from './undo.mjs';
 import { mentionsIn, peerBlock, workPrompt, memberLabel, handoffIn, handoffGuard } from './tandem.mjs';
 import * as worktrees from './worktrees.mjs';
+import { commandIn } from '../sandbox/claude-shell.mjs';
+import { needsSignIn } from '../sandbox/policy.mjs';
 
 const COMMANDS = new Set(['Bash', 'PowerShell']);
+const SANDBOXED = new Set(['Bash', 'Monitor', 'PowerShell']); // the Claude Code tools that run a shell command
+const SIGN_IN = 'it needs your sign-in, which commands in the sandbox can\'t use';
+const NEW_WEBSITE = 'a command wants to reach a website that isn\'t one of the usual package sites';
+const WENT_AROUND = 'a command ran without entwine\'s sandbox, which is on for this project, so entwine stopped the run. Update entwine, or turn the sandbox off for this project';
+const UNREAD = 'entwine could not tell which command this is, so it can not run it outside the sandbox. Nothing was run. Ask the user to run it';
+const TRIP_MS = 5000; // how long after a command's result its sandbox may still report in (one sent to the background answers at once)
 const MIN_BUDGET = 0.01; // the least a lane is given when the cap is nearly reached
 const wholeDriveText = (folder) => `This project is the whole drive ${folder}, so agents can read it but not edit files in it. Tell the user to click the pencil beside the project's name and pick a folder inside it.`;
 const RUN_ENDED = 'the run ended';
@@ -29,6 +38,7 @@ const NO_BRANCH = {
   untracked: "Git doesn't track this project folder (it is new or ignored), so the agents take turns in it directly. Commit it to give each agent its own branch.",
 };
 const REASON_CAP = 500;
+const BLOCKED_MAX = 20;
 const STEP_MAX = 140;
 const ACTIVITY_LIMIT = 50;
 const LIVE_FIRST = { waiting: 0, running: 1, queued: 2 }; // then everything else, newest first
@@ -74,9 +84,9 @@ export class AgentManager extends EventEmitter {
   #billed = new Map(); // agent -> whether its latest run was billed (an API key) or on a plan
 
   /** `lanes`: the agent registry (lanes.mjs). Without one, `runTask` runs every thread's agent. */
-  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, lanes = null, approveUrl, home = workspace?.home, git = worktrees }) {
+  constructor({ workspace, budget, approvals = new Approvals(), runTask = runAgentTask, lanes = null, approveUrl, home = workspace?.home, git = worktrees, sandbox = null }) {
     super();
-    Object.assign(this, { workspace, budget, approvals, runTask, lanes, approveUrl, home, git });
+    Object.assign(this, { workspace, budget, approvals, runTask, lanes, approveUrl, home, git, sandbox });
   }
 
   /** The lane that runs `agent`; 409 when it isn't registered or can't run now. */
@@ -196,7 +206,7 @@ export class AgentManager extends EventEmitter {
   }
 
   #begin(t, fields) {
-    const run = { ...fields, id: crypto.randomUUID(), pace: new Pace(), moved: false, ranCommand: false, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
+    const run = { ...fields, id: crypto.randomUUID(), pace: new Pace(), moved: false, ranCommand: false, box: null, outside: [], allowed: [], boxed: 0, commands: 0, token: crypto.randomBytes(32).toString('base64url'), stopReason: null, handle: null, startAt: t.events.length };
     this.#runs.set(run.key, run);
     // a task that waited has other events after it: mark where this run starts and which task it answers (Grok's history reads it)
     if (membersOf(t.events[0]).length > 1 || run.taskAt !== t.events.length - 1) t.append(run.agent, '', { type: 'agent:start', taskAt: run.taskAt });
@@ -350,7 +360,7 @@ export class AgentManager extends EventEmitter {
       const run = this.#runs.get(i.agentKey);
       if (!run) return [];
       const alwaysLabel = ruleLabel(ruleFor(i.tool, i.input, run.cwd));
-      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, ...(i.why ? { why: i.why } : {}), cwd: run.cwd, ts: i.ts, always: alwaysLabel !== null, alwaysLabel }];
+      return [{ id: i.id, project: run.projectId, thread: run.threadId, agent: run.agent, tool: i.tool, input: i.input, ...(i.why ? { why: i.why } : {}), ...(i.outside ? { outside: true } : {}), cwd: run.cwd, ts: i.ts, always: alwaysLabel !== null, alwaysLabel }];
     });
   }
 
@@ -418,22 +428,24 @@ export class AgentManager extends EventEmitter {
       t.append(run.agent, '', { type: 'approval:blocked', tool, path: editedFile(tool, input) ?? null, why: wholeDriveText(folder) });
       return { behavior: 'deny', message: wholeDriveText(folder) };
     }
+    const outside = this.#goesOutside(run, tool, input);
     const rule = matchingRule(t.events, tool, input, run.cwd);
     if (rule) {
+      if (outside) run.outside.push(input.command);
       t.append(run.agent, '', { type: 'approval:auto', tool, input, rule }); // allowed by a rule, still in the thread
       return { behavior: 'allow', updatedInput: input };
     }
     const toolUseId = body?.tool_use_id ?? null;
-    const why = asksAlways ? null : this.#whyAsk(run, tool, input, drive);
+    const why = asksAlways ? null : this.#whyAsk(run, tool, input, drive) ?? (outside ? SIGN_IN : null);
     if (why === null && !asksAlways) {
       t.append(run.agent, '', { type: 'approval:auto', auto: true, tool, toolUseId }); // the call itself is already in the thread
       return { behavior: 'allow', updatedInput: input };
     }
-    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId, ...(why ? { why } : {}) });
+    const { id, decision } = this.approvals.request({ agentKey, tool, input, toolUseId, outside, ...(why ? { why } : {}) });
     const where = { project: run.projectId, thread: run.threadId, agent: run.agent };
-    t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input, ...(why ? { why } : {}) });
+    t.append(run.agent, '', { type: 'approval:request', approvalId: id, tool, input, ...(why ? { why } : {}), ...(outside ? { outside } : {}) });
     const alwaysLabel = ruleLabel(ruleFor(tool, input, run.cwd));
-    this.emit('approval', { state: 'pending', id, ...where, tool, input, ...(why ? { why } : {}), cwd: run.cwd, always: alwaysLabel !== null, alwaysLabel });
+    this.emit('approval', { state: 'pending', id, ...where, tool, input, ...(why ? { why } : {}), ...(outside ? { outside } : {}), cwd: run.cwd, always: alwaysLabel !== null, alwaysLabel });
     this.#emitStatus(run.projectId, run.threadId);
     const onAbort = () => this.approvals.cancel(id, RUN_ENDED);
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -441,6 +453,10 @@ export class AgentManager extends EventEmitter {
     const d = await decision;
     signal?.removeEventListener('abort', onAbort);
     if (d.behavior === 'allow') { try { this.#keepCopy(run, tool, input); } catch { /* the user allowed it: it just can't be undone */ } }
+    if (d.behavior === 'allow' && typeof input.command === 'string' && tool !== WEBSITE) {
+      run.allowed.push(input.command);
+      if (outside) run.outside.push(input.command);
+    }
     t.append(run.agent, '', { type: 'approval:answer', approvalId: id, behavior: d.behavior, ...(d.behavior === 'deny' && d.message !== 'The user denied this in the hub.' ? { message: d.message } : {}) });
     this.emit('approval', { state: 'answered', id, ...where, behavior: d.behavior });
     this.#emitStatus(run.projectId, run.threadId);
@@ -449,11 +465,93 @@ export class AgentManager extends EventEmitter {
 
   /** Auto: null when this call may run by itself, else why it has to ask. An edit only goes by itself once its old contents are safe. */
   #whyAsk(run, tool, input, drive) {
+    if (tool === WEBSITE) return NEW_WEBSITE;
     if (drive && COMMANDS.has(tool)) return 'this project is a whole drive, so every command asks';
     const lane = this.lanes?.get(run.agent);
     const why = reviewCall({ tool, input, cwd: run.cwd, shell: lane?.shell, moved: run.moved });
     if (why) return why;
     try { this.#keepCopy(run, tool, input); return null; } catch (err) { return `it can't be undone: ${err.message}`; }
+  }
+
+  // --- the sandbox (src/sandbox/): Grok's commands are started here, Claude Code's by its wrapper, which asks over HTTP
+
+  /** Whether this command can't do its work in the sandbox: it needs the user's sign-ins, or another folder. Then it asks, and runs outside. */
+  #goesOutside(run, tool, input) {
+    if (!run.box || !SANDBOXED.has(tool) || typeof input.command !== 'string') return false;
+    const shell = tool === 'PowerShell' ? 'powershell' : this.lanes?.get(run.agent)?.shell;
+    return needsSignIn(input.command, shell) || reachesOut({ command: input.command, cwd: run.cwd, shell, moved: run.moved });
+  }
+
+  /** What a lane needs to run its commands in the project's sandbox; null where that is off. Throws when it is on and can't run. */
+  async #sandboxFor(run) {
+    const project = this.workspace.project(run.projectId);
+    if (!project.sandbox) return null;
+    if (!this.sandbox) throw new Error('This project\'s sandbox is on, but it comes with the desktop app. Nothing was run.');
+    run.box = await this.sandbox.forRun({ cwd: run.cwd, folder: project.folder, project: run.projectId, task: `${run.threadId}-${run.agent}` });
+    return {
+      outside: (command) => this.#takeOutside(run, command),
+      claude: (opts) => run.box.claude(opts),
+      start: (how) => {
+        const s = run.box.start({ ...how, ask: async (host) => (await this.#askWebsite(run, how.command, host)).behavior === 'allow' });
+        s.result.then((r) => this.#noteBlocked(run, r.blocked));
+        return s;
+      },
+    };
+  }
+
+  /** One allowed run of `command` outside the sandbox, used up. */
+  #takeOutside(run, command) {
+    const i = run.outside.indexOf(command);
+    if (i >= 0) run.outside.splice(i, 1);
+    return i >= 0;
+  }
+
+  #askWebsite(run, command, host, opts) {
+    if (run.allowed.some((c) => c === command && c.includes(host))) return { behavior: 'allow' }; // the user read this command, address and all
+    return this.approve(run.key, { tool_name: WEBSITE, input: { host, command } }, opts);
+  }
+
+  #noteBlocked(run, blocked) {
+    if (blocked?.length) this.transcript(run.projectId, run.threadId).append(run.agent, '', { type: 'sandbox:blocked', blocked });
+  }
+
+  /** Claude Code is about to run a command: in the sandbox (`{}`), outside it (the user allowed that), or not at all. */
+  async sandboxStart(agentKey, { script } = {}, opts) {
+    const run = this.#runs.get(agentKey);
+    if (!run?.box) return { deny: RUN_ENDED };
+    run.boxed++;
+    const command = commandIn(String(script ?? ''));
+    if (command === null) return run.outside.length ? { deny: UNREAD } : {}; // what the user allowed outside must not quietly run inside
+    if (this.#takeOutside(run, command)) return { outside: true };
+    if (!this.#goesOutside(run, 'Bash', { command })) return {};
+    const d = await this.approve(agentKey, { tool_name: 'Bash', input: { command } }, opts); // the user's own Claude settings allow it, so it hasn't asked yet
+    return d.behavior === 'allow' && this.#takeOutside(run, command) ? { outside: true } : { deny: d.message ?? RUN_ENDED };
+  }
+
+  async sandboxHost(agentKey, { script, host } = {}, opts) {
+    const run = this.#runs.get(agentKey);
+    if (!run?.box || typeof host !== 'string') return { behavior: 'deny' };
+    const { behavior } = await this.#askWebsite(run, commandIn(String(script ?? '')) ?? '', host, opts);
+    return { behavior };
+  }
+
+  sandboxDone(agentKey, { blocked } = {}) {
+    const run = this.#runs.get(agentKey);
+    const list = (Array.isArray(blocked) ? blocked : []).slice(0, BLOCKED_MAX).map((b) => ({ kind: String(b?.kind), target: String(b?.target).slice(0, REASON_CAP), ...(b?.aside ? { aside: String(b.aside).slice(0, REASON_CAP) } : {}) }));
+    if (!run?.box || !list.length) return {};
+    this.#noteBlocked(run, list);
+    return { note: blockedNote(list) };
+  }
+
+  /** Claude Code said a command ran: its wrapper must have reported in, or the sandbox was gone around and the run stops. */
+  async #checkBoxed(run, out) {
+    const count = ++run.commands;
+    const until = Date.now() + TRIP_MS;
+    while (run.boxed < count && Date.now() < until) await new Promise((r) => { setTimeout(r, 100); });
+    if (run.boxed >= count || out.error) return;
+    out.error = WENT_AROUND;
+    this.approvals.denyAll(run.key, RUN_ENDED);
+    run.handle.stop()?.catch?.(() => {});
   }
 
   #undoStore(projectId, threadId) {
@@ -669,8 +767,11 @@ export class AgentManager extends EventEmitter {
   async #once(run, t, { task, sessionId, resume }) {
     const capped = Number.isFinite(this.budget.maxUsd) && !run.overCapOnce; // "run this task anyway once" spends past the cap
     const undo = this.#undoStore(run.projectId, run.threadId);
-    run.handle = this.#lane(run.agent).runTask({
-      cwd: run.cwd, sessionId, resume, model: null, prompt: run.prompt ?? task,
+    const sandbox = await this.#sandboxFor(run);
+    const lane = this.#lane(run.agent);
+    const checks = []; // Claude Code runs its own commands: each must have gone through the sandbox
+    run.handle = lane.runTask({
+      cwd: run.cwd, ...(sandbox ? { sandbox } : {}), sessionId, resume, model: null, prompt: run.prompt ?? task,
       approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
       ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
       budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped, maxUsd: capped && this.#billed.get(run.agent) !== false ? this.#share(run) : null },
@@ -695,6 +796,10 @@ export class AgentManager extends EventEmitter {
           undo.seal(run.id, path.resolve(run.cwd, file));
         }
         if (COMMANDS.has(call?.name)) run.ranCommand = true;
+        if (sandbox && lane.keepsFolder && SANDBOXED.has(call?.name)) {
+          if (!e.isError) checks.push(this.#checkBoxed(run, out));
+          else if (run.boxed > run.commands) run.commands++; // it failed; one that was refused never started
+        }
         if (COMMANDS.has(call?.name) && this.lanes?.get(run.agent)?.keepsFolder && /\b(cd|chdir|pushd|popd|Set-Location|sl)\b/i.test(String(call.input?.command))) run.moved = true;
         const circling = run.pace.step({ name: call?.name ?? '', input: call?.input, text: e.text, changed });
         if (circling && !out.paused && !run.stopReason) {
@@ -712,6 +817,7 @@ export class AgentManager extends EventEmitter {
       else if (e.type === 'auth:refused') { out.error = String(e.reason).slice(0, REASON_CAP); out.authRefused = true; }
       else if (e.type === 'exit') out.exit = e;
     }
+    await Promise.all(checks);
     return out;
   }
 

@@ -49,7 +49,7 @@ export async function fakeXai(script, { price = PRICE, holdModels = false } = {}
         return;
       }
       requests.push({ auth: req.headers.authorization, body: JSON.parse(body || '{}') });
-      const item = script[next++];
+      const item = script.next ? script.next() : script[next++];
       if (!item) { res.writeHead(500); res.end('script exhausted'); return; }
       if (item.hold) { held.push(res); return; }
       if (item.status) { res.writeHead(item.status, { 'content-type': 'application/json' }); res.end(item.body ?? ''); return; }

@@ -6,6 +6,7 @@ import { workPrompt } from './tandem.mjs';
 import { ApiError, XaiProvider, completionChunks } from '../providers/xai.mjs';
 import { TOOL_RESULT_CAP } from './claude-agent.mjs';
 import { runCommand } from './command.mjs';
+import { SANDBOX_NOTE } from '../sandbox/launch.mjs';
 import { resolveInside } from './confine.mjs';
 import { READ_ONLY, TOOL_DEFS, runFileTool } from './grok-tools.mjs';
 import { webSearch } from './web-search.mjs';
@@ -189,7 +190,7 @@ function fitContext(messages, maxChars) {
  * Run one task. `events` yields hub events and always ends with turn:end then exit; `stop()`
  * aborts the API call and kills a running command, and resolves once the run has ended.
  */
-export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS, pricing, contextChars = HISTORY_CHARS }) {
+export function runGrokTask({ cwd, prompt, history = [], ask, sandbox = null, budget = { canSpend: () => true, capped: false }, apiKey, model, baseUrl, fetchFn = globalThis.fetch, maxToolCalls = MAX_TOOL_CALLS, pricing, contextChars = HISTORY_CHARS }) {
   const xai = new XaiProvider({ apiKey, fetchFn, ...(model ? { model } : {}), ...(baseUrl ? { baseUrl } : {}) });
   const priceOf = pricing ?? ((o) => xai.pricing(o)); // a lane passes its provider's, so tasks share one cache
   const ac = new AbortController();
@@ -211,7 +212,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
     if (state.stopped) return { text: 'the run was stopped', isError: true };
     if (d?.behavior !== 'allow') return { text: `Denied: ${d?.message || 'the user denied this'}`, isError: true };
     if (name === 'WebSearch') return budget.canSpend() ? webSearch({ query: input.query, apiKey, model: xai.model, baseUrl: xai.baseUrl, fetchFn, signal: ac.signal }) : { text: CAP_REASON, isError: true };
-    if (name === 'Bash') return runCommand({ cwd, command: input.command, signal: ac.signal });
+    if (name === 'Bash') return runCommand({ cwd, command: input.command, signal: ac.signal, sandbox: sandbox?.outside(input.command) ? null : sandbox });
     return runFileTool(cwd, name, input);
   }
 
@@ -223,7 +224,7 @@ export function runGrokTask({ cwd, prompt, history = [], ask, budget = { canSpen
       yield { type: 'paused', reason: `xAI did not report a price for ${xai.model}, and a spending cap is set, so the cost can't be checked: remove the cap to run it, or try again later` };
       return;
     }
-    let messages = [{ role: 'system', content: systemPrompt(cwd) }, ...history, { role: 'user', content: prompt }];
+    let messages = [{ role: 'system', content: sandbox ? `${systemPrompt(cwd)}\n${SANDBOX_NOTE}` : systemPrompt(cwd) }, ...history, { role: 'user', content: prompt }];
     let used = 0;
     let blank = false; // whether the last reply had nothing in it
     for (;;) {

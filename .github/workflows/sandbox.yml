@@ -1,0 +1,82 @@
+name: Sandbox
+
+# The sandbox for real: the whole engine and the real Claude Code, with stand-ins for the two models
+# (no key, no cost). First from source, then with the packaged app running it as users have it.
+on:
+  push:
+    branches: [main, sandbox-test]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CLAUDE_CODE: '2.1.351' # the version its command lines were read from (src/sandbox/claude-shell.mjs)
+
+jobs:
+  sandbox:
+    name: sandbox (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ENTWINE_LIVE_SANDBOX: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Linux packages, and user namespaces for apps (Ubuntu 24.04 turns them off)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm ci
+        working-directory: desktop
+      - name: Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE"
+      - name: The one-time Windows setup
+        if: runner.os == 'Windows'
+        run: node desktop/sandbox/windows.mjs install | tee setup.txt && grep -q '^{"ok":true' setup.txt
+      - name: From source
+        run: node --test live/sandbox.live.mjs
+      - name: Build the unpacked app
+        working-directory: desktop
+        run: npx electron-builder --config electron-builder.config.cjs --dir --publish never
+      - name: The packaged app runs it
+        working-directory: desktop
+        env:
+          ENTWINE_SMOKE_SANDBOX: '1'
+        run: |
+          mkdir -p "$HOME/entwine-smoke"
+          export ENTWINE_SMOKE_DIR="$(node -p 'require("os").homedir()')/entwine-smoke"
+          case "$RUNNER_OS" in
+            Windows) ./dist/win-unpacked/entwine.exe --smoke ;;
+            macOS)   ./dist/mac-arm64/entwine.app/Contents/MacOS/entwine --smoke ;;
+            Linux)
+              sudo chown root:root dist/linux-unpacked/chrome-sandbox
+              sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
+              xvfb-run -a ./dist/linux-unpacked/entwine --smoke ;;
+          esac | tee smoke.txt
+          grep -q "^sandbox: works$" smoke.txt
+      - name: Every check again with the packaged app (and zsh, the Mac's own shell)
+        run: |
+          case "$RUNNER_OS" in
+            Windows) app=desktop/dist/win-unpacked/entwine.exe; res=desktop/dist/win-unpacked/resources ;;
+            macOS)   app=desktop/dist/mac-arm64/entwine.app/Contents/MacOS/entwine; res=desktop/dist/mac-arm64/entwine.app/Contents/Resources; export SHELL=/bin/zsh ;;
+            Linux)   app=desktop/dist/linux-unpacked/entwine; res=desktop/dist/linux-unpacked/resources ;;
+          esac
+          ENTWINE_LIVE_RESOURCES="$PWD/$res" ELECTRON_RUN_AS_NODE=1 "$app" live/sandbox.live.mjs
+      - name: Taking the Windows setup off again
+        if: runner.os == 'Windows'
+        run: |
+          node desktop/sandbox/windows.mjs uninstall | grep '^{"ok":true'
+          node desktop/sandbox/windows.mjs state | grep '"provisioned":false'

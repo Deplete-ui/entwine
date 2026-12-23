@@ -63,6 +63,13 @@ export class Workspace {
     return { id, auto: Boolean(on) };
   }
 
+  /** Whether agents' commands in the project run in the sandbox (src/sandbox/). Kept here, outside the project, where no command can change it. */
+  setSandbox(id, on) {
+    this.#project(id);
+    this.#write(this.#read().map(({ sandbox, ...p }) => ({ ...p, ...((p.id === id ? on : sandbox) ? { sandbox: true } : {}) })));
+    return { id, sandbox: Boolean(on) };
+  }
+
   removeProject(id) {
     if (id === CHATS.id) throw new WorkspaceError(400, 'the Chats project cannot be removed');
     this.#project(id);
@@ -149,7 +156,7 @@ export class Workspace {
 }
 
 /** A saved project as the app shows it. */
-const described = (p) => ({ ...p, builtin: false, folderMissing: !isDir(p.folder), wholeDrive: isWholeDrive(p.folder), auto: !p.ask });
+const described = (p) => ({ ...p, builtin: false, folderMissing: !isDir(p.folder), wholeDrive: isWholeDrive(p.folder), auto: !p.ask, sandbox: p.sandbox === true });
 
 const idPattern = (projectId) => (id) => THREAD_ID.test(id) || (projectId === CHATS.id && LEGACY_CHAT_ID.test(id));
 

@@ -18,6 +18,7 @@ import { otherOf } from './router.mjs';
 import { Workspace } from './workspace.mjs';
 import { FileFinder, readAttachments } from './attach.mjs';
 import { AgentManager } from './agents/manager.mjs';
+import { REASONS, Sandbox, sandboxBrief, sandboxText } from './sandbox/sandbox.mjs';
 import { runAgentTask } from './agents/claude-agent.mjs';
 import { agentLanes } from './agents/lanes.mjs';
 import { whyNoBranch } from './agents/worktrees.mjs';
@@ -42,7 +43,7 @@ legacyEnv(); // before any setting is read
  * Settings that aren't secrets live in ~/.entwine/config.json; keys only in the OS keychain.
  */
 export class Engine extends EventEmitter {
-  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch, log = null, probeTools = null } = {}) {
+  constructor({ providers = null, home = defaultHome(), keychain = new Keychain(), mock = Boolean(process.env.ENTWINE_MOCK), runTask = runAgentTask, lanes = null, fetchFn = globalThis.fetch, log = null, probeTools = null, sandbox = null } = {}) {
     super();
     this.log = log ?? new Log({ dir: path.join(home, 'logs') }); // local only, secrets redacted
     this.log.info('entwine started', { platform: process.platform, node: process.version, electron: process.versions.electron ?? null });
@@ -67,7 +68,9 @@ export class Engine extends EventEmitter {
     // Agents work in project folders; the server tells them where to ask for approvals once it listens.
     // The agents a work thread can run; keys are read live, so saving one in Settings enables its agent at once.
     this.lanes = lanes ?? agentLanes({ keyFor: (name) => this.#keyFor(name), providers: this.providers, runClaude: runTask });
-    this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, lanes: this.lanes, approveUrl: null });
+    this.sandbox = sandbox ?? new Sandbox({ home, log: this.log }); // only the desktop app brings the engine that runs one
+    this.sandbox.folders = () => this.workspace.listProjects().filter((p) => p.sandbox && !p.folderMissing).map((p) => p.folder);
+    this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, lanes: this.lanes, approveUrl: null, sandbox: this.sandbox });
     // The open thread's events reach the view as 'append' (see openThread); other threads report status only.
     this.agents.on('status', (d) => this.#send('agent-status', d));
     this.agents.on('approval', (d) => this.#send('approval', d));
@@ -144,8 +147,10 @@ export class Engine extends EventEmitter {
 
   createProject(body = {}) {
     const p = this.workspace.createProject(body);
+    const sandbox = this.sandbox.works === true && !this.sandbox.whyNot(p.folder); // on from the start where it is known to work
+    if (sandbox) this.workspace.setSandbox(p.id, true);
     this.#send('projects', this.projects());
-    return p;
+    return { ...p, sandbox };
   }
 
   /** Point a project at another folder. */
@@ -161,6 +166,44 @@ export class Engine extends EventEmitter {
     const r = this.workspace.setAuto(String(project ?? ''), on);
     this.#send('projects', this.projects());
     return r;
+  }
+
+  /** Whether a project's commands run in the sandbox, whether they can, and the words for it. */
+  async sandboxInfo({ project, fresh = false } = {}) {
+    const p = this.workspace.project(String(project ?? ''));
+    if (fresh) await this.sandbox.status({ fresh: true });
+    const { state, reason } = await this.sandbox.stateOf(p);
+    return { project: p.id, on: p.sandbox === true, state, reason, text: sandboxText(state, reason), brief: sandboxBrief(state), setup: reason === REASONS.windows };
+  }
+
+  /** Find out whether the sandbox works here (one real command, in the background after the window opens). */
+  async trySandbox() {
+    await this.sandbox.status();
+    this.#send('state', this.state());
+  }
+
+  /** Turn a project's sandbox on (refused where it can't run) or off. The next task uses it. */
+  async setProjectSandbox({ project, on } = {}) {
+    if (typeof on !== 'boolean') throw new HttpError(400, 'on must be true or false');
+    const p = this.workspace.project(String(project ?? ''));
+    if (on) {
+      const { state, reason } = await this.sandbox.stateOf(p);
+      if (state === 'cant') throw new HttpError(409, sandboxText(state, reason));
+    }
+    this.workspace.setSandbox(p.id, on);
+    this.#send('projects', this.projects());
+    return this.sandboxInfo({ project: p.id });
+  }
+
+  /** The one-time Windows setup (Windows asks for permission), or taking it off again. */
+  async setupSandbox({ remove = false } = {}) {
+    if (!this.sandbox.windows) throw new HttpError(409, 'only Windows needs this');
+    if (this.agents.live) throw new HttpError(409, 'an agent is working: stop it or wait, then try again');
+    await (remove ? this.sandbox.windows.uninstall() : this.sandbox.windows.install());
+    const { ok, reason } = await this.sandbox.status({ fresh: true });
+    this.log.info(remove ? 'sandbox setup removed' : 'sandbox set up', { ok, reason });
+    this.#send('state', this.state());
+    return { ok, reason };
   }
 
   /** Put back the files one agent run changed. */
@@ -285,6 +328,7 @@ export class Engine extends EventEmitter {
       agents: [...this.lanes.values()].map((l) => { const why = l.available(); return { id: l.id, label: l.label, available: !why, why: why ?? null }; }),
       lanes: Object.fromEntries(AGENTS.map((a) => [a, { model: this.providers[a].model ?? null, problem: this.providers[a].check() }])),
       settings: { vault: this.config.vault ?? resolveVault(undefined) ?? null, maxUsd: this.config.maxUsd ?? null, theme: this.config.theme ?? 'system' },
+      sandbox: { works: this.sandbox.works, reason: this.sandbox.reason, windows: Boolean(this.sandbox.windows), setUp: this.sandbox.setUp },
       keychain: { backend: this.keychain.backend, problem: this.keychain.unavailable() },
     };
   }
@@ -451,6 +495,7 @@ export class Engine extends EventEmitter {
       `keys: anthropic ${has('anthropic')}, xai ${has('xai')}`,
       `claude CLI: ${launch ? (launch.missing ? 'not found' : `${launch.path} (${launch.source})`) : 'stand-in'}`,
       `agents: ${[...this.lanes.values()].map((l) => { const why = l.available(); return `${l.id} ${why ? `unavailable (${why})` : 'available'}`; }).join('; ')}`,
+      `sandbox: ${this.sandbox.works === null ? 'not tried yet' : this.sandbox.works ? 'works' : `can't run (${this.sandbox.reason})`}`,
       `spending cap: ${Number.isFinite(this.budget.maxUsd) ? `$${this.budget.maxUsd}` : 'none'}`,
       '',
       `last ${DIAGNOSTIC_LOG_LINES} log lines:`,

@@ -68,6 +68,14 @@ export async function branchOf({ folder, projectId, threadId, agent }) {
 
 const worktreePath = ({ home, projectId, threadId, agent }) => path.join(home, 'worktrees', projectId, threadId, agent);
 
+const turns = new Map(); // repo -> the last worktree being made there
+/** One at a time per repo: git fails when it meets another worktree that is only half made. */
+function inTurn(root, make) {
+  const mine = (turns.get(root) ?? Promise.resolve()).then(make);
+  turns.set(root, mine.catch(() => {}));
+  return mine;
+}
+
 /** The agent's worktree on its branch (see branchOf), made from the folder's HEAD on first use and reused after. */
 export async function ensureWorktree({ folder, home, projectId, threadId, agent }) {
   const root = await gitRoot(folder);
@@ -76,9 +84,11 @@ export async function ensureWorktree({ folder, home, projectId, threadId, agent 
   const branch = await branchOf({ folder, projectId, threadId, agent });
   const wt = worktreePath({ home, projectId, threadId, agent });
   if (!fs.existsSync(path.join(wt, '.git'))) {
-    fs.mkdirSync(path.dirname(wt), { recursive: true });
-    await git(root, ['worktree', 'prune']); // forget a worktree folder the user deleted, so it can be made again
-    await must(root, (await hasBranch(root, branch)) ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, 'HEAD']);
+    await inTurn(root, async () => {
+      fs.mkdirSync(path.dirname(wt), { recursive: true });
+      await git(root, ['worktree', 'prune']); // forget a worktree folder the user deleted, so it can be made again
+      await must(root, (await hasBranch(root, branch)) ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, 'HEAD']);
+    });
   }
   // an add cut off before its checkout finished (a quit, a crash) leaves files missing: finish it before anyone commits there
   const gitDir = (await must(wt, ['rev-parse', '--absolute-git-dir'])).trim();

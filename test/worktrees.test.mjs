@@ -36,6 +36,12 @@ test('worktrees: gitRoot finds the repo from a subfolder and is null for a plain
   assert.equal(await gitRoot(repo({ commit: false })), null);
 });
 
+test('worktrees: agents starting at the same moment each get theirs', async () => {
+  const r = repo(); const home = tmp();
+  const made = await Promise.all(['claude', 'grok', 'a', 'b', 'c', 'd', 'e', 'f'].map((agent) => ensureWorktree({ folder: r, ...where(home), agent })));
+  for (const w of made) assert.ok(fs.existsSync(path.join(w.cwd, 'README.md')));
+});
+
 test('worktrees: ensureWorktree makes hub/<project>/<thread>/<agent> outside the project, cwd keeps the subfolder, and a second call reuses it', async () => {
   const r = repo();
   const home = tmp();

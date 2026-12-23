@@ -24,13 +24,17 @@ function macSigning(env) {
   return { hardenedRuntime: true, notarize: all(env, ['APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID']) };
 }
 
+const ENGINE = ['@anthropic-ai/sandbox-runtime', '@pondwader/socks5-server', 'commander', 'node-forge', 'zod'];
+
 function configFor(env) {
   return {
     appId: 'io.github.deplete-ui.entwine',
     productName: 'entwine',
     directories: { output: 'dist' },
     // Inside app.asar: only the Electron entry point and its helpers (plus production dependencies).
-    files: ['main.cjs', 'paths.cjs', 'shell.cjs', 'smoke.cjs', 'updates.cjs'],
+    files: ['main.cjs', 'paths.cjs', 'shell.cjs', 'smoke.cjs', 'updates.cjs', 'sandbox/**'],
+    // The sandbox's engine and its packages run as processes of their own, so as real files beside the archive.
+    asarUnpack: ['sandbox/**', ...ENGINE.map((n) => `node_modules/${n}/**`)],
     // Beside it, as real files: the engine runs child processes from these paths. The ROOT
     // package.json goes here: the engine reads its version from <resources>/package.json (a release
     // test keeps it equal to desktop's, the one version).

@@ -35,6 +35,9 @@ export function commandEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([k]) => !SECRET_ENV.test(k)));
 }
 
+/** What the agent is told when the sandbox stopped part of its command. */
+export const blockedNote = (blocked) => `[entwine's sandbox stopped this command from ${blocked.map(({ kind, target, aside }) => `${{ write: 'changing', read: 'reading' }[kind] ?? 'reaching'} ${target}${aside ? ` (now ${aside})` : ''}`).join(', ')}]`;
+
 const kb = (n) => `${Math.round(n / 1024)} KB`;
 const MB = 1024 * 1024;
 const size = (n) => (n >= MB && n % MB === 0 ? `${n / MB} MB` : kb(n));
@@ -54,26 +57,30 @@ export const caretEscape = (command) => command.replace(/[\^&|<>()"]/g, '^$&').r
  * OEM code page.
  */
 function shell(command) {
-  if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', command], opts: { detached: true } };
+  if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', command], opts: { detached: true }, inside: { line: command, shell: '/bin/sh' } };
   const file = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
   const line = `chcp 65001>nul & "${file}" /d /s /c ^"${caretEscape(command)}^"`;
   // /v:off: the outer cmd never expands !VAR!, even where the registry turns delayed expansion on
-  return { file, args: ['/d', '/v:off', '/s', '/c', `"${line}"`], opts: { windowsVerbatimArguments: true } };
+  const args = ['/d', '/v:off', '/s', '/c'];
+  return { file, args: [...args, `"${line}"`], opts: { windowsVerbatimArguments: true }, inside: { line, shell: { exe: file, args } } };
 }
 
 /**
  * Run one approved command in `cwd`. Resolves (never rejects) with the output to show the model:
  * `{ text, isError, exitCode, killed: 'timeout'|'output'|'stop'|null }`.
+ * With `sandbox` (see src/sandbox/sandbox.mjs) it runs there or not at all.
  */
-export function runCommand({ cwd, command, signal, timeoutMs = 120_000, hardCapBytes = 2 * MB }) {
+export function runCommand({ cwd, command, signal, sandbox = null, timeoutMs = 120_000, hardCapBytes = 2 * MB }) {
   if (signal?.aborted) return Promise.resolve({ text: '[stopped before it started]', isError: true, exitCode: null, killed: 'stop' });
   // cmd drops CRs and stops at a line break, so what ran would differ from the approved text
   if (process.platform === 'win32' && /[\r\n]/.test(command)) return Promise.resolve({ text: 'a command here must be one line: join commands with &', isError: true, exitCode: null, killed: null });
   return new Promise((resolve) => {
-    const { file, args, opts } = shell(command);
-    let child;
+    const { file, args, opts, inside } = shell(command);
+    let child; let boxed = null; let timer = null;
+    const hold = () => clearTimeout(timer); // the clock stops while the command waits for its turn or for the user
+    const run = () => { hold(); if (!done) timer = setTimeout(() => kill('timeout'), timeoutMs); };
     try {
-      child = spawn(file, args, { cwd, env: commandEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts });
+      if (sandbox) { boxed = sandbox.start({ ...inside, command, waiting: (on) => (on ? hold() : run()) }); child = boxed.child; } else child = spawn(file, args, { cwd, env: commandEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts });
     } catch (err) {
       resolve({ text: `could not start the shell: ${err.message}`, isError: true, exitCode: null, killed: null });
       return;
@@ -98,7 +105,7 @@ export function runCommand({ cwd, command, signal, timeoutMs = 120_000, hardCapB
     };
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
-    const timer = setTimeout(() => kill('timeout'), timeoutMs);
+    if (boxed) boxed.started.then(run); else run();
     const onAbort = () => kill('stop');
     signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -117,10 +124,15 @@ export function runCommand({ cwd, command, signal, timeoutMs = 120_000, hardCapB
         stop: '[stopped by the user]',
       }[killed];
       if (note) text += `\n${note}`;
-      else if (code) text += `\n[exit code ${code}]`;
+      else if (code > 0) text += `\n[exit code ${code}]`;
       resolve({ text, isError: Boolean(killed) || code !== 0, exitCode: killed ? null : code, killed });
     }
     child.on('error', (err) => { onData(Buffer.from(`could not run the command: ${err.message}`)); finish(-1); });
-    child.on('close', (code) => finish(code));
+    child.on('close', async (code) => {
+      const box = await boxed?.result;
+      if (box?.error && !killed) { onData(Buffer.from(`the sandbox could not start, so this command did not run: ${box.error}`)); finish(-1); return; }
+      if (box?.blocked?.length) onData(Buffer.from(`\n${blockedNote(box.blocked)}`));
+      finish(code);
+    });
   });
 }

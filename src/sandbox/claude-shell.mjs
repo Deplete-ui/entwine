@@ -1,0 +1,71 @@
+// Claude Code runs its commands itself, so entwine gives it a shell prefix (CLAUDE_CODE_SHELL_PREFIX):
+// a small script every command goes through, after Claude Code's own permission rules read the
+// original. Hooks and MCP servers start through it too, and pass; commands go to the sandbox.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const q = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
+const slashes = (p) => p.replaceAll('\\', '/');
+
+/** `file`: the request the helper reads. A hook or MCP server has CLAUDE_PROJECT_DIR set and is not one of Claude Code's own command lines. */
+export const wrapperText = ({ node, helper, file }) => `#!/bin/sh
+case "$1" in
+  *'{ eval '*|*'pwd -P >|'*) ;;
+  *) if [ -n "$CLAUDE_PROJECT_DIR" ]; then
+       if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi
+     fi ;;
+esac
+unset NODE_OPTIONS NODE_PATH
+root=
+if [ -x /usr/bin/cygpath ]; then root=$(/usr/bin/cygpath -m /); fi
+printf '%s' "$1" | ELECTRON_RUN_AS_NODE=1 ${q(slashes(node))} ${q(slashes(helper))} ${q(slashes(file))} "$root"
+`;
+
+/**
+ * Write the wrapper and its request into the run's folder. Returns what Claude Code is started
+ * with: `settings` to merge into its --settings (a project's own settings can't override those) and `env`.
+ */
+export function claudeSandbox({ dir, node = process.execPath, helper, policy, env, srtWin = null, hub }) {
+  const file = path.join(dir, 'sandbox.json');
+  const wrapper = path.join(dir, 'shell');
+  const hidden = process.platform === 'win32' ? policy : { ...policy, denyRead: [...(policy.denyRead ?? []), fs.realpathSync.native(dir)] }; // the token is in there
+  fs.writeFileSync(file, JSON.stringify({ hub, policy: hidden, env, srtWin }), { mode: 0o600 });
+  fs.writeFileSync(wrapper, wrapperText({ node, helper, file }), { mode: 0o700 });
+  const { TMP, TEMP, TMPDIR } = policy.env;
+  const vars = {
+    CLAUDE_CODE_SHELL_PREFIX: slashes(wrapper),
+    CLAUDE_CODE_USE_POWERSHELL_TOOL: '0', // it doesn't use the prefix
+    CLAUDE_CODE_DISABLE_IN_PROCESS_SHELL_READS: '1', // nor does a command it answers itself
+    TMP, TEMP, TMPDIR, CLAUDE_CODE_TMPDIR: TMPDIR, // it notes each command's folder in a temp file, which the command has to be able to write
+  };
+  return { env: vars, settings: { env: vars, sandbox: { enabled: false }, permissions: { deny: ['PowerShell'] } } };
+}
+
+/** The first shell word of `s`, unquoted, and what follows it; null when it isn't one entwine can read. */
+function firstWord(s) {
+  let word = ''; let i = 0;
+  while (i < s.length && !/[\s;&|<>()]/.test(s[i])) {
+    if (s[i] === "'") {
+      const end = s.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word += s.slice(i + 1, end); i = end + 1;
+    } else if (s[i] === '"') {
+      const m = /^"((?:[^"\\]|\\[^])*)"/.exec(s.slice(i));
+      if (!m) return null;
+      word += m[1].replace(/\\(["\\$`!])/g, '$1'); i += m[0].length;
+    } else if (s[i] === '\\') { word += s[i + 1] ?? ''; i += 2; } else word += s[i++];
+  }
+  return { word, rest: s.slice(i) };
+}
+
+const START = ' { eval ';
+/** What follows the command: Claude Code notes the folder it ended in, in a file (quoted when its path has a space, as a user's name may). */
+const END = /^(?: < \/dev\/null)?; \} && \{ (?:(?!eval )(?:[^'"\n]|'[^'\n]*'|"'"))*pwd -P >\| (?:[^\s;'"]|'[^'\n]*'|"'")+; \}$/;
+
+/** The command inside a line Claude Code hands its shell, or null when the line isn't exactly in that form. */
+export function commandIn(script) {
+  const at = script.indexOf(START);
+  if (at < 0) return null;
+  const read = firstWord(script.slice(at + START.length));
+  return read && END.test(read.rest) ? read.word : null;
+}

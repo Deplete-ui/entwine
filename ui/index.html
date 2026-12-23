@@ -14,6 +14,7 @@
 <link rel="modulepreload" href="/theme.js">
 <link rel="modulepreload" href="/activity.js">
 <link rel="modulepreload" href="/setup.js">
+<link rel="modulepreload" href="/sandbox.js">
 <link rel="modulepreload" href="/update.js">
 <link rel="modulepreload" href="/keys.js">
 <link rel="preload" href="/fonts/Geist.woff2" as="font" type="font/woff2" crossorigin>
@@ -67,6 +68,7 @@
       <label id="roundsWrap" hidden>Rounds <input id="rounds" type="number" min="1" max="6" value="3"></label>
     </div>
     <div id="autoRow" class="autorow" hidden></div>
+    <div id="sandboxRow" class="autorow" hidden></div>
     <div id="filePick" class="filepick" role="listbox" aria-label="Files in this project" hidden></div>
     <textarea id="input" aria-controls="filePick" aria-expanded="false" aria-autocomplete="list" rows="3" placeholder="Ask both teammates…  (Enter to send, Shift+Enter for a new line)"></textarea>
     <div class="actions">
@@ -98,6 +100,12 @@
       <button type="button" id="saveKey">Save key to keychain</button>
       <p class="hint bad" id="keyErr" role="alert"></p>
     </fieldset>
+    <fieldset id="sandboxSettings" hidden>
+      <legend>Sandbox for Windows</legend>
+      <p class="hint" id="sandboxHint"></p>
+      <button type="button" id="sandboxSetup2">Set up the sandbox…</button>
+      <button type="button" id="sandboxRemove" class="ghost">Remove the Windows setup</button>
+    </fieldset>
     <label>Obsidian vault folder <input id="vault" type="text" placeholder="C:\Users\you\Documents\Claude brain" spellcheck="false"></label>
     <label>Spending cap for billed calls, in dollars <input id="cap" type="number" min="0" step="0.05" placeholder="no cap"></label>
     <label>Claude model <input id="claudeModel" type="text" placeholder="your Claude Code default" spellcheck="false"></label>
@@ -114,6 +122,12 @@
     <p class="hint bad" id="projErr" role="alert"></p>
     <div class="actions"><span class="grow"></span><button type="button" id="cancelProject" class="ghost">Cancel</button><button type="submit" id="createProject" class="send">Create</button></div>
   </form>
+</dialog>
+<dialog id="sandboxDlg" aria-labelledby="sandboxTitle">
+  <h2 id="sandboxTitle">Set up the sandbox on this PC?</h2>
+  <div id="sandboxWhat"></div>
+  <p class="hint bad" id="sandboxErr" role="alert"></p>
+  <div class="actions"><span class="grow"></span><button type="button" id="sandboxNo" class="ghost">Not now</button><button type="button" id="sandboxYes" class="send">Set up</button></div>
 </dialog>
 <dialog id="keysDlg" aria-labelledby="keysTitle">
   <h2 id="keysTitle">Keyboard shortcuts</h2>

@@ -12,7 +12,7 @@ const version = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8')).v
 
 test('package: ships src/, ui/, main.cjs and desktop/package.json only (no test, live, docs, reviews, dist)', () => {
   const c = config();
-  assert.deepEqual([...c.files].sort(), ['main.cjs', 'paths.cjs', 'shell.cjs', 'smoke.cjs', 'updates.cjs']);
+  assert.deepEqual([...c.files].sort(), ['main.cjs', 'paths.cjs', 'sandbox/**', 'shell.cjs', 'smoke.cjs', 'updates.cjs']);
   const extra = Object.fromEntries(c.extraResources.map((r) => [r.to, r.from]));
   assert.deepEqual(extra, { src: '../src', ui: '../ui', 'package.json': '../package.json', LICENSE: '../LICENSE' });
   for (const shipped of [...c.files, ...c.extraResources.map((r) => r.from)]) {
@@ -30,6 +30,18 @@ test('package: ROOT resolves to the resources folder when packaged', () => {
   const { rootFor } = require('../desktop/paths.cjs');
   assert.equal(rootFor({ isPackaged: true, resourcesPath: '/Apps/entwine/resources', dirname: '/x/app.asar' }), '/Apps/entwine/resources');
   assert.equal(rootFor({ isPackaged: false, resourcesPath: '/electron/resources', dirname: path.join('/repo', 'desktop') }), path.join('/repo'));
+});
+
+test('package: the sandbox engine, everything it needs and its two programs run from outside the archive', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop/package-lock.json'), 'utf8')).packages;
+  const needs = (name) => [name, ...Object.keys(lock[`node_modules/${name}`].dependencies ?? {}).flatMap(needs)];
+  const unpacked = config().asarUnpack;
+  for (const n of needs('@anthropic-ai/sandbox-runtime')) assert.ok(unpacked.includes(`node_modules/${n}/**`), n);
+  assert.ok(unpacked.includes('sandbox/**'));
+  assert.match(JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop/package.json'), 'utf8')).dependencies['@anthropic-ai/sandbox-runtime'], /^\d+\.\d+\.\d+$/, 'an exact version');
+  const { sandboxFor } = require('../desktop/paths.cjs');
+  const f = sandboxFor({ isPackaged: true, resourcesPath: path.join('/r'), dirname: '/r/app.asar' });
+  assert.equal(f.helper, path.join('/r', 'app.asar.unpacked', 'sandbox', 'helper.mjs'));
 });
 
 test('package: the RunAsNode fuse stays enabled (the approval bridge needs ELECTRON_RUN_AS_NODE)', () => {
