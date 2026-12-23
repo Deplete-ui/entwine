@@ -1,6 +1,7 @@
 // Auto: which of an agent's actions run without asking. The user's rule: ordinary work on the task
 // just happens; anything that can't be undone asks. What entwine can't read, or doesn't know, asks
 // too. This reads commands, it doesn't contain them: that is the sandbox's work (src/sandbox/), where it is on.
+import path from 'node:path';
 import { isGuarded, resolveInside } from './confine.mjs';
 import { reviewCommand } from './command-rules.mjs';
 
@@ -15,8 +16,12 @@ export const CLIMBS = /^([a-zA-Z]:)?[\\/]|(^|[\\/])\.\.([\\/]|$)/;
 export const isEdit = (tool) => Object.hasOwn(EDITS, tool ?? '');
 export const editedFile = (tool, input) => (EDITS[tool] ? input?.[EDITS[tool]] : undefined);
 
-/** Whether a command, as far as entwine can read it, needs to reach outside the project folder. */
-export const reachesOut = ({ command, cwd, shell = 'sh', moved = false }) => reviewCommand(String(command ?? ''), { root: cwd, cwd, shell, moved })?.outside === true;
+const DEEP = Array(20).fill('_').join('/'); // as far down as "../" may start
+/**
+ * Whether a command, as far as entwine can read it, needs to reach outside the project folder. When
+ * the shell may be in a folder of the project (`moved`), "../" may still lead inside: only a full path counts.
+ */
+export const reachesOut = ({ command, cwd, shell = 'sh', moved = false }) => reviewCommand(String(command ?? ''), { root: cwd, cwd: moved ? path.join(cwd, DEEP) : cwd, shell, moved })?.outside === true;
 
 /**
  * Null when the call may run by itself, else why it has to ask (shown on the card).

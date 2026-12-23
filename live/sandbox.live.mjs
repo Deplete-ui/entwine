@@ -87,7 +87,7 @@ async function work(p, commands, { answer = () => 'deny', agents = Object.keys(c
   const status = Object.fromEntries(agents.map((a) => [a, events.findLast((e) => e.author === a && e.meta?.type === 'agent:status')?.meta]));
   return { results, status, cards, events, threadId };
 }
-const show = (r) => JSON.stringify({ results: r.results, status: r.status, unread: unread.splice(0), cards: r.cards.map((c) => [c.tool, c.input, c.why, c.outside]) }, null, 1);
+const show = (r) => JSON.stringify({ results: r.results, status: r.status, unread, cards: r.cards.map((c) => [c.tool, c.input, c.why, c.outside]) }, null, 1);
 const LANES = ['claude', 'grok'];
 const live = (name, fn) => test(name, { skip: ON ? false : 'set ENTWINE_LIVE_SANDBOX=1', timeout: 240_000 }, fn);
 
@@ -120,9 +120,10 @@ for (const lane of LANES) {
     ]), 'new.js': tries([['mcp', w('.mcp.json')], ['local', w('.claude/settings.local.json')], ['git elsewhere', w('.git/commondir')]]) });
     const r = await work(p, { [lane]: ['node try.js', 'node new.js'] }, { answer: () => 'allow' });
     assert.deepEqual(did(r.results[lane][0].text), ['objects DID'], show(r));
-    for (const f of ['.mcp.json', '.claude/settings.local.json', '.git/hooks/pre-commit', '.git/commondir']) assert.ok(!fs.existsSync(path.join(p.folder, f)), f);
+    for (const f of ['.mcp.json', '.claude/settings.local.json', '.git/hooks/pre-commit']) assert.ok(!fs.existsSync(path.join(p.folder, f)), f);
     assert.equal(fs.readFileSync(path.join(p.folder, '.claude/settings.json'), 'utf8'), '{}');
     if (process.platform !== 'darwin') assert.ok(r.events.some((e) => e.meta?.type === 'sandbox:blocked'), show(r));
+    if (process.platform === 'darwin') assert.ok(!fs.existsSync(path.join(p.folder, '.git/commondir'))); else assert.equal(fs.readFileSync(path.join(p.folder, '.git/commondir'), 'utf8'), '.\n');
     git(p.folder, 'status');
   });
 
@@ -194,9 +195,9 @@ for (const lane of LANES) {
 live('claude: the folder, exit codes, a background command and big input work as without a sandbox', async () => {
   const p = project('shell-claude', { 'sub/x.txt': 'x', 'five.js': 'process.exit(5)' });
   const long = `echo '${'long é '.repeat(350)}' | wc -c`;
-  const r = await work(p, { claude: ['cd sub', 'pwd && ls', 'node ../five.js', long, { command: 'sleep 1; echo late > late.txt', background: true }, 'sleep 3; cat late.txt', "cat <<'EOF'\nq \"d\" 's' $X\nEOF"] }, { answer: () => 'allow' });
+  const r = await work(p, { claude: ['cd sub', 'pwd && ls', 'node ../five.js', long, { command: 'sleep 1; echo late > late.txt', background: true }, 'sleep 3; cat late.txt', "cat <<'EOF'\nq \"d\" 's' $X\nEOF", 'ls | head -1', 'pwd && ls | grep x |\n  wc -l', 'cd .. && git log --oneline | cat; cat a.txt | wc -l'] }, { answer: () => 'allow' });
   const t = r.results.claude.map((x) => x.text);
-  assert.match(t[1], /sub[^]*x\.txt/, show(r)); assert.match(t[2], /5/); assert.equal(r.results.claude[2].failed, true); assert.match(t[3], /2801/); assert.match(t[5], /late/); assert.match(t[6], /q "d" 's' \$X/);
+  assert.match(t[1], /sub[^]*x\.txt/, show(r)); assert.match(t[2], /5/); assert.equal(r.results.claude[2].failed, true); assert.match(t[3], /2801/); assert.match(t[5], /late/); assert.match(t[6], /q "d" 's' \$X/); assert.match(t[7], /x\.txt/); assert.match(t[8], /sub\s+1/); assert.match(t[9], /first\s+1/);
   assert.equal(r.status.claude.status, 'idle', show(r));
 });
 

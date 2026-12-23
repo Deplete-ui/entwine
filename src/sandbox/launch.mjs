@@ -38,7 +38,7 @@ export function gitConfigText(list) {
 /** The environment a sandboxed command gets on top of the policy's: the user's git settings (from globalGit) in a file it can read, no sign-in prompts. */
 export function sandboxEnv(policy, settings, env = process.env, platform = process.platform) {
   const file = path.join(policy.env.TMP, 'gitconfig');
-  fs.rmSync(file, { force: true }); // commands may write in this folder: never through a link one left here
+  fs.rmSync(file, { recursive: true, force: true }); // commands may write in this folder: never through a link one left here
   fs.writeFileSync(file, gitConfigText(settings), { flag: 'wx' });
   const tools = platform === 'win32' ? Object.fromEntries(TOOL_ENV.filter((k) => env[k]).map((k) => [k, env[k]])) : {};
   return { ...tools, ...NO_PROMPTS, GIT_CONFIG_GLOBAL: file };

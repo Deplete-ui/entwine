@@ -48,6 +48,16 @@ function made(home, ...parts) {
   }
   return at;
 }
+/**
+ * What git looks for in a git dir and doesn't find, put there so that it changes nothing: then it can
+ * be denied like the rest, and a command never gets to be first. A `commondir` of "." is the dir itself.
+ */
+function fill(dir) {
+  try {
+    for (const name of ['hooks', 'info']) fs.mkdirSync(path.join(dir, name), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'commondir'), '.\n', { flag: 'wx' });
+  } catch { /* there already; or not ours to write, and then it is watched */ }
+}
 /** The git dirs of a repo's submodules, under its own. */
 function submodules(dir, deep = MODULES_DEEP) {
   if (!deep) return [];
@@ -103,14 +113,16 @@ export function sandboxPolicy({ cwd, git, project, task, home, userHome, platfor
   const cache = made(home, 'sandbox', 'cache', project);
   const gits = git ? [...new Set([git.gitDir, git.commonDir])] : [];
   const pointer = path.join(folder, '.git');
+  const refusesNew = platform === 'darwin'; // the only one that can refuse a file that doesn't exist and leave no trace of it
+  const modules = git ? submodules(path.join(git.commonDir, 'modules')) : [];
+  if (git && !refusesNew) for (const d of [git.commonDir, ...modules]) fill(d);
   const denied = [
-    ...[...gits, ...(git ? [...subdirs(path.join(git.commonDir, 'worktrees')), ...submodules(path.join(git.commonDir, 'modules'))] : [])].flatMap((d) => inFolder(d, GIT_RUNS)),
+    ...[...gits, ...(git ? subdirs(path.join(git.commonDir, 'worktrees')) : []), ...modules].flatMap((d) => inFolder(d, GIT_RUNS)),
     ...(gits.includes(pointer) ? [] : [pointer]), // a worktree's .git file says which git dir it uses; and no repo starts here unasked (startsRepo)
     ...(git?.hooks && isInside(folder, git.hooks) ? [git.hooks] : []), // core.hooksPath may name a folder of the project
     ...inFolder(folder, FOLDER_RUNS),
   ].filter((p, i, all) => all.indexOf(p) === i);
   const windows = platform === 'win32';
-  const refusesNew = platform === 'darwin'; // the only one that can refuse a file that doesn't exist and leave no trace of it
   const data = real(home);
   const ours = exists(data) ? fs.readdirSync(data).filter((n) => !SHARED.includes(n)).map((n) => path.join(data, n)) : [];
   return {

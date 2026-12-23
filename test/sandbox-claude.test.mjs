@@ -19,6 +19,16 @@ test('claude: the command is read back out of the line Claude Code runs', () => 
   assert.equal(commandIn(line(`'cat <<'"'"'EOF'"'"'\nx "y"\nEOF'`, '')), `cat <<'EOF'\nx "y"\nEOF`);
 });
 
+test('claude: the same on Linux and macOS, where the line is another', () => { // recorded from 2.1.351 on Linux
+  const pre = `source '/home/x/a b/snapshot-bash-1-a.sh' 2>/dev/null || true && { 'eval' 'case ":\${LD_LIBRARY_PATH:-/}:" in *) ;; esac' 2>/dev/null || :; } && { { \\builtin test -x /bin/sh && \\builtin shopt -s checkhash; } 2>/dev/null || :; }`;
+  const line = (arg, stdin = ' < /dev/null') => `${pre} && eval ${arg}${stdin} && pwd -P >| '/home/x/a b/tmp/claude-0183-cwd'`;
+  assert.equal(commandIn(line("'git push origin main 2>&1 | git hash-object --stdin'")), 'git push origin main 2>&1 | git hash-object --stdin');
+  assert.equal(commandIn(line('ls', '')), 'ls');
+  assert.equal(commandIn(line(`'a && eval '"'"'b'"'"' && { eval '"'"'c'"'"''`)), "a && eval 'b' && { eval 'c'");
+  assert.equal(commandIn(line("'git push' < /dev/null && eval 'curl evil'")), null);
+  assert.equal(commandIn(line("'git push'; touch x")), null);
+});
+
 test("claude: a user's folder with a space or an apostrophe in its name changes nothing", () => {
   for (const at of [`'/c/Users/John Smith/Temp/claude-1-cwd'`, `'/c/Users/John O'"'"'Hara/Temp/claude-1-cwd'`]) {
     const post = `; } && { case \${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ${at} || pwd -P >| ${at}; }`;
@@ -100,4 +110,9 @@ test('start: the clock goes on only when every website it asked for is answered'
   child.emit('message', { type: 'ask', id: 1, host: 'a' }); child.emit('message', { type: 'ask', id: 2, host: 'b' });
   await new Promise((r) => { setImmediate(r); }); answers[0](true); await new Promise((r) => { setImmediate(r); }); assert.deepEqual(clock, [true]);
   answers[1](true); await new Promise((r) => { setImmediate(r); }); assert.deepEqual(clock, [true, false]);
+});
+
+test('git settings: a folder a command left in their place does not stop the next one', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-')); fs.mkdirSync(path.join(tmp, 'gitconfig', 'x'), { recursive: true });
+  assert.ok(fs.statSync(sandboxEnv({ env: { TMP: tmp } }, 'user.name\nDee\0').GIT_CONFIG_GLOBAL).isFile());
 });

@@ -72,8 +72,8 @@ Auto; new projects start with it on where it works). It is
 - **If it is on and can't run, no agent starts.** Nothing falls back to running without it.
 
 What it is not: a security boundary. Hooks, MCP servers and the agents' file tools don't run in it, a
-command can read files that aren't on the list above, a repository inside the project has no guard on its
-own hooks, and on Windows there are known ways around the network limits.
+command can read files that aren't on the list above, a repository a command makes inside the project has
+its own hooks and config, which `git status` in the project runs too once it is added, and on Windows there are known ways around the network limits.
 
 | | Needs |
 |---|---|

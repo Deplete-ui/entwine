@@ -67,14 +67,16 @@ function firstWord(s) {
   return { word, rest: s.slice(i) };
 }
 
-const START = ' { eval ';
+/** Where the command starts, on Windows and elsewhere. What comes before is Claude Code's own and always the same, so the first is it. */
+const START = / \{ eval | && eval /;
+const FILE = String.raw`(?:[^\s;'"]|'[^'\n]*'|"'")+`;
 /** What follows the command: Claude Code notes the folder it ended in, in a file (quoted when its path has a space, as a user's name may). */
-const END = /^(?: < \/dev\/null)?; \} && \{ (?:(?!eval )(?:[^'"\n]|'[^'\n]*'|"'"))*pwd -P >\| (?:[^\s;'"]|'[^'\n]*'|"'")+; \}$/;
+const END = new RegExp(String.raw`^(?: < /dev/null)?(?:; \} && \{ (?:(?!eval )(?:[^'"\n]|'[^'\n]*'|"'"))*pwd -P >\| ${FILE}; \}| && pwd -P >\| ${FILE})$`);
 
 /** The command inside a line Claude Code hands its shell, or null when the line isn't exactly in that form. */
 export function commandIn(script) {
-  const at = script.indexOf(START);
-  if (at < 0) return null;
-  const read = firstWord(script.slice(at + START.length));
+  const at = START.exec(script);
+  if (!at) return null;
+  const read = firstWord(script.slice(at.index + at[0].length));
   return read && END.test(read.rest) ? read.word : null;
 }

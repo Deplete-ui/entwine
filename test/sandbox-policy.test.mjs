@@ -124,3 +124,17 @@ test('a new repo in the project folder itself is known; one in a folder of its o
   for (const c of ['git init', 'git init -q -b main', 'git init .', 'npm init -y && git init', 'git clone https://github.com/a/b .']) assert.equal(startsRepo(c), true, c);
   for (const c of ['git init sub', 'git clone https://github.com/a/b', 'git clone https://github.com/a/b x', 'npm init', 'echo git init', 'git status']) assert.equal(startsRepo(c), false, c);
 });
+
+test('policy: what git would look for and not find is put there, harmless, so that a command never gets to', async () => {
+  const { base, main, grok } = repo(); const common = path.join(main, '.git');
+  fs.rmSync(path.join(common, 'hooks'), { recursive: true });
+  const p = sandboxPolicy({ cwd: grok, git: await gitDirs(grok), platform: 'linux', ...roots(base) });
+  for (const f of ['hooks', 'info', 'commondir']) { assert.ok(p.denyWrite.includes(path.join(common, f)), f); assert.ok(!p.watch.includes(path.join(common, f)), f); }
+  assert.deepEqual(fs.readdirSync(path.join(common, 'hooks')), []);
+  for (const at of [main, grok]) { // git takes it as it was
+    fs.writeFileSync(path.join(at, 'b.txt'), at); git(at, 'add', '.'); git(at, 'commit', '-qm', 'b'); assert.equal(git(at, 'status', '--porcelain'), '');
+    assert.equal((await gitDirs(at)).commonDir, common);
+  }
+  git(main, 'worktree', 'add', '-q', path.join(base, 'more'), '-b', 'more'); git(main, 'gc', '-q'); git(main, 'fsck');
+  const again = sandboxPolicy({ cwd: main, git: await gitDirs(main), platform: 'win32', ...roots(base) }); assert.ok(again.denyWrite.includes(path.join(common, 'commondir')));
+});

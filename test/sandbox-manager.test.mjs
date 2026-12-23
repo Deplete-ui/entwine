@@ -11,6 +11,7 @@ import { Budget } from '../src/budget.mjs';
 import { Workspace } from '../src/workspace.mjs';
 
 const script = (command) => `source x || true && { eval '${command.replaceAll("'", `'"'"'`)}' < /dev/null; } && { pwd -P >| /tmp/claude-1-cwd; }`;
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (f) => { for (let i = 0; i < 300; i++) { const v = f(); if (v) return v; await new Promise((r) => { setTimeout(r, 10); }); } throw new Error('waited too long'); };
 
 /** A manager with a stand-in sandbox and a Claude lane whose "Claude Code" is `play(api)`. */
@@ -101,6 +102,17 @@ test('sandbox: a yes covers the command in the project folder, not wherever the 
     const d = m.sandboxStart(key(), { script: script('git push'), cwd: s.folder }); await answer(m, 'allow'); said.push(await d);
   });
   await s.go(); assert.match(said[0].deny, /has to start in the project folder/); assert.equal(said[1].outside, true);
+});
+
+test('sandbox: after a cd, "../" may still be in the project, so the sandbox decides; a full path elsewhere is still for outside', async () => {
+  const said = [];
+  const s = setup(async ({ m, emit, key }) => {
+    fs.mkdirSync(path.join(s.folder, 'sub')); const sub = path.join(s.folder, 'sub');
+    bash(emit, '1', 'cd sub'); await m.sandboxStart(key(), { script: script('cd sub'), cwd: s.folder }); emit({ type: 'tool:result', toolUseId: '1', text: '' }); await wait(20);
+    said.push(await m.sandboxStart(key(), { script: script('node ../five.js'), cwd: sub }));
+    said.push((await m.sandboxStart(key(), { script: script('cp x /elsewhere/x'), cwd: sub })).deny);
+  });
+  await s.go(); assert.deepEqual(said[0], INSIDE); assert.match(said[1], /runs outside the sandbox/);
 });
 
 test('sandbox: git init in the project folder asks and runs outside; once there is a repo it is an ordinary command', async () => {
