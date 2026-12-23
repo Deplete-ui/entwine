@@ -95,7 +95,7 @@ export function whyNot({ folder, userHome, home, engineFiles = [] }) {
 function folderEnv(tmp, cache) {
   const at = (name) => path.join(cache, name);
   return {
-    TMP: tmp, TEMP: tmp, TMPDIR: tmp,
+    TMP: tmp, TEMP: tmp, TMPDIR: tmp, TMPPREFIX: path.join(tmp, 'zsh'), // the last: zsh keeps the text of a here document (<<EOF) there, in /tmp otherwise
     npm_config_cache: at('npm'), npm_package_config_node_gyp_devdir: at('node-gyp'), npm_config_userconfig: path.join(tmp, 'npmrc'), YARN_CACHE_FOLDER: at('yarn'), COREPACK_HOME: at('corepack'), BUN_INSTALL_CACHE_DIR: at('bun'), DENO_DIR: at('deno'),
     PIP_CACHE_DIR: at('pip'), UV_CACHE_DIR: at('uv'), CARGO_HOME: at('cargo'), GOCACHE: at('go-build'), GOMODCACHE: at('go-mod'), NUGET_PACKAGES: at('nuget'), GRADLE_USER_HOME: at('gradle'),
   };

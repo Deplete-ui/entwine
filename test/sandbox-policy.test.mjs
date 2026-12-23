@@ -75,6 +75,7 @@ test('policy: temp and caches point into entwine\'s folder, per project, and exi
   assert.notEqual(sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base), agent: 'claude' }).env.TMP, tmp, 'one for each');
   const cache = path.join(base, 'home', 'sandbox', 'cache', 'app');
   for (const k of ['TMP', 'TEMP', 'TMPDIR']) assert.equal(p.env[k], tmp);
+  assert.equal(p.env.TMPPREFIX, path.join(tmp, 'zsh'), 'zsh: here documents');
   assert.ok(p.env.npm_config_cache.startsWith(cache) && p.env.PIP_CACHE_DIR.startsWith(cache) && p.env.CARGO_HOME.startsWith(cache));
   assert.ok(p.env.npm_config_userconfig.startsWith(tmp), 'npm must not trip over a ~/.npmrc it may not read');
   assert.ok(fs.statSync(tmp).isDirectory() && fs.statSync(cache).isDirectory());
