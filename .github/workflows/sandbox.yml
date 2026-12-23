@@ -4,7 +4,7 @@ name: Sandbox
 # (no key, no cost). First from source, then with the packaged app running it as users have it.
 on:
   push:
-    branches: [main, sandbox-test]
+    branches: [main]
   pull_request:
 
 permissions:
