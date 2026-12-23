@@ -98,7 +98,7 @@ test('engine: the Windows setup installs, removes and says how it went', async (
 test("engine: the sandbox holds for the folder it was turned on for, not for one a link put in its place leads to", async () => {
   const { engine, folder } = made(ok); const sandbox = engine.sandbox; sandbox.helper = path.join(folder, '..', 'engine', 'helper.mjs');
   const { id } = engine.createProject({ name: 'p', folder }); await engine.setProjectSandbox({ project: id, on: true });
-  const run = () => { const p = engine.workspace.project(id); return sandbox.forRun({ cwd: p.folder, folder: p.folder, at: p.sandboxAt, project: id, task: 't' }); };
+  const run = () => { const p = engine.workspace.project(id); return sandbox.forRun({ cwd: p.folder, folder: p.folder, at: p.sandboxAt, project: id, agent: 'claude' }); };
   const box = await run(); assert.ok((await box.next()).policy.allowWrite.includes(fs.realpathSync.native(folder)));
   const theirs = path.join(folder, '..', 'theirs'); fs.mkdirSync(theirs); fs.rmdirSync(folder); fs.symlinkSync(theirs, folder, 'junction');
   await assert.rejects(run(), /leads somewhere else/);

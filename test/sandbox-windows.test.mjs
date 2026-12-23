@@ -37,3 +37,9 @@ test('windows: a folder an agent needs and Windows keeps closed is an error that
   await assert.rejects(s.open([at('q')]), (e) => e.message.includes(at('q')) && /profile_operation_in_progress/.test(e.message));
   shut = false; await s.open([at('q')]);
 });
+
+test('windows: folders that are gone are tidied, one change at a time, and a failure there stops nothing', async () => {
+  const { s, calls } = setup((v) => { if (v === 'tidy') throw err('in_use'); });
+  const [tidied] = await Promise.allSettled([s.tidy(), s.open([at('p')])]);
+  assert.equal(tidied.status, 'rejected'); assert.deepEqual(calls.map(([v]) => v), ['tidy', 'open']);
+});

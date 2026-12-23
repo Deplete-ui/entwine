@@ -503,7 +503,7 @@ export class AgentManager extends EventEmitter {
     const project = this.workspace.project(run.projectId);
     if (!project.sandbox) return null;
     if (!this.sandbox) throw new Error('This project\'s sandbox is on, but it comes with the desktop app. Nothing was run.');
-    run.box = await this.sandbox.forRun({ cwd: run.cwd, folder: project.folder, at: project.sandboxAt, project: run.projectId, task: `${run.threadId}-${run.agent}`, onFound: (blocked) => this.#noteBlocked(run, blocked) });
+    run.box = await this.sandbox.forRun({ cwd: run.cwd, folder: project.folder, at: project.sandboxAt, project: run.projectId, agent: run.agent, onFound: (blocked) => this.#noteBlocked(run, blocked) });
     return {
       claude: (opts) => run.box.claude(opts),
       /** For one command: `{ start }`, or null when the user allowed it outside. */

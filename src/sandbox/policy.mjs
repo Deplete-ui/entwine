@@ -102,14 +102,14 @@ function folderEnv(tmp, cache) {
 }
 
 /**
- * The lists for one agent's commands in `cwd`. `git`: from gitDirs. `project` and `task` name its
+ * The lists for one agent's commands in `cwd`. `git`: from gitDirs. `project` and `agent` name its
  * cache and temp folders under entwine's `home`. `hide`: more paths commands may not read.
  * `watch` (Windows and Linux): denied paths that don't exist yet. The engine there would put an empty
  * file in their place, so entwine looks for them itself (watch.mjs).
  */
-export function sandboxPolicy({ cwd, git, project, task, home, userHome, platform = process.platform, hide = [] }) {
+export function sandboxPolicy({ cwd, git, project, agent, home, userHome, platform = process.platform, hide = [] }) {
   const folder = fs.realpathSync.native(cwd);
-  const tmp = made(home, 'sandbox', 'tmp', createHash('sha256').update(`${project}/${task}`).digest('hex').slice(0, 10)); // short: programs put sockets in there, and a socket's path may have about 100 characters
+  const tmp = made(home, 'sandbox', 'tmp', createHash('sha256').update(`${project}/${agent}`).digest('hex').slice(0, 10)); // short: programs put sockets in there, and a socket's path may have about 100 characters
   const cache = made(home, 'sandbox', 'cache', project);
   const gits = git ? [...new Set([git.gitDir, git.commonDir])] : [];
   const pointer = path.join(folder, '.git');

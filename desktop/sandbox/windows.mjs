@@ -1,9 +1,10 @@
 // The sandbox's one-time setup on Windows, as a process of its own so the app never loads the engine.
-// argv: state | install | uninstall | open <JSON list of folders>. Prints one JSON line.
+// argv: state | install | uninstall | open <JSON list of folders> | tidy. Prints one JSON line.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkWindowsSandboxStatusAsync, grantWindowsProfileRead, installWindowsSandboxAsync, resolveSrtWin, uninstallWindowsSandbox, VENDORED_SRT_WIN_EXE } from '@anthropic-ai/sandbox-runtime';
+import { checkWindowsSandboxStatusAsync, getWindowsSandboxUserStatusAsync, grantWindowsProfileRead, installWindowsSandboxAsync, resolveSrtWin, uninstallWindowsSandbox, VENDORED_SRT_WIN_EXE } from '@anthropic-ai/sandbox-runtime';
 
 const [verb, list] = process.argv.slice(2);
 const srtWin = resolveSrtWin({ path: process.env.ENTWINE_SRT_WIN || VENDORED_SRT_WIN_EXE });
@@ -11,7 +12,16 @@ const srtWin = resolveSrtWin({ path: process.env.ENTWINE_SRT_WIN || VENDORED_SRT
 const HIDDEN = ['.npmrc', '.yarnrc.yml', '.pypirc', '.m2', '.gradle', 'pip', '.config\\pip', 'AppData\\Roaming\\pip', 'AppData\\Roaming\\NuGet', '.claude', '.claude.json'];
 const inProfile = (p) => { const rel = path.relative(os.homedir(), p); return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : null; };
 
+const FORGET_AT_ONCE = 50; // a command line has a limit
+/** Folders commands could change that are gone (an agent's branch, a deleted project): Windows keeps each on a list, and every command starts slower the longer it is. */
+async function tidy() {
+  const gone = ((await getWindowsSandboxUserStatusAsync({ srtWin })).persistentGrants?.roots ?? []).filter((p) => !fs.existsSync(p));
+  for (let i = 0; i < gone.length; i += FORGET_AT_ONCE) execFileSync(srtWin.exe, [...srtWin.prependArgs, 'acl', 'forget', '--json', ...gone.slice(i, i + FORGET_AT_ONCE)], { windowsHide: true, stdio: 'pipe' });
+  return gone.length;
+}
+
 const verbs = {
+  tidy,
   state: async () => checkWindowsSandboxStatusAsync({ srtWin }),
   install: async () => installWindowsSandboxAsync({ srtWin, allowLoopback: true, elevate: true }),
   uninstall: async () => uninstallWindowsSandbox({ srtWin, elevate: true }),

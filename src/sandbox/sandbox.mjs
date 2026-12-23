@@ -84,11 +84,12 @@ export class Sandbox {
       if (!state.installed) return this.#no(state.detail ?? 'not installed', REASONS.windows);
       for (const n of ['sandbox', 'worktrees']) fs.mkdirSync(path.join(this.home, n), { recursive: true });
       await this.windows.open([path.join(this.home, 'sandbox'), path.join(this.home, 'worktrees'), ...this.folders()], { each: true });
+      this.windows.tidy().catch((err) => this.log?.info('old sandbox folders were not tidied', { detail: err.message })); // nothing waits for it but the next change
     }
     const base = path.join(this.home, 'sandbox', 'check');
     fs.rmSync(base, { recursive: true, force: true });
     const [allowed, other] = ['allowed', 'other'].map((n) => { const d = path.join(base, n); fs.mkdirSync(d, { recursive: true }); return fs.realpathSync.native(d); });
-    const policy = sandboxPolicy({ cwd: allowed, git: null, project: 'check', task: 'check', home: this.home, userHome: this.userHome });
+    const policy = sandboxPolicy({ cwd: allowed, git: null, project: 'check', agent: 'check', home: this.home, userHome: this.userHome });
     const [yes, no] = [path.join(allowed, 'yes'), path.join(other, 'no')];
     const { child, result } = this.start({ helper: this.helper, srtWin: this.windows?.srtWin, policy, env: {}, ...selfTestLine(yes, no) });
     let said = '';
@@ -126,7 +127,7 @@ export class Sandbox {
    * `at`: where the project's folder really was when the sandbox was turned on.
    * `next()` gives what one command may do, as the folder is now; `watch` holds what they must not create.
    */
-  async forRun({ cwd, folder, at = null, project, task, hide = [], onFound }) {
+  async forRun({ cwd, folder, at = null, project, agent, hide = [], onFound }) {
     const { state, reason } = await this.stateOf({ folder, sandbox: true });
     if (state !== 'on') throw new Error(`This project's sandbox is on, but it can't run here: ${reason}. Nothing was run. You can turn it off for this project.`);
     if ((at && real(folder) !== at) || (cwd !== folder && fs.lstatSync(cwd).isSymbolicLink())) throw new Error(`This project's folder now leads somewhere else (${real(cwd)}), not where it did when the sandbox was turned on. Nothing was run. If you moved it yourself, turn the sandbox off and on again.`);
@@ -135,7 +136,7 @@ export class Sandbox {
     const watch = new Watch({ onFound });
     const next = async () => {
       watch.check(); // a command that was killed may have left something: it must not count as the user's
-      const policy = sandboxPolicy({ cwd, git: await gitDirs(cwd), project, task, home: this.home, userHome: this.userHome, hide });
+      const policy = sandboxPolicy({ cwd, git: await gitDirs(cwd), project, agent, home: this.home, userHome: this.userHome, hide });
       if (this.windows) await this.windows.open([...policy.allowWrite]);
       const env = sandboxEnv(policy, settings);
       return { policy, env, start: (how) => this.#started(watch, policy, this.start({ ...shared, policy, env, ...how })) };

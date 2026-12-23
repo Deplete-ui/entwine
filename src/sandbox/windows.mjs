@@ -75,6 +75,13 @@ export class WindowsSetup {
     }
   }
 
+  /** Drop what is left of folders that are gone. Resolves with how many. */
+  tidy() {
+    const next = this.#last.then(() => this.run(this.script, this.srtWin, ['tidy']));
+    this.#last = next.catch(() => {});
+    return next;
+  }
+
   /** Windows asks the user for permission. Throws when they say no. */
   async install() { await this.#change('install'); }
   async uninstall() { await this.#change('uninstall'); }

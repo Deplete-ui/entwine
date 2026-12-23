@@ -57,6 +57,7 @@ before(async () => {
 after(async () => {
   if (!ON) return;
   await srv?.close(); await xai?.close(); anthropic?.close();
+  if (WIN) for (const e of fs.readdirSync(BASE, { recursive: true, withFileTypes: true })) if (e.isFile()) fs.chmodSync(path.join(e.parentPath, e.name), 0o666); // Electron's Node can't delete git's read-only files
   fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 

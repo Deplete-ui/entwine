@@ -80,6 +80,6 @@ export class UndoStore {
     const runs = fs.readdirSync(this.dir, { withFileTypes: true }).filter((d) => d.isDirectory() && RUN_ID.test(d.name))
       .map((d) => ({ dir: path.join(this.dir, d.name), at: fs.statSync(path.join(this.dir, d.name)).mtimeMs }))
       .sort((a, b) => b.at - a.at);
-    for (const r of runs.slice(KEEP_RUNS)) fs.rmSync(r.dir, { recursive: true, force: true });
+    for (const r of runs.slice(KEEP_RUNS)) try { fs.rmSync(r.dir, { recursive: true, force: true }); } catch { /* the copy of a read-only file, on Windows: it stays, and the edit goes on */ }
   }
 }

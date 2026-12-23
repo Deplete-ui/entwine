@@ -80,5 +80,6 @@ jobs:
       - name: Taking the Windows setup off again
         if: runner.os == 'Windows'
         run: |
-          node desktop/sandbox/windows.mjs uninstall | grep '^{"ok":true'
+          node desktop/sandbox/windows.mjs uninstall | tee removed.txt
+          grep -q '^{"ok":true' removed.txt
           node desktop/sandbox/windows.mjs state | grep '"provisioned":false'

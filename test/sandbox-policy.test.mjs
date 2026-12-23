@@ -15,7 +15,7 @@ function repo() {
   const [grok, claude] = ['grok', 'claude'].map((n) => { const wt = path.join(base, 'wt', n); git(main, 'worktree', 'add', '-q', wt, '-b', n); return real(wt); });
   return { base, main, grok, claude };
 }
-const roots = (base) => ({ home: path.join(base, 'home'), userHome: path.join(base, 'user'), project: 'app', task: 't1-grok' });
+const roots = (base) => ({ home: path.join(base, 'home'), userHome: path.join(base, 'user'), project: 'app', agent: 'grok' });
 const paths = (list) => list.map((e) => e.path ?? e);
 
 test('policy: a worktree may write its folder, its git dir and the common one, never their hooks or config', async () => {
@@ -72,7 +72,7 @@ test('policy: temp and caches point into entwine\'s folder, per project, and exi
   const base = scratch(); const cwd = path.join(base, 'p'); fs.mkdirSync(cwd);
   const p = sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base) });
   const tmp = p.env.TMP; assert.equal(path.dirname(tmp), path.join(base, 'home', 'sandbox', 'tmp')); assert.equal(path.basename(tmp).length, 10);
-  assert.notEqual(sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base), task: 't2-grok' }).env.TMP, tmp, 'one for each');
+  assert.notEqual(sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base), agent: 'claude' }).env.TMP, tmp, 'one for each');
   const cache = path.join(base, 'home', 'sandbox', 'cache', 'app');
   for (const k of ['TMP', 'TEMP', 'TMPDIR']) assert.equal(p.env[k], tmp);
   assert.ok(p.env.npm_config_cache.startsWith(cache) && p.env.PIP_CACHE_DIR.startsWith(cache) && p.env.CARGO_HOME.startsWith(cache));

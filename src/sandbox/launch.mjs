@@ -1,6 +1,7 @@
 // Starting sandboxed commands. The engine itself is desktop/sandbox/helper.mjs, a process per
 // command; this side only knows how to ask it, so the core needs no package.
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { commandEnv } from '../agents/command.mjs';
@@ -38,8 +39,12 @@ export function gitConfigText(list) {
 /** The environment a sandboxed command gets on top of the policy's: the user's git settings (from globalGit) in a file it can read, no sign-in prompts. */
 export function sandboxEnv(policy, settings, env = process.env, platform = process.platform) {
   const file = path.join(policy.env.TMP, 'gitconfig');
-  fs.rmSync(file, { recursive: true, force: true }); // commands may write in this folder: never through a link one left here
-  fs.writeFileSync(file, gitConfigText(settings), { flag: 'wx' });
+  const fresh = `${file}-${randomBytes(6).toString('hex')}`;
+  fs.writeFileSync(fresh, gitConfigText(settings), { flag: 'wx' });
+  try { fs.renameSync(fresh, file); } catch { // commands may write in this folder. A link one left there is replaced, never followed; a folder has to go first
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.renameSync(fresh, file);
+  }
   const tools = platform === 'win32' ? Object.fromEntries(TOOL_ENV.filter((k) => env[k]).map((k) => [k, env[k]])) : {};
   return { ...tools, ...NO_PROMPTS, GIT_CONFIG_GLOBAL: file };
 }
