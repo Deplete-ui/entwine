@@ -42,7 +42,6 @@ const NO_BRANCH = {
   untracked: "Git doesn't track this project folder (it is new or ignored), so the agents take turns in it directly. Commit it to give each agent its own branch.",
 };
 const REASON_CAP = 500;
-const BLOCKED_MAX = 20;
 const STEP_MAX = 140;
 const ACTIVITY_LIMIT = 50;
 const LIVE_FIRST = { waiting: 0, running: 1, queued: 2 }; // then everything else, newest first
@@ -566,9 +565,9 @@ export class AgentManager extends EventEmitter {
     return { behavior };
   }
 
-  sandboxDone(agentKey, { blocked, pid } = {}) {
+  sandboxDone(agentKey, { pid } = {}) {
     const run = this.#runs.get(agentKey);
-    const list = [...(Array.isArray(blocked) ? blocked : []).slice(0, BLOCKED_MAX).map((b) => ({ kind: String(b?.kind), target: String(b?.target).slice(0, REASON_CAP) })), ...(run?.box?.watch.release(pid) ?? [])];
+    const list = run?.box?.watch.release(pid) ?? [];
     if (!run?.box || !list.length) return {};
     this.#noteBlocked(run, list);
     return { note: blockedNote(list) };

@@ -49,7 +49,7 @@ const nodeEnv = (env) => ({ ...commandEnv(env), ...(process.versions.electron ? 
 /**
  * Start one command. `child` is the helper: its stdout and stderr are the command's. `started`
  * settles when the command itself runs (it may wait its turn first) or never will; `result` with
- * `{ error }` when it did not run, else `{ blocked: [{ kind, target }] }`. `ask(host)` answers for a website not on the list;
+ * `{ error }` when it did not run, else `{}`. `ask(host)` answers for a website not on the list;
  * `waiting(on)` says when the command waits for that answer.
  */
 export function startSandboxed({ helper, srtWin = null, policy, env, line, shell, ask = () => false, waiting = () => {}, spawnFn = spawn }) {
@@ -68,7 +68,7 @@ export function startSandboxed({ helper, srtWin = null, policy, env, line, shell
   });
   child.on('error', () => start());
   const ended = new Promise((resolve) => {
-    child.on('close', () => { start(); resolve(result?.error ? { error: result.error } : result ? { blocked: result.blocked ?? [] } : { error: 'it stopped before it could say how the command ended' }); });
+    child.on('close', () => { start(); resolve(result?.error ? { error: result.error } : result ? {} : { error: 'it stopped before it could say how the command ended' }); });
     child.on('error', (err) => resolve({ error: err.message }));
   });
   if (child.connected) child.send({ type: 'request', request: { policy, env, srtWin, line, shell } }, () => {});

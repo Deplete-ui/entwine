@@ -2,6 +2,7 @@
 // a small script every command goes through, after Claude Code's own permission rules read the
 // original. Hooks and MCP servers start through it too, and pass; commands go to the sandbox.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const q = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -36,7 +37,7 @@ printf '%s' "$1" | ELECTRON_RUN_AS_NODE=1 ${q(slashes(node))} ${q(slashes(helper
 export function claudeSandbox({ dir, node = process.execPath, helper, policy, srtWin = null, hub }) {
   const file = path.join(dir, 'sandbox.json');
   const wrapper = path.join(dir, 'shell');
-  fs.writeFileSync(file, JSON.stringify({ hub, srtWin }), { mode: 0o600 }); // what each command may do, the hub says as it starts
+  fs.writeFileSync(file, JSON.stringify({ hub, srtWin, tmp: os.tmpdir() }), { mode: 0o600 }); // what each command may do, the hub says as it starts
   fs.writeFileSync(wrapper, wrapperText({ node, helper, file }), { mode: 0o700 });
   const { TMP, TEMP, TMPDIR } = policy.env;
   const vars = {

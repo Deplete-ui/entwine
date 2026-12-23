@@ -106,7 +106,7 @@ export class Sandbox {
   /** A command entwine started itself: what it wasn't to create is taken away when it ends, however it ends. */
   #started(watch, policy, run) {
     watch.during(run.child.pid, policy);
-    return { ...run, result: run.result.then((r) => ({ ...r, blocked: [...(r.blocked ?? []), ...watch.release(run.child.pid)] })) };
+    return { ...run, result: run.result.then((r) => ({ ...r, blocked: watch.release(run.child.pid) })) };
   }
 
   /** Why `folder` can't have it, whatever this computer can do; or null. */

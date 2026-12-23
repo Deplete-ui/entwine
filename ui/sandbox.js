@@ -31,10 +31,9 @@ export const windowsSetupHtml = () => `<ul>${WINDOWS_SETUP.map((t) => `<li>${esc
 /** On a card whose command would run outside the sandbox once allowed. */
 export const outsideHtml = (outside) => (outside ? '<div class="why outside">If you allow it, this command runs <b>outside the sandbox</b>, with your account\'s full access.</div>' : '');
 
-const KIND = { write: 'changing', read: 'reading' };
-/** What the sandbox kept a command from doing, as far as the system says. */
+/** What the sandbox kept a command from putting in the project, and where it went. */
 export function blockedHtml(e, { folder } = {}) {
   const near = (p) => { const t = String(p ?? ''); return folder && t.startsWith(folder) ? t.slice(folder.length).replace(/^[\\/]/, '') : t; };
-  const items = (e.meta?.blocked ?? []).map((b) => `${KIND[b.kind] ?? 'reaching'} <code>${esc(near(b.target))}</code>${b.aside ? ` (what it wrote is now <code>${esc(near(b.aside))}</code>)` : b.left ? ' (it could not be moved away: delete it)' : ''}`);
-  return items.length ? `<div class="small">The sandbox stopped a command from ${items.join(', ')}.</div>` : '';
+  const items = (e.meta?.blocked ?? []).map((b) => `<code>${esc(near(b.target))}</code> ${b.aside ? `(what it wrote is now <code>${esc(near(b.aside))}</code>)` : '(it could not be moved away: delete it)'}`);
+  return items.length ? `<div class="small">The sandbox stopped a command from changing ${items.join(', ')}.</div>` : '';
 }

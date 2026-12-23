@@ -16,7 +16,7 @@ test('watch: a file that must not appear is set aside while the command still ru
   fs.mkdirSync(path.dirname(file)); fs.writeFileSync(file, '{}');
   await until(() => !fs.existsSync(file));
   assert.deepEqual(names(path.dirname(file)), ['settings.local.json.blocked-N']);
-  const [b] = w.release(1); assert.equal(b.kind, 'write'); assert.equal(b.target, file); assert.ok(fs.existsSync(b.aside));
+  const [b] = w.release(1); assert.equal(b.target, file); assert.ok(fs.existsSync(b.aside));
   w.close();
 });
 

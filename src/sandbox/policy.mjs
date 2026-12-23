@@ -1,6 +1,7 @@
 // What a sandboxed command may change, read and reach. Pure lists: the engine that enforces them is
 // in the desktop app (desktop/sandbox/), and nothing here runs a command but gitDirs.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { commandEnv } from '../agents/command.mjs';
@@ -85,7 +86,7 @@ function folderEnv(tmp, cache) {
   const at = (name) => path.join(cache, name);
   return {
     TMP: tmp, TEMP: tmp, TMPDIR: tmp,
-    npm_config_cache: at('npm'), npm_config_devdir: at('node-gyp'), npm_config_userconfig: path.join(tmp, 'npmrc'), YARN_CACHE_FOLDER: at('yarn'), COREPACK_HOME: at('corepack'), BUN_INSTALL_CACHE_DIR: at('bun'), DENO_DIR: at('deno'),
+    npm_config_cache: at('npm'), npm_package_config_node_gyp_devdir: at('node-gyp'), npm_config_userconfig: path.join(tmp, 'npmrc'), YARN_CACHE_FOLDER: at('yarn'), COREPACK_HOME: at('corepack'), BUN_INSTALL_CACHE_DIR: at('bun'), DENO_DIR: at('deno'),
     PIP_CACHE_DIR: at('pip'), UV_CACHE_DIR: at('uv'), CARGO_HOME: at('cargo'), GOCACHE: at('go-build'), GOMODCACHE: at('go-mod'), NUGET_PACKAGES: at('nuget'), GRADLE_USER_HOME: at('gradle'),
   };
 }
@@ -98,7 +99,7 @@ function folderEnv(tmp, cache) {
  */
 export function sandboxPolicy({ cwd, git, project, task, home, userHome, platform = process.platform, hide = [] }) {
   const folder = fs.realpathSync.native(cwd);
-  const tmp = made(home, 'sandbox', 'tmp', project, task);
+  const tmp = made(home, 'sandbox', 'tmp', createHash('sha256').update(`${project}/${task}`).digest('hex').slice(0, 10)); // short: programs put sockets in there, and a socket's path may have about 100 characters
   const cache = made(home, 'sandbox', 'cache', project);
   const gits = git ? [...new Set([git.gitDir, git.commonDir])] : [];
   const pointer = path.join(folder, '.git');

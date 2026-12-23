@@ -120,10 +120,10 @@ test('sandbox: Stop works while the sandbox is still being made ready, and no ag
 });
 
 test('sandbox: what a killed command left is set aside before the run ends, and in the thread; a file tool\'s file is let be', async () => {
-  const calls = []; const watch = { during: (pid) => calls.push(['during', pid]), release: (pid) => { calls.push(['release', pid]); return [{ kind: 'write', target: '/p/.mcp.json', aside: '/p/.mcp.json.b' }]; }, forget: (f) => calls.push(['forget', path.basename(f)]), close: () => [{ kind: 'write', target: '/p/.claude', aside: '/p/.claude.b' }] };
+  const calls = []; const watch = { during: (pid) => calls.push(['during', pid]), release: (pid) => { calls.push(['release', pid]); return [{ target: '/p/.mcp.json', aside: '/p/.mcp.json.b' }]; }, forget: (f) => calls.push(['forget', path.basename(f)]), close: () => [{ target: '/p/.claude', aside: '/p/.claude.b' }] };
   let note;
   const s = setup(async ({ m, key }) => {
-    await m.sandboxStart(key(), { script: script('ls'), pid: 7 }); ({ note } = m.sandboxDone(key(), { pid: 7, blocked: [] }));
+    await m.sandboxStart(key(), { script: script('ls'), pid: 7 }); ({ note } = m.sandboxDone(key(), { pid: 7 }));
     const d = m.approve(key(), { tool_name: 'Write', input: { file_path: path.join(s.folder, '.mcp.json'), content: '{}' } }); await answer(m, 'allow'); await d;
   }, { watch });
   const events = await s.go();
@@ -172,14 +172,6 @@ test('sandbox: that holds for a command that failed too, and one that did report
   assert.equal(types(await ok.go(), 'agent:status').at(-1).status, 'idle');
 });
 
-test('sandbox: what it blocked is in the thread, and told to the agent', async () => {
-  let note;
-  const s = setup(async ({ m, key }) => { ({ note } = m.sandboxDone(key(), { blocked: [{ kind: 'write', target: '/x/.git/hooks/pre-commit' }] })); });
-  const events = await s.go();
-  assert.deepEqual(types(events, 'sandbox:blocked')[0].blocked, [{ kind: 'write', target: '/x/.git/hooks/pre-commit' }]);
-  assert.match(note, /stopped this command from changing \/x\/\.git\/hooks\/pre-commit/);
-});
-
 /** A stand-in for the helper process. */
 function fakeStart({ result, output = '', code = 0, started = Promise.resolve(), stay = false }) {
   const asked = [];
@@ -201,8 +193,8 @@ test('command: when the sandbox fails nothing runs and it says why; what it bloc
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nr-'));
   const r = await runCommand({ cwd, command: 'echo x > ran.txt', sandbox: fakeStart({ result: { error: 'no engine' }, code: 126 }) });
   assert.match(r.text, /the sandbox could not start, so this command did not run: no engine/); assert.equal(r.isError, true); assert.deepEqual(fs.readdirSync(cwd), []);
-  const b = await runCommand({ cwd, command: 'x', sandbox: fakeStart({ result: { blocked: [{ kind: 'write', target: '/etc/x' }] }, code: 1 }) });
-  assert.match(b.text, /stopped this command from changing \/etc\/x\]\n\[exit code 1\]/);
+  const b = await runCommand({ cwd, command: 'x', sandbox: fakeStart({ result: { blocked: [{ target: '/p/.idea', aside: '/p/.idea.b' }] }, code: 1 }) });
+  assert.match(b.text, /stopped this command from changing \/p\/\.idea \(now \/p\/\.idea\.b\)\]\n\[exit code 1\]/);
 });
 
 test("command: the clock doesn't run while it waits its turn or for the user", async () => {

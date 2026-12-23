@@ -13,7 +13,6 @@ import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 const NOT_RUN = 126; // the shell's own code for "found, but could not be run"
 const BUSY_RETRY_MS = 400;
 const BUSY_FOR_MS = 10 * 60_000; // Windows has ports for five commands at once: later ones wait their turn
-const SETTLE_MS = 150; // macOS reports what it blocked through the system log, a moment later
 const WIN = process.platform === 'win32';
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
@@ -42,7 +41,8 @@ const posixShell = (script) => {
 
 /** Claude Code started this process, through the wrapper. */
 function httpLink(file, gitFolder) {
-  const { hub, srtWin } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { hub, srtWin, tmp } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!WIN) process.env.TMPDIR = tmp; // Claude Code's is the command's own: the engine's sockets don't belong there, and a socket's path has to be short
   /** Waits as long as the user takes: node:http has no headers timeout (fetch does, 300 s). */
   const post = (body) => new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
@@ -67,8 +67,8 @@ function httpLink(file, gitFolder) {
     start: () => post({ hook: 'sandbox_start', script, pid: process.pid, cwd: process.cwd() }),
     ask: async (host) => (await post({ hook: 'sandbox_host', script, host })).behavior === 'allow',
     started: () => {},
-    done: async (result) => {
-      const { note } = await post({ hook: 'sandbox_done', pid: process.pid, blocked: result.blocked ?? [] }).catch(() => ({}));
+    done: async () => {
+      const { note } = await post({ hook: 'sandbox_done', pid: process.pid }).catch(() => ({}));
       if (note) process.stderr.write(`\n${note}\n`);
     },
   };
@@ -91,7 +91,7 @@ async function engage(request, ask) {
   const until = Date.now() + BUSY_FOR_MS;
   for (;;) {
     try {
-      await SandboxManager.initialize(engineConfig(request), onHost, true);
+      await SandboxManager.initialize(engineConfig(request), onHost);
       return;
     } catch (err) {
       await SandboxManager.reset().catch(() => {});
@@ -125,13 +125,6 @@ function pin(paths) {
   return () => open.forEach((h) => h.closeSync());
 }
 
-/** "deny file-write-create /path" and the like, from the engine's log of one command. */
-function refusals(commandId) {
-  const found = (SandboxManager.getViolationsForCommand?.(commandId) ?? []).map((v) => /\b(file-(write|read)[\w-]*|network[\w-]*)\s+(.+)$/.exec(String(v.line ?? v))).filter(Boolean)
-    .map((m) => ({ kind: m[2] ?? 'network', target: m[3].trim() }));
-  return [...new Map(found.map((b) => [`${b.kind} ${b.target}`, b])).values()].slice(0, 20);
-}
-
 async function runSandboxed(request, link) {
   const { policy, cwd = policy.cwd } = request;
   if (policy.allowWrite.some((dir) => within(dir, import.meta.filename))) throw new Error("the sandbox's own files are in a folder this command may change");
@@ -141,20 +134,17 @@ async function runSandboxed(request, link) {
   process.chdir(policy.env.TMPDIR);
   await engage(request, link.ask);
   const { line, shell, file } = shellFor(request);
-  const commandId = randomBytes(18).toString('base64url');
   const extra = { ...policy.env, ...request.env };
-  const { argv, env } = await SandboxManager.wrapWithSandboxArgv(line, shell, undefined, undefined, cwd, { commandId, commandText: 'command' });
+  const { argv, env } = await SandboxManager.wrapWithSandboxArgv(line, shell, undefined, undefined, cwd);
   if (WIN) argv.splice(argv.indexOf('--'), 0, ...Object.entries(extra).flatMap(([k, v]) => ['--env', `${k}=${v}`])); // the command gets an environment of its own there
   const unpin = WIN ? pin(policy.denyWrite) : () => {};
   link.started();
   const code = await finished(spawn(argv[0], argv.slice(1), { cwd, env: childEnv(env, WIN ? {} : extra), shell: false, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] }));
   unpin();
   if (file) fs.rmSync(file, { force: true });
-  if (process.platform === 'darwin') await sleep(SETTLE_MS);
-  const blocked = refusals(commandId);
   SandboxManager.cleanupAfterCommand?.();
   await SandboxManager.reset().catch(() => {});
-  return { code, blocked };
+  return { code };
 }
 
 async function main() {

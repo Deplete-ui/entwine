@@ -57,18 +57,18 @@ export class Watch {
       if (!at) continue;
       const aside = `${at}.blocked-${Date.now()}`;
       try { fs.renameSync(at, aside); } catch { continue; } // still held open: tried again, and at the latest when the command is over
-      c.found = [...c.found, { kind: 'write', target: at, aside }];
+      c.found = [...c.found, { target: at, aside }];
     }
   }
 
-  /** The command is over: `[{ kind, target, aside }]`, without `aside` where the file could not be moved (`left`). */
+  /** The command is over: `[{ target, aside }]`, without `aside` where the file could not be moved (`left`). */
   release(pid) {
     const c = this.#commands.get(pid);
     if (!c) return [];
     this.#look(c);
     this.#commands.delete(pid);
     if (!this.#commands.size) { clearInterval(this.#timer); this.#timer = null; }
-    const left = [...c.files].map((f) => appeared(f, c.roots)).filter(Boolean).map((target) => ({ kind: 'write', target, left: true }));
+    const left = [...c.files].map((f) => appeared(f, c.roots)).filter(Boolean).map((target) => ({ target, left: true }));
     return [...c.found, ...left];
   }
 

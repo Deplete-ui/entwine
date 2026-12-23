@@ -50,7 +50,7 @@ export function commandEnv(env = process.env) {
 export const OUTSIDE_ENV = { ...(process.platform === 'win32' ? { [ONLY_FROM_PATH]: '1' } : {}), GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.bareRepository', GIT_CONFIG_VALUE_0: 'explicit' };
 
 /** What the agent is told when the sandbox stopped part of its command. */
-export const blockedNote = (blocked) => `[entwine's sandbox stopped this command from ${blocked.map(({ kind, target, aside, left }) => `${{ write: 'changing', read: 'reading' }[kind] ?? 'reaching'} ${target}${aside ? ` (now ${aside})` : left ? ' (it could not be moved away: delete it)' : ''}`).join(', ')}]`;
+export const blockedNote = (blocked) => `[entwine's sandbox stopped this command from changing ${blocked.map(({ target, aside }) => `${target} ${aside ? `(now ${aside})` : '(it could not be moved away: delete it)'}`).join(', ')}]`;
 
 const kb = (n) => `${Math.round(n / 1024)} KB`;
 const MB = 1024 * 1024;

@@ -52,8 +52,8 @@ test('cards: a website shows its name and the whole command; a command that leav
 });
 
 test('thread: what was blocked, with paths as the user knows them and where a set-aside file went', () => {
-  const html = blockedHtml({ meta: { blocked: [{ kind: 'write', target: '/p/.mcp.json', aside: '/p/.mcp.json.blocked-1' }, { kind: 'network', target: 'x<y' }] } }, { folder: '/p' });
-  assert.match(html, /changing <code>\.mcp\.json<\/code> \(what it wrote is now <code>\.mcp\.json\.blocked-1<\/code>\), reaching <code>x&lt;y<\/code>/);
+  const html = blockedHtml({ meta: { blocked: [{ target: '/p/.mcp.json', aside: '/p/.mcp.json.blocked-1' }, { target: 'x<y', left: true }] } }, { folder: '/p' });
+  assert.match(html, /changing <code>\.mcp\.json<\/code> \(what it wrote is now <code>\.mcp\.json\.blocked-1<\/code>\), <code>x&lt;y<\/code> \(it could not be moved away: delete it\)/);
   assert.equal(blockedHtml({ meta: {} }), '');
 });
 

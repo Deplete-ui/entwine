@@ -71,7 +71,9 @@ test('policy: on Windows and Linux only files that exist are denied (srt would c
 test('policy: temp and caches point into entwine\'s folder, per project, and exist', () => {
   const base = scratch(); const cwd = path.join(base, 'p'); fs.mkdirSync(cwd);
   const p = sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base) });
-  const tmp = path.join(base, 'home', 'sandbox', 'tmp', 'app', 't1-grok'); const cache = path.join(base, 'home', 'sandbox', 'cache', 'app');
+  const tmp = p.env.TMP; assert.equal(path.dirname(tmp), path.join(base, 'home', 'sandbox', 'tmp')); assert.equal(path.basename(tmp).length, 10);
+  assert.notEqual(sandboxPolicy({ cwd, git: null, platform: 'linux', ...roots(base), task: 't2-grok' }).env.TMP, tmp, 'one for each');
+  const cache = path.join(base, 'home', 'sandbox', 'cache', 'app');
   for (const k of ['TMP', 'TEMP', 'TMPDIR']) assert.equal(p.env[k], tmp);
   assert.ok(p.env.npm_config_cache.startsWith(cache) && p.env.PIP_CACHE_DIR.startsWith(cache) && p.env.CARGO_HOME.startsWith(cache));
   assert.ok(p.env.npm_config_userconfig.startsWith(tmp), 'npm must not trip over a ~/.npmrc it may not read');

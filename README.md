@@ -67,19 +67,29 @@ Auto; new projects start with it on where it works). It is
   writes fail. Git hooks, git config, and editor and agent settings in the project can't be changed.
 - **Saved logins** (SSH, cloud, npm, GitHub and the like) and entwine's own data can't be read.
 - **Websites:** the usual package sites and GitHub work. Any other asks you once, or always for that site.
-- **Outside, after you say yes:** a command that needs your sign-in (`git push`, `gh`, `npm publish`) or
-  another folder. The card says so, and one yes covers one run.
+- **Outside, after you say yes:** a command that needs your sign-in (`git push`, `gh`, `npm publish`),
+  another folder, or `git init` in the project folder. The card says so, and one yes covers one run.
 - **If it is on and can't run, no agent starts.** Nothing falls back to running without it.
 
 What it is not: a security boundary. Hooks, MCP servers and the agents' file tools don't run in it, a
-command can read files that aren't on the list above, and on Windows there are known ways around the
-network limits.
+command can read files that aren't on the list above, a repository inside the project has no guard on its
+own hooks, and on Windows there are known ways around the network limits.
 
 | | Needs |
 |---|---|
 | Windows | A one-time setup from the app, with your permission: a local account commands run as, and firewall rules for it. *Settings* removes it. Programs that use Windows' own TLS (`Invoke-WebRequest`, NuGet, cargo) can't reach the network inside, and Claude has to split commands longer than about 6,000 characters. |
 | macOS | Nothing |
-| Linux | `sudo apt install bubblewrap socat ripgrep`. Ubuntu 24.04 and later also keep apps from starting one: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (it lasts until a restart, and loosens that rule for every app). A server started inside can't be opened in your browser. |
+| Linux | `sudo apt install bubblewrap socat ripgrep`. Newer Ubuntu also keeps apps from starting one: see below. A server started inside can't be opened in your browser. |
+
+**Ubuntu 24.04 and later** limit what a program without root may set up, and that stops the sandbox. These
+lift the limit for every program, not only entwine, so it is your call. The first lasts until a restart;
+the other two are only for versions that have that file (`-R` takes it out now, the link keeps it out):
+
+```sh
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+```
 
 ## Terminal
 

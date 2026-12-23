@@ -80,6 +80,11 @@ test('git settings: who the user is and line endings go in; signing, sign-ins an
   assert.deepEqual(back, ['user.name=Dee "É"', 'user.email=d@d', 'core.autocrlf=true', 'filter.lfs.process=git-lfs filter-process', 'alias.st=status']);
 });
 
+test('start: the engine keeps its own files in the system temp folder, wherever the command has its own', () => {
+  const { made } = wrapped(); const { tmp } = JSON.parse(fs.readFileSync(path.join(path.dirname(made.env.CLAUDE_CODE_SHELL_PREFIX), 'sandbox.json'), 'utf8'));
+  assert.equal(tmp, os.tmpdir()); assert.notEqual(tmp, made.env.TMPDIR);
+});
+
 test('git settings: written to a file of their own, never through a link a command left', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gl-')); const theirs = path.join(dir, 'theirs'); fs.writeFileSync(theirs, 'keep');
   const tmp = path.join(dir, 't'); fs.mkdirSync(tmp);
