@@ -70,6 +70,8 @@ jobs:
           esac | tee smoke.txt
           grep -q "^sandbox: works$" smoke.txt
       - name: Every check again with the packaged app (and zsh, the Mac's own shell)
+        env:
+          ENTWINE_LIVE_KEEP: '1' # the projects stay, as a user's do when the setup is taken off
         run: |
           case "$RUNNER_OS" in
             Windows) app=desktop/dist/win-unpacked/entwine.exe; res=desktop/dist/win-unpacked/resources ;;
