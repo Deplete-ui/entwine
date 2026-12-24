@@ -1,8 +1,60 @@
+<img src="docs/images/banner.png" width="100%" alt="entwine: Claude and Grok work as a team in your project folder. The app shows both answering one question, and an approval card for a command that can delete files.">
+
 # entwine
 
-Claude and Grok as **teammates** in your project folders. Ask either one, ask both, let them
-collaborate, debate, review each other, or hand off work. Neither ranks above the other.
-A desktop app (Windows, macOS, Linux) and a terminal, on one engine with zero runtime dependencies (the desktop app adds the sandbox's).
+**Ask once, and Claude and Grok both work on it.** They answer without seeing each other, check each
+other's reasoning, and hand you one answer that says where they agree and where they don't. They can
+do the work too: edit files and run tests in your project folder, and stop to ask before anything
+risky.
+
+A desktop app for Windows, macOS and Linux, and a terminal command. Free and open source; you pay only
+for the models.
+
+**[Download the beta](https://github.com/Deplete-ui/entwine/releases)** ·
+[What you need](#what-you-need) · [Known rough edges](#known-rough-edges)
+
+## What it fixes
+
+| Without entwine | With entwine |
+|---|---|
+| **You carry messages between two chats.** You paste Claude's answer into Grok, ask "is this right?", and paste the reply back. | **They talk to each other.** Press *Collaborate* and ask "One repo, or one per service?" You get one answer, with each point marked *both*, *claude only* or *grok only*. |
+| **One model sounds sure, and nobody argues.** It says "split it into services", and you find out months later that it was wrong. | **The first round is blind.** When both say "one repo" without seeing each other, that means more. What they still dispute is listed, not smoothed over. |
+| **You approve everything, or nothing.** Either you click yes to every `npm test`, or you let the agent loose and hope. | **Only the risky step asks.** Edits and `npm test` just run. `rm -rf dist` stops and says "Asking because it can delete files." |
+| **Every switch starts from zero.** You explain the project to the second agent all over again. | **They share the thread.** Switch on "When Claude finishes, Grok reviews", and Grok gets the conversation and the changes. |
+| **The bill is a surprise.** An agent works on a long task, and you see the cost afterwards. | **You set a cap.** entwine stops before a round that would cross it ($5 is suggested). Grok can run on your own Grok plan, with nothing billed per use. |
+
+## See it
+
+**One question, one merged answer.** Each point shows who made it, and what is still open.
+
+<img src="docs/images/joint.png" width="640" alt="A joint answer with the sections Agreed, Open questions, Plan and Still contested. Each point is marked both, claude only or grok only.">
+
+**One task.** The edit and the tests ran by themselves. The delete is waiting for a yes.
+
+<img src="docs/images/task.png" width="640" alt="A task thread: Claude edits src/cart.js, runs npm test, then an approval card asks before rm -rf dist.">
+
+<sub>The real app with example conversations written for these pictures.</sub>
+
+## Known rough edges
+
+This is a beta. What to expect:
+
+- **Windows and macOS warn you on first start,** because the builds aren't code-signed yet. On Windows it
+  says "Windows protected your PC": choose *More info*, then *Run anyway*.
+- **Claude needs an API key, billed per use.** A Claude Pro or Max login won't work: Anthropic doesn't
+  allow it in other people's apps.
+- **Auto can miss something.** It reads a command and judges it, and a script can do more than its name
+  says. Keep your work in git, and turn on the sandbox for more protection.
+- **Undo covers edits, not commands.** If you allow `rm -rf dist`, Undo won't bring `dist` back.
+- **The sandbox takes some setup on Windows and Linux.** Inside it on Windows, a few tools can't reach the
+  network, such as `cargo` and `Invoke-WebRequest`.
+- **The merged answer matches points by their words.** If the two put the same idea very differently, you may
+  see it listed twice.
+- **Grok on your own plan has had real use on Windows only.** On macOS and Linux it's tested with a stand-in, so
+  please [report](https://github.com/Deplete-ui/entwine/issues) anything odd.
+- **macOS builds don't update themselves.** The app tells you when there's a new version and links it.
+
+entwine is an independent project. It isn't made or endorsed by Anthropic or xAI.
 
 ## Install
 
