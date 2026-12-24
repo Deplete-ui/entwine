@@ -94,11 +94,15 @@
       <p class="hint bad" id="anthropicKeyErr" role="alert"></p>
     </fieldset>
     <fieldset>
-      <legend>Grok API key</legend>
-      <p class="hint" id="keyHint"></p>
-      <input id="key" type="password" placeholder="xai-…" autocomplete="off" spellcheck="false">
-      <button type="button" id="saveKey">Save key to keychain</button>
-      <p class="hint bad" id="keyErr" role="alert"></p>
+      <legend>Grok</legend>
+      <div data-grok="1" aria-live="polite"></div>
+      <details>
+        <summary>Use an xAI API key instead</summary>
+        <p class="hint" id="keyHint"></p>
+        <input id="key" type="password" placeholder="xai-…" autocomplete="off" spellcheck="false" aria-label="xAI API key">
+        <button type="button" id="saveKey">Save key to keychain</button>
+        <p class="hint bad" id="keyErr" role="alert"></p>
+      </details>
     </fieldset>
     <fieldset id="sandboxSettings" hidden>
       <legend>Sandbox for Windows</legend>
@@ -109,7 +113,7 @@
     <label>Obsidian vault folder <input id="vault" type="text" placeholder="C:\Users\you\Documents\Claude brain" spellcheck="false"></label>
     <label>Spending cap for billed calls, in dollars <input id="cap" type="number" min="0" step="0.05" placeholder="no cap"></label>
     <label>Claude model <input id="claudeModel" type="text" placeholder="your Claude Code default" spellcheck="false"></label>
-    <label>Grok model <input id="grokModel" type="text" spellcheck="false"></label>
+    <label>Grok model <input id="grokModel" type="text" list="grokModels" spellcheck="false"></label><datalist id="grokModels"></datalist>
     <div class="actions"><button type="button" id="copyDiagnostics" class="ghost" title="Versions, checks and recent log lines, for a bug report. No keys or conversation text.">Copy diagnostics</button><span class="grow"></span><button type="button" id="closeSettings" class="ghost">Close</button><button type="submit" id="saveSettings" class="send">Save</button></div>
   </form>
 </dialog>

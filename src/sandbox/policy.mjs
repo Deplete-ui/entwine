@@ -22,16 +22,16 @@ export const DOMAINS = [
 const GIT_RUNS = ['hooks', 'config', 'config.worktree', 'info', 'commondir', 'gitdir'];
 const MODULES_DEEP = 4; // how far down .git/modules a submodule's git dir is looked for: its name may have slashes
 /** In the working folder: what makes an editor or an agent run programs later. */
-const FOLDER_RUNS = ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.claude/skills', '.claude/hooks', '.mcp.json', '.vscode', '.idea', '.husky', '.gitconfig'];
+const FOLDER_RUNS = ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.claude/skills', '.claude/hooks', '.claude/plugins', '.grok', '.cursor', '.mcp.json', '.vscode', '.idea', '.husky', '.gitconfig'];
 /** In the user's folder: saved logins, and the browsers' and the system's stores of them. */
 const LOGINS = [
   '.ssh', '.aws', '.gnupg', '.azure', '.kube', '.config/gcloud', '.config/gh', '.docker/config.json', '.git-credentials', '.config/git/credentials',
-  '.netrc', '.npmrc', '.yarnrc.yml', '.pypirc', '.cargo/credentials.toml', '.claude/.credentials.json', '.claude.json',
+  '.netrc', '.npmrc', '.yarnrc.yml', '.pypirc', '.cargo/credentials.toml', '.claude/.credentials.json', '.claude.json', '.grok/auth.json',
   '.mozilla', '.config/google-chrome', '.config/chromium', '.config/BraveSoftware', '.config/microsoft-edge', '.local/share/keyrings',
   'Library/Keychains', 'Library/Cookies', 'Library/Application Support/Google/Chrome', 'Library/Application Support/Firefox', 'Library/Application Support/BraveSoftware', 'Library/Application Support/Microsoft Edge',
 ];
 /** In entwine's folder: everything but these is hidden from commands. */
-const SHARED = ['worktrees', 'sandbox'];
+const SHARED = ['worktrees', 'sandbox', 'grok-plugins'];
 
 const exists = (p) => fs.existsSync(p);
 const inFolder = (dir, names) => names.map((n) => path.join(dir, ...n.split('/')));

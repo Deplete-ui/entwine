@@ -35,7 +35,8 @@ export function describeKey(key) {
   return { ok: issues.length === 0, line: `XAI_API_KEY: ${key.length} chars, prefix "${key.trim().slice(0, 4)}"${issues.length ? ' — ' + issues.join('; ') : ''}` };
 }
 
-export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1', out = process.stdout, keychain = new Keychain() } = {}) {
+/** `grok`: the plan's sign-in (GrokSignIn), refreshed. */
+export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = process.env.XAI_BASE_URL || 'https://api.x.ai/v1', out = process.stdout, keychain = new Keychain(), grok = null } = {}) {
   const say = (ok, msg) => out.write(`${ok === null ? '·' : ok ? '✓' : '✗'} ${msg}\n`);
   let healthy = true;
 
@@ -52,10 +53,18 @@ export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = proce
   const anthropic = resolveKey('anthropic', { keychain });
   say(Boolean(anthropic.value), anthropic.value ? `Anthropic API key: set (from ${anthropic.source === 'env' ? 'the ANTHROPIC_API_KEY env var' : 'the OS keychain'})` : 'Anthropic API key: not set. Claude needs one: entwine key set anthropic (create it at console.anthropic.com, API keys).');
   healthy &&= Boolean(anthropic.value);
+  for (const f of findPlaintextKeys()) say(false, `plaintext API key found in ${f}. Move it with \`entwine key set xai\` or \`entwine key set anthropic\`, then delete that line.`);
+  const plan = grok?.why();
+  if (grok) say(plan ? null : true, plan ? `Grok on your plan: ${plan}` : `Grok: signed in to your Grok plan (Grok Build at ${grok.bin}). No xAI key needed.`);
+  return (!grok || plan ? checkKey({ say, keychain, baseUrl, grokModel }) : true) && healthy;
+}
+
+/** Grok on an xAI API key: tells a bad key from a bad transport from a bad model. */
+function checkKey({ say, keychain, baseUrl, grokModel }) {
+  let healthy = true;
   const resolved = resolveKey('xai', { keychain });
   const key = describeKey(resolved.value ?? undefined);
   say(key.ok, `${key.line}${resolved.source ? ` (from ${resolved.source === 'env' ? 'the XAI_API_KEY env var, an explicit override' : 'the OS keychain'})` : ' (store one with: entwine key set xai)'}`);
-  for (const f of findPlaintextKeys()) say(false, `plaintext API key found in ${f}. Move it with \`entwine key set xai\` or \`entwine key set anthropic\`, then delete that line.`);
 
   const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   const routes = hasProxy ? [['direct', false], ['via proxy', true]] : [['direct', false]];
@@ -69,7 +78,7 @@ export function runDoctor({ grokModel, claude = resolveClaude(), baseUrl = proce
   if (hasProxy && models && !process.env.NODE_USE_ENV_PROXY) say(null, 'entwine re-launches itself with NODE_USE_ENV_PROXY=1 when HTTPS_PROXY is set, so the proxy route is the one it uses.');
   if (!models) {
     healthy = false;
-    say(null, 'Every route failed. 400/401 = the key is wrong or has no API access (a SuperGrok plan does not include API credits; get a key at console.x.ai). If only one route works, it is a transport problem, not the key.');
+    say(null, 'Every route failed. 400/401 = the key is wrong or has no API access (get one at console.x.ai, or sign in to Grok in the app and use your plan instead). If only one route works, it is a transport problem, not the key.');
   } else {
     const has = models.includes(grokModel);
     say(has, `model "${grokModel}" ${has ? 'is available' : `is NOT available to this key. Try one of: ${[...new Set(models)].filter((m) => /^grok-\d/.test(m)).slice(0, 6).join(', ')}`}`);

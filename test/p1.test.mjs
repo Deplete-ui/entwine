@@ -206,6 +206,8 @@ test('budget is checked BEFORE a round, from projected cost, and blocks it', asy
   assert.equal(t.events.filter((e) => ['claude', 'grok'].includes(e.author)).length, 0, 'nothing ran');
   budget.maxUsd = 1; // raising the cap unblocks; claude on a plan never counts
   assert.deepEqual(await o.turn(['claude', 'grok']), ['claude', 'grok']);
+  budget.record('grok', { costUsd: 5, billed: true });
+  assert.equal(await budget.assertCanAfford({ claude }, ['claude'], 10), 0, 'past the cap, a plan still goes on');
 });
 
 test('joint synthesis falls back to one blind judge when two syntheses would break the budget', async () => {

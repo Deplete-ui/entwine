@@ -233,7 +233,7 @@ rule(['time', 'nice', 'nohup', 'command'], (args, ctx) => (/^-[vV]$/.test(args[0
 
 const pip = (args) => (['install', 'list', 'show', 'freeze', 'check', 'download', 'uninstall', '--version', 'index'].includes(args[0]) && !args.some((a) => /^(-t|--target|--prefix|--root)/.test(a)) ? null : asks('it can change packages outside the project'));
 
-const GIT_PLAIN = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'ls-tree', 'rev-parse', 'describe', 'shortlog', 'cat-file', 'rev-list', 'merge-base', 'name-rev', 'count-objects', 'help', 'version', 'add', 'init', 'cherry-pick', 'revert']);
+const GIT_PLAIN = new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'ls-tree', 'rev-parse', 'describe', 'shortlog', 'cat-file', 'rev-list', 'merge-base', 'name-rev', 'count-objects', 'check-ignore', 'help', 'version', 'add', 'init', 'cherry-pick', 'revert']);
 const gitRefs = (rest) => (maybeFlag(rest, '--delete') || short(rest, 'd', 'D') ? DELETE : maybeFlag(rest, '--force', '--move', '--copy') || short(rest, 'f', 'm', 'M', 'C') ? DISCARD : null);
 const gitGets = (rest) => (maybeFlag(rest, '--force') || short(rest, 'f', 'c', 'u') || operands(rest).some((a) => a.startsWith('+')) ? DISCARD : null); // +ref overwrites a branch
 /** checkout <path> throws edits away and looks just like a branch: only a new branch, or one name no file here has, is fine. */

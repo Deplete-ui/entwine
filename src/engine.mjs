@@ -8,6 +8,7 @@ import { Transcript, AGENTS } from './transcript.mjs';
 import { Orchestrator } from './orchestrator.mjs';
 import { Budget } from './budget.mjs';
 import { ClaudeCodeProvider } from './providers/claude-code.mjs';
+import { GrokProvider } from './providers/grok.mjs';
 import { XaiProvider } from './providers/xai.mjs';
 import { MockProvider } from './providers/mock.mjs';
 import { Keychain, resolveKey, validateKey } from './keychain.mjs';
@@ -56,7 +57,7 @@ export class Engine extends EventEmitter {
     this.config = this.#readConfig();
     this.providers = providers ?? (mock
       ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
-      : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic', { keychain }).value ?? null }), grok: new XaiProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined }) });
+      : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic', { keychain }).value ?? null }), grok: new GrokProvider({ apiKey: resolveKey('xai', { keychain }).value ?? undefined, cwd: path.join(home, 'runs', 'chat') }) });
     this.defaultModels = Object.fromEntries(AGENTS.map((a) => [a, this.providers[a]?.model ?? null])); // before the user's own choice
     if (this.config.claudeModel) this.providers.claude.model = this.config.claudeModel;
     if (this.config.grokModel) this.providers.grok.model = this.config.grokModel;
@@ -67,7 +68,7 @@ export class Engine extends EventEmitter {
     this.project = 'chats';
     // Agents work in project folders; the server tells them where to ask for approvals once it listens.
     // The agents a work thread can run; keys are read live, so saving one in Settings enables its agent at once.
-    this.lanes = lanes ?? agentLanes({ keyFor: (name) => this.#keyFor(name), providers: this.providers, runClaude: runTask });
+    this.lanes = lanes ?? agentLanes({ keyFor: (name) => this.#keyFor(name), providers: this.providers, runClaude: runTask, home, log: this.log });
     this.sandbox = sandbox ?? new Sandbox({ home, log: this.log }); // only the desktop app brings the engine that runs one
     this.sandbox.folders = () => this.workspace.listProjects().filter((p) => p.sandbox && !p.folderMissing).map((p) => p.folder);
     this.agents = new AgentManager({ workspace: this.workspace, budget: this.budget, lanes: this.lanes, approveUrl: null, sandbox: this.sandbox });
@@ -80,6 +81,9 @@ export class Engine extends EventEmitter {
       if (event.meta?.type === 'agent:status' && event.meta.status === 'error') this.log.error('agent run failed', null, { agent: event.author, reason: event.meta.reason });
     });
     this.open(null);
+    this.grokSignIn = this.providers.grok?.signIn ?? null; // the user's Grok plan; a stand-in Grok has none
+    this.grokSignIn?.on('change', () => this.#send('state', this.state()));
+    this.grokSignIn?.refresh().catch((err) => this.log.error('could not ask Grok Build who is signed in', err));
   }
 
   get busy() { return this.running !== null; }
@@ -308,10 +312,30 @@ export class Engine extends EventEmitter {
     return { summary: this.budget.summary(), billed: this.budget.billed, notional: this.budget.notional, maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null };
   }
 
+  /** How Grok runs: on the user's plan (signed in to Grok Build) or on an xAI key; null for a stand-in. */
+  #grokState() {
+    const g = this.providers.grok;
+    return g?.signIn ? { ...g.signIn.state(), plan: g.onPlan, key: Boolean(g.apiKey), models: g.signIn.models } : null;
+  }
+
+  /** Start signing in to the user's Grok plan: the page to open and the code it shows. `state().grok` says how it goes. */
+  async grokStart() {
+    if (!this.grokSignIn) throw new HttpError(409, 'this Grok is a stand-in: there is nothing to sign in to');
+    try { return (await this.grokSignIn.start()) ?? { signedIn: true }; } catch (err) { throw new HttpError(409, err.message); }
+  }
+
+  grokCancel() {
+    this.grokSignIn?.cancel();
+    return { cancelled: true };
+  }
+
   setApproveUrl(url) { this.agents.setApproveUrl(url); }
 
   /** Stop every agent run (the app is closing). */
-  shutdown() { return this.agents.stopAll(); }
+  shutdown() {
+    this.grokSignIn?.cancel();
+    return this.agents.stopAll();
+  }
 
   state() {
     const thread = this.transcript.file && fs.existsSync(this.transcript.file) ? path.basename(this.transcript.file, '.jsonl') : null;
@@ -333,6 +357,7 @@ export class Engine extends EventEmitter {
       budget: this.#budgetState(),
       agents: [...this.lanes.values()].map((l) => { const why = l.available(); return { id: l.id, label: l.label, available: !why, why: why ?? null }; }),
       lanes: Object.fromEntries(AGENTS.map((a) => [a, { model: this.providers[a].model ?? null, problem: this.providers[a].check() }])),
+      grok: this.#grokState(),
       settings: { vault: this.config.vault ?? resolveVault(undefined) ?? null, maxUsd: this.config.maxUsd ?? null, theme: this.config.theme ?? 'system' },
       sandbox: { works: this.sandbox.works, reason: this.sandbox.reason, windows: Boolean(this.sandbox.windows), setUp: this.sandbox.setUp },
       keychain: { backend: this.keychain.backend, problem: this.keychain.unavailable() },
@@ -403,14 +428,14 @@ export class Engine extends EventEmitter {
 
   /** What setup checks: tools, keys, the cap and the first project (see setup.mjs). `show` until setup was finished once. */
   async setupState({ fresh = false } = {}) {
-    if (fresh) this.#findClaudeAgain();
+    if (fresh) { this.#findClaudeAgain(); await this.grokSignIn?.refresh(); }
     if (fresh || !this.tools) this.tools = this.probeTools(); // one probe per launch (each starts processes); Check again re-probes
     const tools = await this.tools.catch(() => { this.tools = null; return { git: { ok: false, version: null }, claude: { found: false, version: null, help: '' } }; });
     const p = this.workspace.listProjects().find((x) => !x.builtin && !x.folderMissing) ?? null;
     return evaluateSetup({
       tools,
       claudeKeyProblem: this.providers.claude.check(),
-      grokKeyProblem: this.providers.grok.check(),
+      grok: this.#grokState() ?? { plan: false, key: !this.providers.grok.check() }, // a stand-in
       maxUsd: Number.isFinite(this.budget.maxUsd) ? this.budget.maxUsd : null, // Settings or ENTWINE_MAX_USD
       project: p ? { id: p.id, wholeDrive: p.wholeDrive, name: p.name, folder: p.folder, why: await whyNoBranch(p.folder) } : null,
       done: this.config.setupDone === true || this.existingUser,
@@ -500,6 +525,7 @@ export class Engine extends EventEmitter {
       `keychain: ${this.keychain.backend}${kc ? ` (unavailable: ${kc})` : ''}`,
       `keys: anthropic ${has('anthropic')}, xai ${has('xai')}`,
       `claude CLI: ${launch ? (launch.missing ? 'not found' : `${launch.path} (${launch.source})`) : 'stand-in'}`,
+      `grok build: ${this.grokSignIn?.bin ?? 'none'}${this.grokSignIn?.problem ? ` (${this.grokSignIn.problem})` : ''}; ${this.grokSignIn?.signedIn ? 'signed in' : 'not signed in'}`,
       `agents: ${[...this.lanes.values()].map((l) => { const why = l.available(); return `${l.id} ${why ? `unavailable (${why})` : 'available'}`; }).join('; ')}`,
       `sandbox: ${this.sandbox.works === null ? 'not tried yet' : this.sandbox.works ? 'works' : `can't run (${this.sandbox.reason})`}`,
       `spending cap: ${Number.isFinite(this.budget.maxUsd) ? `$${this.budget.maxUsd}` : 'none'}`,

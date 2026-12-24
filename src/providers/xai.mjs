@@ -55,7 +55,7 @@ export class XaiProvider {
   }
 
   check() {
-    return this.apiKey ? null : 'XAI_API_KEY is not set (create one at console.x.ai; a SuperGrok/X Premium plan does not include API credits).';
+    return this.apiKey ? null : 'XAI_API_KEY is not set (create one at console.x.ai).';
   }
 
   /**

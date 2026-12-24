@@ -51,7 +51,7 @@ export function claudeSandbox({ dir, node = process.execPath, helper, policy, sr
 }
 
 /** The first shell word of `s`, unquoted, and what follows it; null when it isn't one entwine can read. */
-function firstWord(s) {
+export function firstWord(s) {
   let word = ''; let i = 0;
   while (i < s.length && !/[\s;&|<>()]/.test(s[i])) {
     if (s[i] === "'") {

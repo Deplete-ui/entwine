@@ -19,7 +19,7 @@ const HELP = 'Options:\n  --tools <tools...>  tools\n  --setting-sources <source
 const TOOLS_OK = { git: { ok: true, version: '2.47.0' }, claude: { found: true, version: '2.1.227', help: HELP } };
 const NO_TOOLS = { git: { ok: false, version: null }, claude: { found: false, version: null, help: '' } };
 const GIT_ONLY = { ...TOOLS_OK, claude: NO_TOOLS.claude };
-const base = { tools: TOOLS_OK, claudeKeyProblem: null, grokKeyProblem: null, maxUsd: 5, project: { name: 'site', folder: 'C:\\site', why: null }, done: false };
+const base = { tools: TOOLS_OK, claudeKeyProblem: null, grok: { key: true }, maxUsd: 5, project: { name: 'site', folder: 'C:\\site', why: null }, done: false };
 /** Mock lanes whose key problems are set per test. */
 const lanes = ({ claude = null, grok = null } = {}) => {
   const c = new MockProvider('claude', { delayMs: 1 }); c.check = () => claude;
@@ -35,8 +35,8 @@ const gitRepo = () => {
 };
 
 test('setup: each missing piece says how to fix it, with an https link', () => {
-  const s = evaluateSetup({ ...base, tools: NO_TOOLS, claudeKeyProblem: 'no key', grokKeyProblem: 'no key', maxUsd: null, project: null });
-  for (const [part, link] of [['git', LINKS.git], ['claudeCli', LINKS.claudeCode], ['anthropicKey', LINKS.anthropicKeys], ['xaiKey', LINKS.xaiKeys]]) {
+  const s = evaluateSetup({ ...base, tools: NO_TOOLS, claudeKeyProblem: 'no key', grok: {}, maxUsd: null, project: null });
+  for (const [part, link] of [['git', LINKS.git], ['claudeCli', LINKS.claudeCode], ['anthropicKey', LINKS.anthropicKeys]]) {
     assert.equal(s[part].ok, false, part);
     assert.match(s[part].fix, /\S/, `${part} explains its fix`);
     assert.equal(s[part].link, link, `${part} links to its fix`);
@@ -60,12 +60,14 @@ test('setup: ready needs git, a cap and a project, plus Claude (CLI and key) or 
   const ready = (o) => evaluateSetup({ ...base, ...o }).ready;
   assert.equal(ready({}), true, 'everything');
   assert.equal(ready({ claudeKeyProblem: 'no key' }), true, 'Grok alone is enough');
-  assert.equal(ready({ grokKeyProblem: 'no key' }), true, 'Claude alone is enough');
-  assert.equal(ready({ tools: GIT_ONLY, grokKeyProblem: 'no key' }), false, 'a Claude key without the CLI is not Claude');
+  assert.equal(ready({ grok: {} }), true, 'Claude alone is enough');
+  assert.equal(ready({ tools: GIT_ONLY, grok: {} }), false, 'a Claude key without the CLI is not Claude');
   assert.equal(ready({ tools: GIT_ONLY }), true, 'no CLI is fine for a Grok-only setup');
-  assert.equal(ready({ claudeKeyProblem: 'no key', grokKeyProblem: 'no key' }), false, 'no agent');
+  assert.equal(ready({ claudeKeyProblem: 'no key', grok: {} }), false, 'no agent');
   assert.equal(ready({ tools: { ...TOOLS_OK, git: { ok: false, version: null } } }), false, 'no git');
   assert.equal(ready({ maxUsd: null }), false, 'no cap');
+  assert.equal(ready({ maxUsd: null, claudeKeyProblem: 'no key', grok: { plan: true } }), true, 'only Grok on a plan: nothing is billed, so no cap is needed');
+  assert.equal(ready({ maxUsd: null, grok: { plan: true } }), false, 'Claude is billed all the same');
   assert.equal(ready({ project: null }), false, 'no project');
 });
 
@@ -93,7 +95,7 @@ test('setup: the engine reads keys, the cap and the first project; a real git re
   const folder = gitRepo();
   const e = engine({ providers: lanes({ grok: 'XAI_API_KEY is not set' }) });
   let s = await e.setupState();
-  assert.deepEqual([s.anthropicKey.ok, s.xaiKey.ok, s.cap.ok, s.project.ok, s.ready], [true, false, false, false, false]);
+  assert.deepEqual([s.anthropicKey.ok, s.grok.ok, s.cap.ok, s.project.ok, s.ready], [true, false, false, false, false]);
   e.setSettings({ maxUsd: 5 });
   e.createProject({ name: 'site', folder });
   s = await e.setupState();
@@ -124,7 +126,7 @@ test('setup: shows on first launch only; later breakage is a banner, not the set
 });
 
 test('setup: the screen shows each check with its fix and link, all escaped, and Done only when ready', () => {
-  const s = evaluateSetup({ ...base, tools: NO_TOOLS, claudeKeyProblem: 'no key', grokKeyProblem: 'no key', maxUsd: null, project: { name: '<b>x</b>', folder: 'C:\\x', why: 'no-commit' } });
+  const s = evaluateSetup({ ...base, tools: NO_TOOLS, claudeKeyProblem: 'no key', grok: {}, maxUsd: null, project: { name: '<b>x</b>', folder: 'C:\\x', why: 'no-commit' } });
   const html = setupHtml(s, { canPickFolder: false });
   for (const link of Object.values(LINKS)) assert.ok(html.includes(`href="${link}"`), link);
   assert.match(html, /target="_blank"/);
@@ -250,7 +252,7 @@ test('update: the banner offers a restart when ready, says it waits for the agen
 const UI = (f) => fs.readFileSync(new URL(`../ui/${f}`, import.meta.url), 'utf8');
 
 test('setup and Settings: each key field has a place right under it for why a key was refused', () => {
-  const html = setupHtml({ git: { ok: true }, claudeCli: { ok: true }, anthropicKey: { ok: false }, xaiKey: { ok: false }, cap: {}, project: {}, agents: {} });
+  const html = setupHtml({ git: { ok: true }, claudeCli: { ok: true }, anthropicKey: { ok: false }, grok: { ok: false }, cap: {}, project: {}, agents: {} });
   assert.match(html, /do normal work there by themselves[^]*not a sandbox/);
   for (const p of ['anthropic', 'xai']) assert.match(html, new RegExp(`data-key="${p}"[\\s\\S]{0,60}<p class="fix" id="setup-${p}-err" role="alert"></p>`));
   for (const id of ['anthropicKeyErr', 'keyErr']) assert.match(UI('index.html'), new RegExp(`id="${id}" role="alert"`));
@@ -285,8 +287,8 @@ test('projects: the Name box really hides while changing a folder (label has its
 });
 
 test('setup: says what is still needed; with one agent set up, the other is optional, not a failure', () => {
-  const fresh = setupHtml(evaluateSetup({ ...base, claudeKeyProblem: 'no key', grokKeyProblem: 'no key', maxUsd: null, project: null }));
-  assert.match(fresh, /Still needed: a key for Claude or Grok, a spending cap, a project folder\./);
+  const fresh = setupHtml(evaluateSetup({ ...base, claudeKeyProblem: 'no key', grok: {}, maxUsd: null, project: null }));
+  assert.match(fresh, /Still needed: Claude or Grok, a spending cap, a project folder\./);
   assert.match(fresh, />Set up later</);
   const one = setupHtml(evaluateSetup({ ...base, claudeKeyProblem: 'no key', project: null }));
   assert.match(one, /Still needed: a project folder\./);

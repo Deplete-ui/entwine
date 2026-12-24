@@ -2,8 +2,8 @@
  * Spend tracking and a hard cap that is checked BEFORE each round, using projected cost.
  *
  * Two currencies, never mixed:
- *  - billed: real money (xAI always; Claude only when the CLI uses an API key).
- *  - notional: Claude's reported cost while signed in with a Claude plan. Shown, never capped:
+ *  - billed: real money (an API key's use).
+ *  - notional: what a call on the user's own plan would have cost. Shown, never capped:
  *    the plan's real limit is its usage window, not dollars.
  */
 export class BudgetError extends Error {}
@@ -35,7 +35,7 @@ export class Budget {
    * Lanes we can't price yet (Claude before its first turn) project as 0 and say so.
    */
   async assertCanAfford(providers, lanes, inputChars, what = 'this round') {
-    if (this.maxUsd === Infinity) return 0;
+    if (this.maxUsd === Infinity || lanes.every((l) => providers[l].billed === false)) return 0;
     let projected = 0;
     for (const lane of lanes) {
       const p = providers[lane];
@@ -51,7 +51,7 @@ export class Budget {
   summary() {
     const f = (n) => `$${n.toFixed(4)}`;
     const parts = [`billed ${f(this.spent)}${this.maxUsd !== Infinity ? ` of ${f(this.maxUsd)} cap` : ''} (${['grok', 'claude', ...Object.keys(this.billed).filter((k) => k !== 'grok' && k !== 'claude')].map((k) => `${k} ${f(this.billed[k])}`).join(', ')})`];
-    if (this.notional.claude) parts.push(`claude plan usage ≈ ${f(this.notional.claude)} notional (not billed)`);
+    for (const [k, usd] of Object.entries(this.notional)) if (usd) parts.push(`${k} plan usage ≈ ${f(usd)} notional (not billed)`);
     return parts.join(' · ');
   }
 }

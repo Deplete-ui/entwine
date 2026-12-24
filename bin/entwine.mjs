@@ -6,7 +6,7 @@ import { Transcript, AGENTS } from '../src/transcript.mjs';
 import { parseInput, otherOf } from '../src/router.mjs';
 import { Orchestrator } from '../src/orchestrator.mjs';
 import { ClaudeCodeProvider } from '../src/providers/claude-code.mjs';
-import { XaiProvider } from '../src/providers/xai.mjs';
+import { GrokProvider } from '../src/providers/grok.mjs';
 import { MockProvider } from '../src/providers/mock.mjs';
 import { color } from '../src/render.mjs';
 import { runDoctor } from '../src/doctor.mjs';
@@ -51,7 +51,7 @@ entwine — Claude and Grok as teammates in one terminal
                          on wide ones every teammate is shown side by side (--no-panes to opt out)
   /target <claude|grok|both>  change the default target
   /model <claude|grok> <id>   switch model for a lane
-  /doctor                diagnose the Claude CLI, xAI key, proxy and model
+  /doctor                diagnose the Claude CLI, the Grok sign-in or key, proxy and model
   /export <file.md>      write the transcript as Markdown
   /export obsidian       file the synthesis + dissent (not the transcript) in your Obsidian vault
   /history               print the transcript
@@ -67,6 +67,7 @@ entwine — Claude and Grok as teammates in one terminal
   App:       entwine serve [--port N]     the desktop app's screen, in your browser
   Keys:      entwine key set xai|anthropic | entwine key status | entwine key delete xai|anthropic
              (stored in the OS keychain; XAI_API_KEY / ANTHROPIC_API_KEY in the environment override them)
+  Grok:      uses your Grok plan once Grok Build is signed in (in the app, or: grok login), else the xAI key
   Diagnose:  entwine doctor
 `;
 
@@ -155,13 +156,15 @@ if (argv.positional[0] === 'serve' && argv.positional.length === 1) {
   await new Promise(() => {});
 }
 if (argv.positional[0] === 'doctor' && argv.positional.length === 1) {
-  const grokModel = new XaiProvider().model;
-  process.exit(runDoctor({ grokModel }) ? 0 : 1);
+  const grok = new GrokProvider();
+  await grok.signIn.refresh();
+  process.exit(runDoctor({ grokModel: grok.model, grok: grok.signIn }) ? 0 : 1);
 }
 
 const providers = process.env.ENTWINE_MOCK
   ? { claude: new MockProvider('claude'), grok: new MockProvider('grok') }
-  : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic').value ?? null }), grok: new XaiProvider({ apiKey: resolveKey('xai').value ?? undefined }) };
+  : { claude: new ClaudeCodeProvider({ apiKey: resolveKey('anthropic').value ?? null }), grok: new GrokProvider({ apiKey: resolveKey('xai').value ?? undefined }) };
+providers.grok.signIn?.refresh(); // meanwhile a sign-in seen on this PC counts
 
 const transcript = argv.resume ? Transcript.open(argv.resume) : new Transcript({ file: argv.out || Transcript.defaultFile() });
 const budget = new Budget({ maxUsd: Number.isFinite(argv.maxUsd) ? argv.maxUsd : Number(process.env.ENTWINE_MAX_USD || Infinity) });
@@ -283,7 +286,7 @@ async function handle(line) {
       process.stdout.write(n ? `trimmed ${n.meta.droppedTurns} turn(s), ${n.meta.droppedChars.toLocaleString()} chars${n.meta.summaryBy ? `, summary by ${n.meta.summaryBy}` : ''}; context now ${transcript.contextChars().toLocaleString()} / ${orch.maxContextChars.toLocaleString()} chars\n` : 'nothing to trim\n');
       return;
     }
-    case 'doctor': runDoctor({ grokModel: providers.grok.model, claude: providers.claude.launch ?? undefined }); return;
+    case 'doctor': runDoctor({ grokModel: providers.grok.model, claude: providers.claude.launch ?? undefined, grok: providers.grok.signIn ?? null }); return;
     case 'history': process.stdout.write(transcript.toMarkdown() + '\n'); return;
     default: process.stdout.write(`unknown command /${a.name} (try /help)\n`);
   }

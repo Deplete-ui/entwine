@@ -4,15 +4,15 @@ import { execFile } from 'node:child_process';
  * First-run setup: what entwine needs, what's missing, and how to fix each piece.
  * `evaluateSetup` is pure; `probeTools` runs git and the Claude CLI once to see what's installed.
  *
- * Ready = git, a spending cap, one project, and at least one agent: Claude (its CLI with the flags
- * entwine passes, plus an Anthropic key) or Grok (an xAI key). Either alone is enough.
+ * Ready = git, one project, and at least one agent: Claude (its CLI with the flags entwine passes,
+ * plus an Anthropic key) or Grok (signed in to the user's plan, or an xAI key). Either alone is
+ * enough. A spending cap too, once something is billed: Grok on a plan isn't.
  */
 export const DEFAULT_CAP_USD = 5;
 export const LINKS = {
   git: 'https://git-scm.com/downloads',
   claudeCode: 'https://docs.anthropic.com/en/docs/claude-code/setup',
   anthropicKeys: 'https://console.anthropic.com/settings/keys',
-  xaiKeys: 'https://console.x.ai',
 };
 /** entwine starts Claude with these; a CLI without them can't be locked down, so it isn't used. */
 export const REQUIRED_CLAUDE_FLAGS = ['--tools', '--setting-sources'];
@@ -24,10 +24,10 @@ const WHOLE_DRIVE_NOTE = 'This is a whole drive, so agents would be working acro
 
 /**
  * @param {{ tools: { git: { ok: boolean, version: string|null }, claude: { found: boolean, version: string|null, help: string } },
- *   claudeKeyProblem: string|null, grokKeyProblem: string|null, maxUsd: number|null,
+ *   claudeKeyProblem: string|null, grok: { plan: boolean, key?: boolean }, maxUsd: number|null,
  *   project: { id: string, wholeDrive: boolean, name: string, folder: string, why: string|null }|null, done: boolean }} input
  */
-export function evaluateSetup({ tools, claudeKeyProblem, grokKeyProblem, maxUsd, project, done }) {
+export function evaluateSetup({ tools, claudeKeyProblem, grok, maxUsd, project, done }) {
   const git = tools.git.ok
     ? { ok: true, version: tools.git.version, fix: null, link: null }
     : { ok: false, version: null, fix: 'Install Git, then click Check again. entwine uses it to give each agent its own branch.', link: LINKS.git };
@@ -42,20 +42,18 @@ export function evaluateSetup({ tools, claudeKeyProblem, grokKeyProblem, maxUsd,
   const anthropicKey = claudeKeyProblem
     ? { ok: false, fix: 'Create an API key in the Anthropic Console and paste it here. Claude\'s calls are billed to that account.', link: LINKS.anthropicKeys }
     : { ok: true, fix: null, link: null };
-  const xaiKey = grokKeyProblem
-    ? { ok: false, fix: 'Create an API key at console.x.ai and paste it here. A SuperGrok or X Premium plan does not include API credits.', link: LINKS.xaiKeys }
-    : { ok: true, fix: null, link: null };
+  const grokReady = Boolean(grok.plan || grok.key);
 
   const capSet = Number.isFinite(maxUsd) && maxUsd > 0;
-  const cap = { ok: capSet, maxUsd: capSet ? maxUsd : null, suggested: DEFAULT_CAP_USD };
+  const claudeReady = claudeCli.ok && anthropicKey.ok;
+  const cap = { ok: capSet, needed: claudeReady || !grok.plan, maxUsd: capSet ? maxUsd : null, suggested: DEFAULT_CAP_USD };
 
   const proj = project
     ? { ok: true, id: project.id, name: project.name, folder: project.folder, isGitRepo: !project.why, note: project.wholeDrive ? WHOLE_DRIVE_NOTE : project.why ? NO_BRANCH_NOTE : null }
     : { ok: false, name: null, folder: null, isGitRepo: false, note: null };
 
-  const claudeReady = claudeCli.ok && anthropicKey.ok;
-  const ready = git.ok && cap.ok && proj.ok && (claudeReady || xaiKey.ok);
-  return { git, claudeCli, anthropicKey, xaiKey, cap, project: proj, agents: { claude: claudeReady, grok: xaiKey.ok }, ready, show: !done };
+  const ready = git.ok && (cap.ok || !cap.needed) && proj.ok && (claudeReady || grokReady);
+  return { git, claudeCli, anthropicKey, grok: { ...grok, ok: grokReady }, cap, project: proj, agents: { claude: claudeReady, grok: grokReady }, ready, show: !done };
 }
 
 /** Run a program, resolving { code, out } (code null when it couldn't start or timed out). */

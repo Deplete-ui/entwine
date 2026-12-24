@@ -1064,3 +1064,21 @@ test('agents: a project\'s folder changes only when nothing is working there and
   await m.whenIdle(p, threadId);
   assert.equal(fr.runs[1].opts?.cwd ?? fr.runs[1].cwd, to, 'the next task runs in the new folder');
 });
+
+test('manager: from a plan to a key and back: the plan\'s session is not resumed, and a run on the key keeps to the cap', async () => {
+  let onPlan = true; const after = [];
+  const grok = { id: 'grok', label: 'grok', available: () => null, get billed() { return !onPlan; }, runs: [], runTask(o) {
+    this.runs.push(o); const plan = onPlan;
+    return { stop: async () => {}, events: (async function* () {
+      yield { ...grokInit, billed: !plan };
+      if (this.runs.length === 2) { onPlan = true; budget.record('grok', { costUsd: 5, billed: true }); after.push(o.budget.canSpend()); } // signed in while it ran
+      yield { type: 'turn:end', costUsd: 0, billed: !plan, numTurns: 1, isError: false, result: '', recorded: true }; yield { type: 'exit', code: 0, stderr: '' };
+    }).call(this) };
+  } };
+  const { ws, p, m, budget } = laneSetup([grok], { maxUsd: 1 });
+  const { threadId } = ws.newWorkThread(p, { agent: 'grok' });
+  const go = async (text) => { await m.send(p, threadId, text); await m.whenIdle(p, threadId); };
+  await go('on the plan'); onPlan = false; await go('on the key'); await go('on the plan again'); await go('and again');
+  assert.deepEqual(after, [false], 'the run on the key stops at the cap');
+  assert.deepEqual(grok.runs.map((r) => r.resume), [false, true, false, true]);
+});

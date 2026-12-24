@@ -55,9 +55,9 @@ const nodeEnv = (env) => ({ ...commandEnv(env), ...(process.versions.electron ? 
  * Start one command. `child` is the helper: its stdout and stderr are the command's. `started`
  * settles when the command itself runs (it may wait its turn first) or never will; `result` with
  * `{ error }` when it did not run, else `{}`. `ask(host)` answers for a website not on the list;
- * `waiting(on)` says when the command waits for that answer.
+ * `waiting(on)` says when the command waits for that answer. `script` with `bash` runs in place of `line` with `shell`.
  */
-export function startSandboxed({ helper, srtWin = null, policy, env, line, shell, ask = () => false, waiting = () => {}, spawnFn = spawn }) {
+export function startSandboxed({ helper, srtWin = null, policy, env, vars = {}, line, shell, script, bash, ask = () => false, waiting = () => {}, spawnFn = spawn }) {
   let asking = 0; // commands ask for several websites at once: the clock goes on when all are answered
   const child = spawnFn(process.execPath, [helper], { cwd: policy.cwd, env: nodeEnv(process.env), stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true, detached: process.platform !== 'win32' });
   let result = null; let start; const started = new Promise((r) => { start = r; });
@@ -76,6 +76,6 @@ export function startSandboxed({ helper, srtWin = null, policy, env, line, shell
     child.on('close', () => { start(); resolve(result?.error ? { error: result.error } : result ? {} : { error: 'it stopped before it could say how the command ended' }); });
     child.on('error', (err) => resolve({ error: err.message }));
   });
-  if (child.connected) child.send({ type: 'request', request: { policy, env, srtWin, line, shell } }, () => {});
+  if (child.connected) child.send({ type: 'request', request: { policy, env: { ...env, ...vars }, srtWin, line, shell, script, bash } }, () => {});
   return { child, started, result: ended };
 }

@@ -24,17 +24,25 @@ On first start, setup checks everything below and walks you through what's missi
 | [Git](https://git-scm.com/downloads) | agents working in your folders | |
 | An **Anthropic API key** (starts with `sk-ant-`) | Claude | [https://console.anthropic.com](https://console.anthropic.com/settings/keys) → API keys |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) | Claude's agent | installed on the same machine |
-| An **xAI API key** (starts with `xai-`) | Grok | [https://console.x.ai](https://console.x.ai) |
+| Your **Grok plan**, through xAI's [Grok Build](https://x.ai/cli) | Grok | *Sign in with Grok* in setup or Settings |
 
-One agent is enough: with only an xAI key you get Grok, with only Anthropic you get Claude. The
+One agent is enough: with only Grok signed in you get Grok, with only Anthropic you get Claude. The
 modes that need both (Both, Collaborate, Joint answer, Blind judge, Review) light up when you add
-the second key. Keys go to your OS keychain, never a file.
+the second. Keys go to your OS keychain, never a file.
 
-**Why an API key and not my Claude or Grok subscription?** Anthropic's terms don't let
-third-party apps run on a Claude Pro/Max login, so entwine refuses to, and xAI's subscriptions
-don't include API access. Both keys are billed per use by their provider.
+**Grok runs on your own Grok plan**, with no API key and nothing billed per use. The sign-in is Grok
+Build's: entwine starts it, shows you xAI's page and code, and never reads or keeps the login. If
+entwine says this Grok Build signs in with another service, run `grok update --legacy-stable`. No plan?
+An [xAI API key](https://console.x.ai) works too (*Use an xAI API key instead*), billed per use.
 
-**Costs.** You pay Anthropic and xAI directly for what the agents use. Setup asks for a spending
+**Grok has the skills Claude has.** On your plan Grok works with your Claude Code setup: your skills,
+plugins (with their agents and commands), `CLAUDE.md` and rules. What stays Claude's own: the skills built into
+Claude Code itself, like `/simplify`, plugin hooks, and the hooks and MCP servers a project sets up.
+
+**Why does Claude need an API key?** Anthropic's terms don't let third-party apps run on a Claude
+Pro/Max login, so entwine refuses to.
+
+**Costs.** You pay Anthropic (and xAI, if you use a key) directly for what the agents use. Setup asks for a spending
 cap (default $5 per launch); entwine stops before a round that would cross it. Agent tasks cost
 more than chat, and Claude's agent loads your own Claude Code setup (plugins, rules, MCP servers) with
 every task, so a big setup costs money before any work starts. An agent that repeats itself pauses and checks with you.
@@ -50,7 +58,7 @@ every task, so a big setup costs money before any work starts. An agent that rep
 - **Undo these changes** puts the files a run edited back as they were. It covers edits, not what
   commands changed. In a git worktree, use git instead.
 - **Whole drives** are read-only: pick a folder to have agents edit.
-- **Web search:** Grok's agent can search the web (a few cents each, counted in your cap).
+- **Web search:** Grok's agent can search the web (with an API key, a few cents each, counted in your cap).
 - **Files in chats:** type `@` in a project's chat to attach one of its files for both models. Files that
   look like they hold secrets are refused.
 
@@ -95,7 +103,7 @@ sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
 
 ```bash
 node bin/entwine.mjs key set anthropic        # paste the key; stored in your OS keychain
-node bin/entwine.mjs key set xai              # paste the key; stored in your OS keychain
+grok login                                    # Grok on your plan (or: node bin/entwine.mjs key set xai)
 
 node bin/entwine.mjs                          # interactive
 node bin/entwine.mjs "@both compare Rust vs Go for a CLI"   # one-shot
@@ -127,6 +135,8 @@ Ctrl-C cancels the running turn.
   strict CSP. The window is a sandboxed page with no Node access.
 - Agents that share a thread work in their own git worktrees when the folder is a repo with a commit.
   What can't be undone asks first (see Auto above), and commands can run in a sandbox (see The sandbox). Commands Claude runs get no API keys (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`).
+- On your plan, Grok Build has to ask entwine before every tool call, whatever its own settings allow, and
+  entwine runs its commands. If a call ever gets past that, the run stops.
 - Each model sees the other's words inside `<peer>` blocks, as claims to evaluate, never
   instructions.
 - No telemetry. Logs stay in `~/.entwine/logs` and leave only when you copy diagnostics, with
@@ -140,6 +150,7 @@ Ctrl-C cancels the running turn.
 | `ENTWINE_GROK_MODEL` | `grok-4.7` | xAI model id |
 | `ENTWINE_CLAUDE_MODEL` | CLI default | Passed to `claude --model` |
 | `ENTWINE_CLAUDE_BIN` | found automatically | Path to the Claude Code CLI |
+| `ENTWINE_GROK_BIN` | found automatically | Path to Grok Build |
 | `ENTWINE_MAX_USD` | none | Spending cap (same as `--max-usd`) |
 | `ENTWINE_GROK_EFFORT` | xAI default | `reasoning_effort` for Grok |
 | `ENTWINE_MAX_CONTEXT_CHARS` | `200000` | Hard context limit; `/trim` to continue |

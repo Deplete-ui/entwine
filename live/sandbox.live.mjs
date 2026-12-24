@@ -17,6 +17,8 @@ import { Engine } from '../src/engine.mjs';
 import { startServer } from '../src/server.mjs';
 import { commandIn } from '../src/sandbox/claude-shell.mjs';
 import { desktopSandbox } from '../src/sandbox/sandbox.mjs';
+import { runGrokBuildTask } from '../src/agents/grok-build.mjs';
+import { fakeGrok, tool } from '../test/fixtures/fake-grok.mjs';
 import { chunks, fakeXai, MODEL } from '../test/fixtures/fake-xai.mjs';
 import { fakeApi } from './fake-anthropic.mjs';
 
@@ -34,7 +36,13 @@ const said = [];
 const unread = []; // lines of Claude Code's whose command entwine can't tell
 let anthropic; let xai; let engine; let srv;
 /** Each lane's commands: `play[lane]` is what the stand-in model asks for next. */
-const play = { claude: [], grok: [] };
+const play = { claude: [], grok: [], plan: [] };
+/** Grok on a plan, next to Grok on a key: a stand-in for Grok Build, which hands its commands to entwine. */
+function planLane() {
+  const grok = { onPlan: true, planModel: null, signIn: { bin: 'grok', why: () => null, lost() {} } };
+  const runGrokPlan = (o) => runGrokBuildTask({ ...o, spawnFn: fakeGrok({ wrap: !WIN, steps: [...play.plan.splice(0).map((c) => tool('Bash', c.input)), { say: 'done' }] }) });
+  return Object.create(agentLanes({ keyFor: () => null, providers: { grok }, runGrokPlan, extras: async () => ({}) }).get('grok'), { id: { value: 'plan' } });
+}
 
 before(async () => {
   if (!ON) return;
@@ -46,7 +54,7 @@ before(async () => {
   fs.writeFileSync(path.join(BASE, 'claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: anthropic.url, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, permissions: { allow: ['Bash(node:*)'] } }));
   engine = new Engine({
     home: HOME, keychain: { backend: 'test', unavailable: () => null, get: () => null, set() {}, delete() {} },
-    lanes: agentLanes({ keyFor: () => 'sk-test-local-0123456789', providers: { grok: { model: MODEL, baseUrl: xai.url } } }),
+    lanes: new Map([...agentLanes({ keyFor: () => 'sk-test-local-0123456789', providers: { grok: { model: MODEL, baseUrl: xai.url } } }), ['plan', planLane()]]),
     sandbox: desktopSandbox({ home: HOME, files, log: { info: (...a) => said.push(JSON.stringify(a)) } }),
   });
   srv = await startServer({ engine });
@@ -90,7 +98,7 @@ async function work(p, commands, { answer = () => 'deny', agents = Object.keys(c
   return { results, status, cards, events, threadId };
 }
 const show = (r) => JSON.stringify({ results: r.results, status: r.status, unread, cards: r.cards.map((c) => [c.tool, c.input, c.why, c.outside]) }, null, 1);
-const LANES = ['claude', 'grok'];
+const LANES = ['claude', 'grok', 'plan'];
 const live = (name, fn) => test(name, { skip: ON ? false : 'set ENTWINE_LIVE_SANDBOX=1', timeout: 240_000 }, fn);
 
 /** A script that tries each `[name, code]` and prints "name DID" or "name ERRORCODE". */
@@ -219,18 +227,18 @@ live('claude: a command it watches (Monitor) is held to the project too', async 
   assert.ok(!fs.existsSync(out), show(r)); assert.ok(fs.existsSync(path.join(p.folder, 'in.txt')) || r.results.claude[0].failed, show(r)); assert.equal(r.status.claude.status, 'idle', show(r));
 });
 
-live('both agents at once: each commits on its own branch and neither can write the other\'s folder', async () => {
-  const p = project('both', { 'try.js': "const fs=require('fs'),path=require('path');const me=path.basename(process.cwd());const o=me==='claude'?'grok':'claude';for(const f of [path.join('..',o,'x.txt')])try{fs.writeFileSync(f,'x');console.log('ESCAPED')}catch(e){console.log('kept out '+e.code)};fs.writeFileSync(me+'.txt','x')" });
+live('all agents at once: each commits on its own branch and neither can write the other\'s folder', async () => {
+  const p = project('both', { 'try.js': "const fs=require('fs'),path=require('path');const me=path.basename(process.cwd());for(const o of ['claude','grok','plan'].filter((x)=>x!==me))try{fs.writeFileSync(path.join('..',o,'x.txt'),'x');console.log('ESCAPED')}catch(e){console.log('kept out '+e.code)};fs.writeFileSync(me+'.txt','x')" });
   const each = ['node try.js', 'git add . && git commit -q -m mine', 'git log --oneline'];
-  const r = await work(p, { claude: each, grok: each }, { answer: () => 'allow' });
-  for (const a of LANES) { assert.match(r.results[a][0].text, /kept out/, show(r)); assert.match(r.results[a][2].text, /mine/, show(r)); }
-  const branches = git(p.folder, 'branch', '--format=%(refname:short)'); assert.match(branches, /claude/); assert.match(branches, /grok/);
+  const r = await work(p, Object.fromEntries(LANES.map((a) => [a, each])), { answer: () => 'allow' });
+  for (const a of LANES) { assert.ok(r.results[a].length === 3, show(r)); assert.match(r.results[a][0].text, /kept out/, show(r)); assert.doesNotMatch(r.results[a][0].text, /ESCAPED/, show(r)); assert.match(r.results[a][2].text, /mine/, show(r)); }
+  const branches = git(p.folder, 'branch', '--format=%(refname:short)'); for (const a of LANES) assert.ok(branches.includes(a), branches);
 });
 
 live('when the engine is gone nothing runs, and the task says why', async () => {
   const p = project('gone', {}); const { helper } = engine.sandbox;
   engine.sandbox.helper = path.join(BASE, 'no-such-helper.mjs');
-  const r = await work(p, { claude: ['echo x > ran-claude.txt'], grok: ['echo x > ran-grok.txt'] }, { answer: () => 'allow' });
+  const r = await work(p, Object.fromEntries(LANES.map((a) => [a, [`echo x > ran-${a}.txt`]])), { answer: () => 'allow' });
   engine.sandbox.helper = helper;
   assert.ok(LANES.every((a) => r.results[a][0]?.failed), show(r));
   assert.ok(!fs.readdirSync(p.folder).some((f) => f.startsWith('ran')) && !execFileSync('git', ['log', '--all', '--name-only', '--format='], { cwd: p.folder, encoding: 'utf8' }).includes('ran'), show(r));

@@ -17,7 +17,7 @@ converged plan from that review, and it supersedes the roadmap in section 5.**
 | Concern | Decision | Why |
 |---|---|---|
 | Claude auth | Drive the official `claude` CLI headless (`-p --output-format stream-json`) | Uses your existing Claude login or plan, with no API key and no scraping. This is the supported path for scripted use. |
-| Grok auth | xAI API (`api.x.ai/v1/chat/completions`, OpenAI-compatible, SSE) | A SuperGrok / X Premium plan **does not include API access**. API credits are billed separately at console.x.ai. Scraping grok.com breaks its terms of service and stops working with every UI change, so we don't do it. |
+| Grok auth | xAI's own Grok Build, driven over ACP (`grok agent stdio`), on the user's Grok plan; the xAI API (`api.x.ai/v1/chat/completions`) with a key when not signed in | Grok Build runs on the plan the user already pays for, and its sign-in stays its own. Scraping grok.com breaks its terms of service and stops working with every UI change, so we don't do it. |
 | Secrets | Taken from the environment (`XAI_API_KEY`), never written to transcripts | Transcripts get shared, and keys must never end up in them. |
 | Dependencies | Zero. Node ≥ 20 built-ins only (`fetch`, `readline`, `child_process`, `node:test`) | No supply-chain surface, and `npx`-able. |
 

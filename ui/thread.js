@@ -127,7 +127,7 @@ export function workHtml(S) {
     else if (m.type === 'approval:auto') h += `<div class="small dim">Allowed by your "always" rule: <b>${esc(m.tool)}</b> ${esc(toolSummary(m.tool, m.input))}</div>`;
     else if (m.type === 'approval:rule') { rules++; h += `<div class="small dim">You allowed <b>${esc(m.tool)}</b>${m.command ? ` <code>${esc(clip(m.command, 200))}</code>` : ''}${m.under ? ` in <code>${esc(m.under)}</code>` : ''} for the rest of this thread</div>`; }
     else if (m.type === 'approval:rules-cleared') { rules = 0; h += '<div class="small dim">"Always" rules cleared: everything asks again</div>'; }
-    else if (m.type === 'session:new') h += `<div class="small">Started a fresh Claude session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
+    else if (m.type === 'session:new' && !m.first) h += `<div class="small">Started a fresh session: the old one couldn't be resumed (${esc(clip(m.reason, 200))})</div>`;
     else if (m.type === 'agent:status' && m.status === 'paused' && e === lastStatus) {
       h += pausedHtml(m);
     } else if (m.type === 'agent:status' && m.status === 'error') h += `<div class="small fail">${esc(m.reason ?? 'the run failed')}</div>`;

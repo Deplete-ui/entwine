@@ -68,9 +68,10 @@ export const caretEscape = (command) => command.replace(/[\^&|<>()"]/g, '^$&').r
  * The shell to run `command` with, never taken from COMSPEC or SHELL. On Windows a pinned cmd.exe
  * switches the console to UTF-8 and then runs the command in a second cmd: cmd fixes its output code
  * page when it reads a line, so built-ins (cd, dir, echo) would otherwise print names like é in the
- * OEM code page.
+ * OEM code page. With `bash` that one runs it, wherever it is.
  */
-function shell(command) {
+function shell(command, bash) {
+  if (bash) return { file: bash, args: ['-c', command], opts: { detached: process.platform !== 'win32' }, inside: { script: command, bash } };
   if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', command], opts: { detached: true }, inside: { line: command, shell: '/bin/sh' } };
   const file = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
   const line = `chcp 65001>nul & "${file}" /d /s /c ^"${caretEscape(command)}^"`;
@@ -83,24 +84,27 @@ function shell(command) {
  * Run one approved command in `cwd`. Resolves (never rejects) with the output to show the model:
  * `{ text, isError, exitCode, killed: 'timeout'|'output'|'stop'|null }`.
  * With `sandbox` (see src/sandbox/sandbox.mjs) it runs there or not at all; `outside`: the user let it out of there.
+ * `timeoutMs` null: no limit. `onOutput(read)` gets, once, a function for the output so far; `vars` are added to its environment.
  */
-export function runCommand({ cwd, command, signal, sandbox = null, outside = false, timeoutMs = 120_000, hardCapBytes = 2 * MB }) {
+export function runCommand({ cwd, command, signal, sandbox = null, outside = false, timeoutMs = 120_000, hardCapBytes = 2 * MB, bash = null, vars = {}, exitNote = true, onOutput = () => {} }) {
   if (signal?.aborted) return Promise.resolve({ text: '[stopped before it started]', isError: true, exitCode: null, killed: 'stop' });
   // cmd drops CRs and stops at a line break, so what ran would differ from the approved text
-  if (process.platform === 'win32' && /[\r\n]/.test(command)) return Promise.resolve({ text: 'a command here must be one line: join commands with &', isError: true, exitCode: null, killed: null });
+  if (process.platform === 'win32' && !bash && /[\r\n]/.test(command)) return Promise.resolve({ text: 'a command here must be one line: join commands with &', isError: true, exitCode: null, killed: null });
   return new Promise((resolve) => {
-    const { file, args, opts, inside } = shell(command);
+    const { file, args, opts, inside } = shell(command, bash);
     let child; let boxed = null; let timer = null;
     const hold = () => clearTimeout(timer); // the clock stops while the command waits for its turn or for the user
-    const run = () => { hold(); if (!done) timer = setTimeout(() => kill('timeout'), timeoutMs); };
+    const run = () => { hold(); if (!done && timeoutMs !== null) timer = setTimeout(() => kill('timeout'), timeoutMs); };
     try {
-      if (sandbox) { boxed = sandbox.start({ ...inside, command, waiting: (on) => (on ? hold() : run()) }); child = boxed.child; } else child = spawn(file, args, { cwd, env: { ...commandEnv(), ...(outside ? OUTSIDE_ENV : {}) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts });
+      if (sandbox) { boxed = sandbox.start({ ...inside, vars, command, waiting: (on) => (on ? hold() : run()) }); child = boxed.child; } else child = spawn(file, args, { cwd, env: { ...commandEnv(), ...vars, ...(outside ? OUTSIDE_ENV : {}) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...opts });
     } catch (err) {
       resolve({ text: `could not start the shell: ${err.message}`, isError: true, exitCode: null, killed: null });
       return;
     }
     let head = Buffer.alloc(0); let tail = Buffer.alloc(0); let total = 0;
     let killed = null; let done = false; let grace = null;
+    const read = () => { const omitted = total - head.length - tail.length; return head.toString('utf8') + (omitted > 0 ? `\n[… ${omitted} bytes omitted …]\n` : '') + tail.toString('utf8'); };
+    onOutput(read);
     const kill = (why) => {
       if (killed || done) return;
       killed = why;
@@ -129,8 +133,7 @@ export function runCommand({ cwd, command, signal, sandbox = null, outside = fal
       clearTimeout(timer); clearTimeout(grace);
       signal?.removeEventListener('abort', onAbort);
       child.stdout.destroy(); child.stderr.destroy();
-      const omitted = total - head.length - tail.length;
-      let text = head.toString('utf8') + (omitted > 0 ? `\n[… ${omitted} bytes omitted …]\n` : '') + tail.toString('utf8');
+      let text = read();
       if (!text.trim()) text = '(no output)';
       const note = {
         timeout: `[stopped: still running after ${Math.round(timeoutMs / 1000)} s]`,
@@ -138,7 +141,7 @@ export function runCommand({ cwd, command, signal, sandbox = null, outside = fal
         stop: '[stopped by the user]',
       }[killed];
       if (note) text += `\n${note}`;
-      else if (code > 0) text += `\n[exit code ${code}]`;
+      else if (exitNote && code > 0) text += `\n[exit code ${code}]`;
       resolve({ text, isError: Boolean(killed) || code !== 0, exitCode: killed ? null : code, killed });
     }
     child.on('error', (err) => { onData(Buffer.from(`could not run the command: ${err.message}`)); finish(-1); });

@@ -33,7 +33,7 @@ test('policy: a worktree may write its folder, its git dir and the common one, n
 test('policy: settings that run programs on their own are write-denied in the working folder', () => {
   const base = scratch(); const cwd = path.join(base, 'p'); fs.mkdirSync(cwd);
   const p = sandboxPolicy({ cwd, git: null, platform: 'darwin', ...roots(base) });
-  for (const f of ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.mcp.json', '.vscode', '.idea']) assert.ok(p.denyWrite.includes(path.join(cwd, ...f.split('/'))), f);
+  for (const f of ['.claude/settings.json', '.claude/settings.local.json', '.claude/agents', '.claude/commands', '.claude/plugins', '.cursor', '.grok', '.mcp.json', '.vscode', '.idea']) assert.ok(p.denyWrite.includes(path.join(cwd, ...f.split('/'))), f);
 });
 
 test("policy: a submodule's hooks and config, and hooks kept in the project itself, are denied too", async () => {

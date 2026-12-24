@@ -18,7 +18,7 @@ const ask = (command, shell = 'sh') => reviewCall({ tool: 'Bash', input: { comma
 const GO = [
   'ls -la', 'cat old.txt | head -5', 'npm test', 'npm run build', 'npm run lint && npm test', 'npm install', 'npm install left-pad --save-dev',
   'npx tsc --noEmit', 'node ok.js', 'node --test', 'node --version', 'python -m pytest -q', 'pytest tests', 'cargo test', 'go build ./...', 'dotnet build',
-  'git status', 'git diff HEAD~1', 'git add -A && git commit -m "fix: thing; really"', 'git checkout -b feature', 'git log --oneline -5', 'git stash', 'git restore --staged old.txt',
+  'git status', 'git diff HEAD~1', 'git add -A && git commit -m "fix: thing; really"', 'git checkout -b feature', 'git log --oneline -5', 'git check-ignore -v old.txt', 'git stash', 'git restore --staged old.txt',
   'mkdir -p src/new', 'touch src/a.txt', 'echo hi > src/new.txt', 'echo hi >> old.txt', 'npm test 2>&1', 'npm test > /dev/null 2>&1', 'cp old.txt copy.txt', 'mv old.txt renamed.txt',
   'cd src && ls', 'grep -rn "foo|bar" src', 'find . -name "*.js"', "sed -n '1,20p' old.txt", 'curl -s https://example.com/api', 'curl -I https://example.com',
   'node -e "console.log(1+1)"', 'timeout 60 npm test', 'NODE_ENV=test npm test', 'make test', './ok.js', 'bash -c "npm test"', "echo 'a && rm -rf b'",
@@ -70,7 +70,7 @@ test('auto: edits go inside the project, and ask for settings that change what l
   assert.equal(edit(path.join(root, 'src', 'a.js'), 'Edit'), null);
   assert.equal(reviewCall({ tool: 'NotebookEdit', input: { notebook_path: path.join(root, 'n.ipynb') }, cwd: root }), null);
   assert.match(edit('../x'), /outside/);
-  for (const f of ['.git/config', '.claude/settings.json', '.CLAUDE/settings.json', '.mcp.json', '.husky/pre-commit', '.git/hooks/x']) assert.match(edit(f), /settings/, f);
+  for (const f of ['.git/config', '.claude/settings.json', '.CLAUDE/settings.json', '.mcp.json', '.husky/pre-commit', '.git/hooks/x', '.cursor/hooks.json', '.grok/config.toml']) assert.match(edit(f), /settings/, f);
   assert.ok(edit(undefined));
 });
 

@@ -1,5 +1,15 @@
 # Changes
 
+## 0.2.0-beta.4
+
+**New**
+- Sign in with Grok: chats and work run on your own Grok plan, with no API key and nothing billed per use. It works through xAI's Grok Build; setup and Settings walk you through it. An xAI key still works when you aren't signed in.
+- On your plan, Grok's agent has what Claude's has: your skills, plugins, agents, commands, `CLAUDE.md` and rules. It also has helpers and background commands, and goes on with the same session from task to task.
+
+**Good to know**
+- Skills built into Claude Code itself (like `/simplify`), plugin hooks, and the hooks and MCP servers a project sets up stay Claude's own.
+- With only Grok on a plan, setup no longer asks for a spending cap.
+
 ## 0.2.0-beta.3
 
 **New**

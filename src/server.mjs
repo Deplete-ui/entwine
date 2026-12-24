@@ -152,6 +152,8 @@ export function startServer({ engine, host = '127.0.0.1', port = 0, token = cryp
         '/api/approval/rules/clear': () => engine.clearApprovalRules({ project: body.project, thread: body.thread }),
         '/api/settings': () => engine.setSettings(body),
         '/api/key': () => engine.setKey({ provider: body.provider, value: body.value }),
+        '/api/grok/signin': () => engine.grokStart(),
+        '/api/grok/cancel': () => engine.grokCancel(),
         '/api/export': () => engine.exportObsidian(),
         '/api/setup/done': () => engine.finishSetup(),
         // Only the desktop app has these: a browser tab has no updater and no native folder picker.

@@ -55,5 +55,5 @@ export function resolveInside(root, p) {
 /** Files that decide what later runs may do, or that run by themselves. Windows reads ".git." and ".git::$DATA" as .git too. */
 export function isGuarded(root, full) {
   const parts = path.relative(root, full).split(/[\\/]/).map((p) => p.toLowerCase().replace(/:.*$/, '').replace(/[. ]+$/, ''));
-  return parts.some((p) => ['.git', '.claude', '.husky', '.mcp.json'].includes(p));
+  return parts.some((p) => ['.git', '.claude', '.grok', '.cursor', '.husky', '.mcp.json'].includes(p));
 }

@@ -481,8 +481,7 @@ export class AgentManager extends EventEmitter {
   #whyAsk(run, tool, input, drive) {
     if (tool === WEBSITE) return NEW_WEBSITE;
     if (drive && COMMANDS.has(tool)) return 'this project is a whole drive, so every command asks';
-    const lane = this.lanes?.get(run.agent);
-    const why = reviewCall({ tool, input, cwd: run.cwd, shell: lane?.shell, moved: run.moved });
+    const why = reviewCall({ tool, input, cwd: run.cwd, shell: run.shell, moved: run.moved });
     if (why) return why;
     try { this.#keepCopy(run, tool, input); return null; } catch (err) { return `it can't be undone: ${err.message}`; }
   }
@@ -492,7 +491,7 @@ export class AgentManager extends EventEmitter {
   /** Why this command can't do its work in the sandbox, so it asks and runs outside ('' where the review of the command says why), or null when it can. */
   #whyOutside(run, tool, input) {
     if (!run.box || !SANDBOXED.has(tool) || typeof input.command !== 'string') return null;
-    const shell = tool === 'PowerShell' ? 'powershell' : this.lanes?.get(run.agent)?.shell;
+    const shell = tool === 'PowerShell' ? 'powershell' : run.shell;
     if (needsSignIn(input.command, shell)) return SIGN_IN;
     if (startsRepo(input.command, shell) && !fs.existsSync(path.join(run.cwd, '.git'))) return NEW_REPO;
     return reachesOut({ command: input.command, cwd: run.cwd, shell, moved: run.moved }) ? '' : null;
@@ -672,19 +671,20 @@ export class AgentManager extends EventEmitter {
     };
   }
 
-  /** The session `agent` continues here: its latest session:new, else the header's; resumed once a run of it got started. */
+  /** The session `agent` continues here: its latest session:new, else the header's; resumed once a run of it got started. One on a plan holds nothing of the runs on a key after it: a new one is told them. */
   #session(t, agent) {
     const header = t.events[0].meta;
     let sessionId = header.sessions?.[agent] ?? header.sessionId; let from = 0;
     t.events.forEach((e, i) => { if (e.author === agent && e.meta?.type === 'session:new') { sessionId = e.meta.sessionId; from = i; } });
-    const resume = t.events.slice(from).some((e) => e.author === agent && e.meta?.type === 'agent:end' && e.meta.started);
+    const last = t.events.slice(from).findLast((e) => e.author === agent && e.meta?.type === 'agent:end' && e.meta.started);
+    const resume = Boolean(last) && !(this.lanes?.get(agent)?.billed === false && last.meta.billed !== false);
     return { sessionId, resume };
   }
 
-  /** At the cap, an agent is paused unless it is known to run on a plan: its latest run anywhere, else this thread's, else assume billed. */
-  #overCap(t, agent) {
+  /** At the cap, an agent is paused unless it is known to run on a plan: its lane says so, else its latest run anywhere, else this thread's, else assume billed. */
+  #overCap(t, agent, now = this.lanes?.get(agent)?.billed) {
     if (!Number.isFinite(this.budget.maxUsd) || this.budget.spent < this.budget.maxUsd) return false;
-    const known = this.#billed.get(agent) ?? t.events.findLast((e) => e.author === agent && e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed;
+    const known = now ?? this.#billed.get(agent) ?? t.events.findLast((e) => e.author === agent && e.meta?.type === 'agent:end' && typeof e.meta.billed === 'boolean')?.meta.billed;
     return known !== false;
   }
 
@@ -814,12 +814,14 @@ export class AgentManager extends EventEmitter {
     const sandbox = await Promise.race([this.#sandboxFor(run), run.stopped]);
     if (run.stopReason) return { started: false, end: null, exit: null };
     const lane = this.#lane(run.agent);
+    run.shell = lane.shell; // as it starts: a sign-in meanwhile may give the next run another
+    const { billed } = lane;
     const checks = []; // Claude Code runs its own commands: each must have gone through the sandbox
     run.handle = lane.runTask({
       cwd: run.cwd, runs: path.join(this.home, 'runs'), ...(sandbox ? { sandbox } : {}), sessionId, resume, model: null, prompt: run.prompt ?? task,
       approve: { url: this.approveUrl, token: run.token }, // the Claude lane's bridge
       ask: (tool, input, toolUseId) => this.approve(run.key, { tool_name: tool, input, tool_use_id: toolUseId }), // lanes the hub runs tools for
-      budget: { canSpend: () => !capped || !this.#overCap(t, run.agent), capped, maxUsd: capped && this.#billed.get(run.agent) !== false ? this.#share(run) : null },
+      budget: { canSpend: () => !capped || !this.#overCap(t, run.agent, run.billed ?? billed), capped, maxUsd: capped && this.#billed.get(run.agent) !== false ? this.#share(run) : null },
       history: historyFrom(t.events.slice(0, run.startAt), run.agent, { current: run.taskAt }), // everything before this run but its own task
     });
     if (run.stopReason) run.handle.stop();
@@ -827,6 +829,7 @@ export class AgentManager extends EventEmitter {
     const calls = new Map();
     for await (const e of run.handle.events) {
       if (e.type === 'init') { out.started = true; run.billed = e.billed; this.#billed.set(run.agent, e.billed); }
+      else if (e.type === 'session') t.append(run.agent, '', { type: 'session:new', sessionId: e.sessionId, ...(e.lost ? { reason: e.lost } : { first: true }) }); // the agent names its sessions itself
       else if (e.type === 'text') t.append(run.agent, e.text, { type: 'agent:text' });
       else if (e.type === 'tool:call') {
         calls.set(e.toolUseId, e);

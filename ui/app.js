@@ -7,7 +7,7 @@ import { sandboxHtml, windowsSetupHtml } from '/sandbox.js';
 import { AGENTS, LIVE, NAME, UNKNOWN, agentLive, chatHtml, dirLabel, memberStatus, money, tandem, workHtml, workMembers } from '/thread.js';
 import { patch } from '/patch.js';
 import { atToken, insertFile, filePickHtml, pickKey } from '/files.js';
-import { setupHtml, setupBannerHtml } from '/setup.js';
+import { grokHtml, setupHtml, setupBannerHtml } from '/setup.js';
 import { updateBannerHtml } from '/update.js';
 import { shortcutFor, stepKey, shortcutsHtml } from '/keys.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
@@ -105,6 +105,7 @@ import { activityHtml } from '/activity.js';
     Object.assign(S, { events: st.events, busy: st.busy, busyIn: st.busyIn, live: st.live && { ...st.live, lanes: new Map(st.live.lanes.map((l) => [l.name, { ...l }])) }, lanes: st.lanes, budget: st.budget, settings: st.settings, keychain: st.keychain, session: st.session, project: st.project ?? 'chats', thread: st.thread ?? null, kind: st.kind ?? 'chat', agent: st.agent ?? null, agents: st.agents ?? [], badges: st.pendingByThread ?? {} });
     if (S.sandbox?.works !== st.sandbox?.works || S.sandbox?.reason !== st.sandbox?.reason) boxes.clear(); // tried since, or set up: ask again
     S.sandbox = st.sandbox ?? null;
+    S.grok = st.grok ?? null;
     applyTheme(S.settings.theme);
     $('themeBtn').textContent = themeLabel(S.settings.theme);
     renderAll(); renderActBadge();
@@ -171,14 +172,15 @@ import { activityHtml } from '/activity.js';
     $('chips').innerHTML = chipsHtml({ members: S.kind === 'work' ? workMembers(S) : AGENTS, lanes: S.lanes, agents: S.agents });
     const b = S.budget;
     if (!b) return;
-    const sessionCost = { billed: 0, notional: 0, unknown: false };
+    const sessionCost = { billed: 0, notional: 0, unknown: false }; const onPlan = new Set();
     for (const e of S.events) {
       const m = e.meta ?? {};
       if (m.costUnknown) sessionCost.unknown = true; // xAI gave no price or no usage for a call
       if (m.costUsd == null) continue;
       sessionCost[m.billed ? 'billed' : 'notional'] += m.costUsd;
+      if (!m.billed && m.costUsd) onPlan.add(e.author);
     }
-    $('spend').innerHTML = `<b>${money(sessionCost.billed)}${sessionCost.unknown ? UNKNOWN : ''}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}${sessionCost.notional ? `<br>Claude ${money(sessionCost.notional)} on your plan (not billed)` : ''}`;
+    $('spend').innerHTML = `<b>${money(sessionCost.billed)}${sessionCost.unknown ? UNKNOWN : ''}</b> billed this conversation${b.maxUsd ? ` · cap ${money(b.maxUsd)}` : ''}${sessionCost.notional ? `<br>${esc([...onPlan].map((a) => S.agents?.find((x) => x.id === a)?.label ?? a).join(' and '))} ${money(sessionCost.notional)} on your plan (not billed)` : ''}`;
   }
 
   $('log').addEventListener('click', async (e) => {
@@ -632,7 +634,7 @@ import { activityHtml } from '/activity.js';
   $('settingsBtn').addEventListener('click', () => {
     const k = S.keychain ?? {};
     $('anthropicHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set ANTHROPIC_API_KEY in your environment instead.` : `An Anthropic Console API key (console.anthropic.com, API keys). Claude's calls are billed to that account. ${S.lanes.claude?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
-    $('keyHint').textContent = k.problem ? `No usable keychain here (${k.problem}). Set XAI_API_KEY in your environment instead.` : `Stored in ${k.backend}, never in a file. ${S.lanes.grok?.problem ? 'No key saved yet.' : 'A key is set; saving replaces it.'}`;
+    $('keyHint').textContent = `${k.problem ? `No usable keychain here (${k.problem}). Set XAI_API_KEY in your environment instead.` : `Stored in ${k.backend}, never in a file.`} Every call with it is billed. ${S.grok?.key ? 'A key is set; saving replaces it.' : 'No key saved yet.'}`;
     $('key').value = ''; $('anthropicKey').value = '';
     $('keyErr').textContent = '';
     $('anthropicKeyErr').textContent = '';
@@ -640,8 +642,27 @@ import { activityHtml } from '/activity.js';
     $('cap').value = S.settings.maxUsd ?? '';
     $('claudeModel').value = S.lanes.claude?.model ?? '';
     $('grokModel').value = S.lanes.grok?.model ?? '';
+    $('grokModels').innerHTML = (S.grok?.models ?? []).map((m) => `<option value="${esc(m)}">`).join('');
     renderSandboxSettings();
+    renderGrok();
     $('settings').showModal();
+  });
+  // Signing in to the Grok plan, in Settings and in setup: both follow the state as it changes.
+  let grokOnPlan = null;
+  function renderGrok() {
+    for (const el of document.querySelectorAll('[data-grok]')) el.innerHTML = grokHtml(S.grok);
+    const now = Boolean(S.grok?.plan);
+    if (grokOnPlan !== null && now !== grokOnPlan) { if (now) toast('Signed in: Grok now runs on your plan'); loadSetup(); }
+    grokOnPlan = now;
+  }
+  on('state', renderGrok);
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-grok-signin],[data-grok-cancel]');
+    if (!b) return;
+    b.disabled = true;
+    if (b.dataset.grokCancel) await act('/api/grok/cancel', {});
+    else { const r = await act('/api/grok/signin', {}); if (r?.url) window.open(r.url, '_blank', 'noopener'); } // the link is shown too, if this is blocked
+    b.disabled = false;
   });
   const KEY_FIELDS = [['anthropic', 'anthropicKey'], ['xai', 'key']];
   async function saveKeyField([provider, id]) {
@@ -678,8 +699,10 @@ import { activityHtml } from '/activity.js';
     for (const behind of [$('side'), $('main')]) behind.inert = setupOpen; // not reachable by Tab either
     if (setupOpen) {
       const typed = [...$('setup').querySelectorAll('input')].map((i) => [i.id, i.value]);
+      const keyOpen = $('setup').querySelector('details')?.open;
       $('setup').innerHTML = setupHtml(setup, { canPickFolder: setup.canPickFolder });
       for (const [id, value] of typed) if (value && $(id)) $(id).value = value; // saving one field doesn't empty the others
+      if (keyOpen && $('setup').querySelector('details')) $('setup').querySelector('details').open = true;
     }
     $('setupBanner').innerHTML = setupOpen ? '' : setupBannerHtml(setup);
   }
