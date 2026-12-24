@@ -26,6 +26,7 @@ async function main() {
   if (command === '--version') { console.log(`grok ${plan.version ?? '1.0.116'} (abc1234)`); return; }
   if (command === 'models') {
     const signedIn = plan.signedInFile ? fs.existsSync(plan.signedInFile) : plan.signedIn !== false;
+    if (!signedIn && plan.renews) fs.writeFileSync(plan.signedInFile, ''); // an expired login: it says so first, then renews it
     console.log(signedIn ? 'You are logged in with grok.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6' : 'You are not authenticated.\n\nDefault model: grok-4.6');
     return;
   }

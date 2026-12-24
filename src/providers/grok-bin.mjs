@@ -68,8 +68,8 @@ export class GrokSignIn extends EventEmitter {
 
   constructor({ find = resolveGrok, spawnFn = spawn, home = grokHome(), exists = fs.existsSync, signInMs = SIGN_IN_MS } = {}) {
     super();
-    Object.assign(this, { find, spawnFn, signInMs, bin: find() });
-    this.signedIn = Boolean(this.bin) && exists(path.join(home, 'auth.json')); // a guess until refresh() has asked: the file is never opened
+    Object.assign(this, { find, spawnFn, signInMs, bin: find(), hasLogin: () => exists(path.join(home, 'auth.json')) }); // the file is never opened
+    this.signedIn = Boolean(this.bin) && this.hasLogin(); // a guess until refresh() has asked
   }
 
   state() {
@@ -92,12 +92,19 @@ export class GrokSignIn extends EventEmitter {
   async #check() {
     this.bin = this.find();
     if (!this.bin) { Object.assign(this, { signedIn: false, problem: null, models: [], model: null }); return; }
-    const [version, listed] = await Promise.all([run(this.bin, ['--version'], this.spawnFn), run(this.bin, ['models'], this.spawnFn)]);
+    const [version, listed] = await Promise.all([run(this.bin, ['--version'], this.spawnFn), this.#models()]);
     const major = Number(/(\d+)\.\d+\.\d+/.exec(version.out)?.[1] ?? NaN);
     this.problem = version.code === null ? `Grok Build doesn't start (${this.bin}).` : major >= 2 ? ELSEWHERE : null;
     if (listed.code === null && !this.problem) return; // no answer (offline, slow): keep what was known
     const { signedIn, models, model } = readModels(listed.out);
     Object.assign(this, { signedIn: signedIn && !this.problem, models, model });
+  }
+
+  /** A login lasts some hours. Once it has run out, `grok models` says "not authenticated" and only then renews it, so ask again. */
+  async #models() {
+    const ask = () => run(this.bin, ['models'], this.spawnFn);
+    const first = await ask();
+    return first.code === null || readModels(first.out).signedIn || !this.hasLogin() ? first : ask();
   }
 
   /** A run found out that the sign-in is gone. */

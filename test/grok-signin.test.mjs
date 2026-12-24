@@ -46,6 +46,21 @@ test('who is signed in, and the plan\'s models, come from Grok Build itself', as
   assert.match(out.why(), /isn't signed in/);
 });
 
+test('a login that ran out overnight is renewed by Grok Build while it says "not authenticated": asked again', async () => {
+  const dir = tmp(); const log = path.join(dir, 'log');
+  const plan = { signedInFile: path.join(dir, 'in'), renews: true };
+  const s = signIn(plan, { spawnFn: fakeGrok(plan, log), exists: () => true });
+  await s.refresh();
+  assert.deepEqual([s.signedIn, s.why()], [true, null]);
+  const asked = () => readLog(log).filter((l) => l.args?.[0] === 'models').length;
+  assert.equal(asked(), 2);
+  await s.refresh();
+  assert.equal(asked(), 3, 'asked once when signed in');
+  const never = path.join(dir, 'never');
+  await signIn({}, { spawnFn: fakeGrok({ signedIn: false }, never) }).refresh();
+  assert.equal(readLog(never).filter((l) => l.args?.[0] === 'models').length, 1, 'no login at all: asked once');
+});
+
 test('signing in: the link and code come out, and the state follows it to its end', async () => {
   const file = path.join(tmp(), 'in');
   const s = signIn({ signedInFile: file, link: LINK, loginMs: 300 });
