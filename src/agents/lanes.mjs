@@ -21,7 +21,7 @@ export function agentLanes({ keyFor, providers = {}, runClaude = runAgentTask, r
     label: 'Grok',
     get shell() { return process.platform !== 'win32' || (mine?.onPlan && bash()) ? 'sh' : 'cmd'; },
     get billed() { return !mine?.onPlan; },
-    available: () => (mine?.onPlan || keyFor('xai') ? null : mine?.signIn?.why() ?? 'Grok needs an xAI API key: add one in Settings'),
+    available: () => (mine?.onPlan || keyFor('xai') ? null : mine?.signIn?.why() ?? "Grok isn't signed in: sign in with your Grok account in Settings."),
     runTask: (opts) => (mine?.onPlan ? runGrokPlan({
       ...opts, bin: mine.signIn.bin, model: mine.planModel, bash: bash(),
       setup: () => extras({ bin: mine.signIn.bin, cwd: opts.cwd, home, log }),

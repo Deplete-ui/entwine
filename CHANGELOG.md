@@ -6,6 +6,13 @@
 - Sign in with Grok: chats and work run on your own Grok plan, with no API key and nothing billed per use. It works through xAI's Grok Build; setup and Settings walk you through it. An xAI key still works when you aren't signed in.
 - On your plan, Grok's agent has what Claude's has: your skills, plugins, agents, commands, `CLAUDE.md` and rules. It also has helpers and background commands, and goes on with the same session from task to task.
 
+**Fixed**
+- Auto let some commands delete files without asking: code given to `tsx` or `ts-node`, `cmake -E rm`, and deletions run through `timeout`, `c8`, `nyc`, `yarn run` or code `node` loads first. They ask now.
+- Auto no longer stops for some plain look-ups with `grep`, `curl` and `gh`, or for a commit message that looks like a path.
+- On Mac and Linux, what Grok Build had started could keep running after it crashed.
+- Two terminal runs started in the same second shared a transcript.
+- In a narrow window, the sidebar closes with Escape or a click beside it. Status lines from an earlier step no longer sit under a newer one.
+
 **Good to know**
 - Skills built into Claude Code itself (like `/simplify`), plugin hooks, and the hooks and MCP servers a project sets up stay Claude's own.
 - With only Grok on a plan, setup no longer asks for a spending cap.

@@ -8,6 +8,7 @@ import { globToRegExp } from './grok-tools.mjs';
 import { splitCommand } from './shell-words.mjs';
 
 const WIN = process.platform === 'win32';
+const ONE_CASE = WIN || process.platform === 'darwin'; // Foo.txt and foo.txt are one file
 const MAX_DEPTH = 4; // commands inside commands (npm run → sh -c → …)
 const SCRIPT_MAX = 1024 * 1024;
 
@@ -38,6 +39,12 @@ const maybeFlag = (args, ...names) => args.some((a) => { const [head] = a.split(
 /** A short option alone or in a cluster: -rf holds r and f. */
 const short = (args, ...letters) => args.some((a) => /^-[a-zA-Z]+$/.test(a) && letters.some((l) => a.includes(l)));
 const operands = (args) => args.filter((a) => !a.startsWith('-'));
+/** Where the first operand is, past the options in `values`, which take the next word; -1 without one. */
+function firstOperand(args, values = []) {
+  let at = 0;
+  while (args[at]?.startsWith('-')) at += values.includes(args[at]) ? 2 : 1;
+  return at < args.length ? at : -1;
+}
 
 const READERS = ['ls', 'dir', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'findstr', 'pwd', 'echo', 'printf', 'which', 'where', 'whoami', 'stat', 'file', 'diff', 'cmp', 'cut', 'tr', 'jq', 'basename', 'dirname', 'true', 'false', 'test', '[', 'sleep', 'du', 'df', 'uname', 'ver', 'printenv', 'seq', 'nl', 'column', 'realpath', 'readlink', 'md5sum', 'sha1sum', 'sha256sum', 'comm', 'fold', 'rev', 'tac', 'rem', 'more', 'less', 'cls', 'clear', '[[', 'ps', 'tasklist', 'get-childitem', 'get-content', 'get-item', 'get-location', 'get-command', 'get-date', 'get-filehash', 'get-process', 'gci', 'gc', 'select-object', 'select-string', 'sort-object', 'measure-object', 'format-table', 'format-list', 'out-string', 'out-null', 'out-host', 'write-output', 'write-host', 'convertfrom-json', 'convertto-json', 'compare-object', 'test-path', 'resolve-path', 'join-path', 'split-path', 'where-object', 'start-sleep'];
 const TEXT_ONLY = new Set(['echo', 'printf', 'rem', 'write-output', 'write-host']); // their words are words, not paths
@@ -64,9 +71,34 @@ const pick = (args, good, name) => {
 rule([...READERS, ...MAKERS], () => null);
 rule(DELETERS, () => DELETE);
 rule(DEV_TOOLS, () => null);
+/** Coverage tools run the command after their own options. */
+const COVERS = ['--extension', '--require', '--config', '--nycrc-path', '--cwd', '-r', '--reporter', '-n', '--include', '-x', '--exclude', '-o', '--reports-dir', '--report-dir', '--src', '--temp-directory', '--temp-dir', '--lines', '--branches', '--functions', '--statements'];
+const coverTool = (more) => (args, ctx) => {
+  const at = firstOperand(args, [...COVERS, ...more]);
+  const own = args.slice(0, at < 0 ? undefined : at);
+  const first = own.flatMap((a, i) => (a === '--require' || (a === '-i' && more.includes(a)) ? [own[i + 1] ?? ''] : a.startsWith('--require=') ? [a.slice(10)] : []));
+  return first.map((what) => loadsFirst(what, ctx)).find(Boolean) ?? ( at < 0 || ['report', 'check-coverage'].includes(args[at]) ? null : reviewWords(args.slice(at), ctx));
+};
+rule('c8', coverTool(['-c']));
+rule('nyc', coverTool(['-e', '-i']));
+rule('coverage', (args, ctx) => {
+  if (args[0] !== 'run') return null;
+  let at = 1; // past its own options: what is left is what python would be given
+  while (/^(-[ap]|--(?!version|help)[a-z-]+(=.*)?)$/s.test(args[at] ?? '')) at += /^--(source|omit|include|rcfile|data-file|context|concurrency|source-pkgs|source-dirs)$/.test(args[at]) ? 2 : 1;
+  return RULES.get('python')(args.slice(at), ctx);
+});
 rule(['turbo', 'playwright'], (args) => (operands(args).some((a) => RISKY_NAME.test(a)) ? asks('its name suggests more than a build or a test') : null));
 const target = (args) => (args.some((a) => RISKY_TARGET.test(a)) ? loss('that target can delete or publish things') : null);
-rule(TASK_RUNNERS, (args) => target(operands(args)) ?? (args.some((a) => /^(--)?install/.test(a)) ? asks('it installs outside the project folder') : null));
+const tasks = (args) => target(operands(args)) ?? (args.some((a) => /^(--)?install/.test(a)) ? asks('it installs outside the project folder') : null);
+rule(TASK_RUNNERS, tasks);
+rule('cmake', (args, ctx) => {
+  const tool = args.indexOf('-E');
+  if (tool >= 0 && args[tool + 1] === 'time' && args[tool + 2]) return reviewWords(args.slice(tool + 2), ctx);
+  if (tool >= 0) return /^(rm|remove|remove_directory)$/.test(args[tool + 1]) ? DELETE : ['echo', 'cat', 'capabilities', 'environment', 'compare_files', 'make_directory', 'touch', 'md5sum', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum', 'sleep', 'true', 'false'].includes(args[tool + 1]) ? null : asks('entwine can\'t tell what it runs');
+  return args.some((a) => a.startsWith('-P')) ? asks('it runs a script entwine can\'t follow') : tasks(args);
+});
+rule('make', (args) => (maybeFlag(args, '--eval') || args.some((a) => a.startsWith('-E')) ? INLINE : tasks(args)));
+rule('rake', (args) => (args.some((a) => /^(-[eEp]|--execute)/.test(a)) ? code(args.join('\n')) ?? INLINE : tasks(args)));
 rule(['gradle', 'gradlew', 'mvn', 'mvnw'], (args) => target(operands(args).filter((a) => a !== 'clean'))); // their clean only clears build output
 rule(['date', 'hostname'], (args) => (operands(args).some((a) => !a.startsWith('+')) || flagIn(args, '-s', '--set') ? asks('it can change a system setting') : null));
 rule(['sort', 'tree'], (args, ctx) => (args.some((a) => /^--(o|comp)/.test(a) || /^-[a-zA-Z]*o/.test(a) || (ctx.shell === 'cmd' && /^\/o/i.test(a))) ? loss('it can overwrite a file') : null));
@@ -127,10 +159,17 @@ rule('chmod', (args) => (args.length > 1 && /^([ugoa]*\+x|7[05][05]|644)$/.test(
 rule('export', (args) => (args.length && args.every((a) => ENV_OK.test(a)) ? null : VARIABLE));
 rule(['source', '.'], (args) => (args.length === 1 && /(^|[\\/])\.?v?env[\\/](bin|scripts)[\\/]activate$/i.test(args[0]) ? null : asks('it runs a script entwine can\'t follow')));
 rule('git', (args, ctx) => git(args, ctx));
-rule(['npm', 'pnpm', 'yarn', 'bun'], (args, ctx) => packages(args, ctx));
+rule(['npm', 'pnpm'], (args, ctx) => packages(args, ctx));
+rule(['yarn', 'bun'], (args, ctx) => packages(args, ctx, { runsMore: true }));
 rule(['npx', 'pnpx', 'bunx'], (args, ctx) => runner(args, ctx));
-rule('deno', (args, ctx) => (['test', 'check', 'fmt', 'lint', 'info', 'doc', 'bench', '--version'].includes(args[0]) ? null : script(args[0] === 'run' ? args.slice(1) : args, ctx, { inline: ['eval'], fine: [] })));
-rule('node', (args, ctx) => script(args, ctx, { inline: ['-e', '-p', '-pe', '--eval', '--print'], fine: ['--test', '--check', '-c', '--version', '-v', '--help'] }));
+rule('deno', (args, ctx) => (['test', 'check', 'fmt', 'lint', 'info', 'doc', 'bench', '--version'].includes(args[0]) ? null : script(args[0] === 'run' ? args.slice(1) : args, ctx, { inline: ['eval'], fine: [], loads: ['--import', '--require', '--preload'] })));
+const TS_FILES = ['.ts', '.tsx', '.mts', '.js', '/index.ts', '/index.js']; // src/index may be src/index.ts
+const JS_INLINE = ['-e', '-p', '-pe', '--eval', '--print'];
+const JS_LOADS = ['-r', '--require', '--import', '--loader', '--experimental-loader', '--test-reporter', '--test-global-setup'];
+const JS_VALUES = ['-C', '--conditions', '--title', '--input-type', '--test-name-pattern', '--test-skip-pattern', '--test-reporter-destination', '--watch-path', '--env-file', '--env-file-if-exists', '--tsconfig'];
+rule('node', (args, ctx) => script(args, ctx, { inline: JS_INLINE, fine: ['--test', '--check', '-c', '--version', '-v', '--help'], loads: JS_LOADS, values: JS_VALUES }));
+rule('tsx', (args, ctx) => script(args[0] === 'watch' ? args.slice(1) : args, ctx, { inline: JS_INLINE, fine: ['--test', '--version', '-v', '--help', '-h'], loads: JS_LOADS, values: JS_VALUES, tries: TS_FILES }));
+rule('ts-node', (args, ctx) => script(args, ctx, { inline: JS_INLINE, fine: ['--version', '-v', '-vv', '-vvv', '--help', '-h', '--showConfig'], loads: JS_LOADS, tries: TS_FILES, values: ['--transpiler', '-P', '--project', '-O', '--compilerOptions', '-C', '--compiler', '-I', '--ignore', '-D', '--ignoreDiagnostics', '--cwd'] }));
 rule(['python', 'python3', 'py'], (args, ctx) => {
   const m = args.indexOf('-m');
   if (m >= 0 && m === args.findIndex((a) => !/^-[uBsSOE]+$/.test(a))) {
@@ -138,7 +177,8 @@ rule(['python', 'python3', 'py'], (args, ctx) => {
     if (mod === 'pip') return pip(args.slice(m + 2));
     if (mod === 'venv' && maybeFlag(args, '--clear')) return DELETE;
     if (mod === 'json.tool' && operands(args.slice(m + 2)).length > 1) return writesTo(operands(args.slice(m + 2))[1], ctx);
-    return ['pytest', 'unittest', 'venv', 'json.tool', 'compileall', 'http.server', 'doctest', 'black', 'ruff', 'mypy', 'flake8', 'isort', 'coverage', 'build'].includes(mod) ? null : unknown(`python -m ${mod}`);
+    if (mod === 'coverage') return RULES.get('coverage')(args.slice(m + 2), ctx);
+    return ['pytest', 'unittest', 'venv', 'json.tool', 'compileall', 'http.server', 'doctest', 'black', 'ruff', 'mypy', 'flake8', 'isort', 'build'].includes(mod) ? null : unknown(`python -m ${mod}`);
   }
   return script(args, ctx, { inline: ['-c'], fine: ['--version', '-V', '--help'] });
 });
@@ -163,7 +203,17 @@ rule('composer', (args) => pick(args, ['install', 'require', 'update', 'test', '
 rule('bundle', (args, ctx) => (args[0] === 'exec' ? reviewWords(args.slice(1), ctx) : pick(args, ['install', 'add', 'update', 'list', 'show', 'check'], 'bundle')));
 
 // ---- other machines and this one --------------------------------------------------------------
-rule('gh', (args) => (['view', 'list', 'status', 'diff', 'checks'].includes(operands(args)[1]) ? null : SEND));
+rule('gh', (args) => {
+  const words = []; // gh <what> <do>, wherever -R says which repository
+  for (let i = 0; i < args.length && words.length < 2; i++) {
+    if (/^(-R|--repo)$/.test(args[i])) i++;
+    else if (/^(-R|--repo=)./.test(args[i])) continue;
+    else if (args[i].startsWith('-')) break;
+    else words.push(args[i]);
+  }
+  if (!words.length) return args.every((a) => ['--version', '--help'].includes(a)) ? null : SEND;
+  return ['status', 'search', 'version', 'help'].includes(words[0]) || ['view', 'list', 'status', 'diff', 'checks', 'watch'].includes(words[1]) ? null : SEND;
+});
 rule('docker', (args) => {
   const sub = args[0] === 'compose' ? args.slice(1) : args;
   const ok = ['ps', 'images', 'logs', 'inspect', 'build', 'version', 'info', 'up', 'config', 'top', 'stats'].includes(sub.find((a) => !a.startsWith('-')));
@@ -171,14 +221,22 @@ rule('docker', (args) => {
 });
 const nullDevice = (p) => /^(\/dev\/null|nul)$/i.test(p);
 const CURL_ALONE = ['--silent', '--show-error', '--location', '--fail', '--head', '--include', '--verbose', '--compressed', '--no-progress-meter', '--version'];
-const CURL_WITH_VALUE = ['-m', '--max-time', '--connect-timeout', '-A', '--user-agent', '-w', '--write-out', '--retry'];
+const CURL_WITH_VALUE = ['-m', '--max-time', '--connect-timeout', '-A', '--user-agent', '--retry'];
+/** Whether a curl option only shapes a plain GET, with the value it was given. */
+const curlFine = (a, value) => CURL_WITH_VALUE.includes(a)
+  || (['-w', '--write-out'].includes(a) && !/^@|%output\{/.test(value)) // those read a file, or write one
+  || (['-H', '--header'].includes(a) && !value.startsWith('@'))
+  || (['-X', '--request'].includes(a) && /^(GET|HEAD)$/i.test(value))
+  || (['-o', '--output'].includes(a) && nullDevice(value));
 rule('curl', (args) => {
   for (let i = 0; i < args.length; i++) {
-    const a = args[i]; const next = args[i + 1] ?? '';
+    const a = args[i];
     if (!a.startsWith('-') || /^-[sSLfiIvkNg]+$/.test(a) || CURL_ALONE.includes(a)) continue;
-    const harmlessPair = CURL_WITH_VALUE.includes(a) || (['-H', '--header'].includes(a) && !next.startsWith('@')) || (['-X', '--request'].includes(a) && /^(GET|HEAD)$/i.test(next)) || (['-o', '--output'].includes(a) && nullDevice(next));
-    if (!harmlessPair) return sends('it can send data out or overwrite a file');
-    i++;
+    const [, letter, stuck] = /^-[sSLfiIvkNg]*([mAwHXo])(.*)$/s.exec(a) ?? []; // -so /dev/null, -m5
+    const [long, joined] = a.split(/=(.*)/s);
+    const given = letter ? stuck : joined;
+    if (!curlFine(letter ? `-${letter}` : long, given || (args[i + 1] ?? ''))) return sends('it can send data out or overwrite a file');
+    if (!given) i++;
   }
   return null;
 });
@@ -226,7 +284,9 @@ rule('xargs', (args, ctx) => {
 });
 rule('timeout', (args, ctx) => { // coreutils' "timeout 60 cmd"; Windows' own only waits
   if (ctx.shell === 'cmd' && args[0]?.startsWith('/')) return null;
-  const at = args.findIndex((a) => /^\d/.test(a));
+  const at = firstOperand(args, ['-k', '--kill-after', '-s', '--signal']);
+  const own = at < 0 ? args : args.slice(0, at);
+  if (own.some((a) => a.startsWith('-') && !/^(-[ks].*|-[vfp]|--(kill-after|signal)(=.*)?|--(verbose|foreground|preserve-status|help|version))$/.test(a))) return asks('entwine can\'t tell what it runs');
   return at >= 0 && args[at + 1] ? reviewWords(args.slice(at + 1), ctx) : null;
 });
 rule(['time', 'nice', 'nohup', 'command'], (args, ctx) => (/^-[vV]$/.test(args[0] ?? '') ? null : args.length && !args[0].startsWith('-') ? reviewWords(args, ctx) : asks('entwine can\'t tell what it runs')));
@@ -281,14 +341,21 @@ function git(args, ctx) {
 
 const NPM_SENDS = ['publish', 'unpublish', 'deprecate', 'dist-tag', 'login', 'logout', 'adduser', 'token', 'owner', 'access', 'org', 'team'];
 const NPM_PLAIN = ['install', 'i', 'ci', 'add', 'ls', 'list', 'outdated', 'view', 'info', 'show', 'why', 'explain', 'uninstall', 'remove', 'un', 'update', 'up', 'dedupe', 'init', 'fund', 'doctor', 'help', 'bin', 'root', 'pack'];
-function packages(args, ctx) {
+/** `runsMore`: yarn run and bun run also start a tool or a file when the project has no script of that name. */
+function packages(args, ctx, { runsMore = false } = {}) {
   if (args.some((a) => ['-g', '--global', '--location=global'].includes(a)) || args[0] === 'global') return asks('it installs outside the project, for the whole PC');
   if (args.some((a) => /^(--prefix|-C|--cwd|--dir|--script-shell)/.test(a))) return asks('it works in another folder or shell');
   const sub = args.find((a) => !a.startsWith('-'));
   if (sub === undefined) return null; // bare yarn installs; the rest print help or a version
   const rest = args.slice(args.indexOf(sub) + 1);
   if (NPM_SENDS.includes(sub)) return sub === 'publish' && rest.includes('--dry-run') ? null : SEND;
-  if (['run', 'run-script'].includes(sub)) return packageScript(operands(rest)[0] ?? '', ctx);
+  if (['run', 'run-script'].includes(sub)) {
+    const elsewhere = rest.some((a) => /^(--filter|-F)(=|$)/.test(a)); // a script of another package here
+    const at = firstOperand(rest, ['--filter', '-F']);
+    if (!runsMore || elsewhere || at < 0 || Object.hasOwn(scriptsOf(ctx), rest[at])) return packageScript(rest[at] ?? '', ctx);
+    if (exists(full(rest[at], ctx))) return scriptFile(rest[at], ctx);
+    return RULES.has(rest[at]) ? reviewWords(rest.slice(at), ctx) : runner(rest.slice(at), ctx);
+  }
   if (['test', 't', 'tst', 'start', 'stop', 'restart'].includes(sub)) return packageScript(sub.startsWith('t') ? 'test' : sub, ctx);
   if (['exec', 'x', 'dlx'].includes(sub)) return runner(rest, ctx);
   if (sub === 'init' && operands(rest).length) return unknown(`npm init ${operands(rest)[0]}`); // runs create-<name> from the internet
@@ -310,7 +377,7 @@ function packageScript(name, ctx) {
     const text = scripts[s].replace(OWN_OUTPUT, 'echo');
     if (PUBLISHES.test(text)) return loss(`its "${s}" script sends or publishes something`);
     if (DELETES.test(text)) return loss(`its "${s}" script can delete files`);
-    const r = inner(text, { ...ctx, shell: WIN ? 'cmd' : 'sh' });
+    const r = inner(text, { ...ctx, shell: WIN ? 'cmd' : 'sh', ownScript: true });
     if (r?.loss || r?.out) return loss(`its "${s}" script: ${r.why}`);
   }
   return null;
@@ -324,17 +391,30 @@ function runner(args, ctx) {
   return DEV_TOOLS.includes(name) || DELETERS.includes(name) ? RULES.get(name)(rest.slice(1), ctx) : unknown(name);
 }
 
-/** An interpreter running a file of the project, or inline code. */
-function script(args, ctx, { inline, fine, shell = null }) {
-  if (args.some((a) => /^--(import|require|loader|experimental-loader)=/.test(a))) return asks('it loads extra code first');
+const LOADED = new Set([...DEV_TOOLS, 'dotenv', 'tsconfig-paths', 'source-map-support', 'global-jsdom', 'jsdom-global', 'reflect-metadata', '@swc-node', '@babel', 'spec', 'tap', 'dot', 'junit', 'lcov']); // what node may load first: known tools, and its own test reporters
+/** Code an interpreter loads before the rest: a file of the project is read like any script, a package has to be known. */
+function loadsFirst(what, ctx) {
+  if (/^\.{0,2}[\\/]|^[a-zA-Z]:[\\/]|\.[cm]?[jt]sx?$/.test(what) && !/^[a-z]{2,}:/i.test(what)) return scriptFile(what, ctx);
+  return LOADED.has(what.split('/')[0]) ? null : asks('it loads extra code first');
+}
+
+/** An interpreter running a file of the project, or inline code. `loads`: options naming code to load first; `values`: others that take the next word. */
+function script(args, ctx, { inline, fine, shell = null, loads = [], values = [], tries = [] }) {
   const at = args.findIndex((a) => inline.some((f) => a === f || (f.startsWith('--') && a.startsWith(`${f}=`))));
-  const file = args.findIndex((a) => !a.startsWith('-'));
+  const file = firstOperand(args, [...loads, ...values]);
+  for (const [i, a] of args.slice(0, file < 0 ? undefined : file).entries()) {
+    const flag = loads.find((f) => a === f || a.startsWith(f.startsWith('--') ? `${f}=` : f));
+    if (ctx.ownScript && args.includes('--test')) continue; // the project's own test setup is no more read than its tests are
+    const r = flag ? loadsFirst(a === flag ? args[i + 1] ?? '' : a.slice(flag.length).replace(/^=/, ''), ctx) : null;
+    if (r) return r;
+  }
   if (at >= 0 && (file < 0 || at < file)) {
     return code(args.slice(at).join('\n'));
   }
   if (args.slice(0, file < 0 ? undefined : file).some((a) => fine.includes(a))) return null;
   if (file < 0) return ctx.input ? (ctx.input.exact ? code(ctx.input.text) : INLINE) : asks('it runs code entwine can\'t see'); // python - <<'EOF'
-  return scriptFile(args[file], ctx, shell);
+  const found = exists(full(args[file], ctx)) && !isDir(full(args[file], ctx)) ? '' : tries.find((end) => exists(full(args[file] + end, ctx))) ?? '';
+  return scriptFile(args[file] + found, ctx, shell);
 }
 
 const code = (text) => (DELETES.test(text) ? DELETE : ACTS.test(text) ? INLINE : null);
@@ -399,31 +479,40 @@ function stays(p, ctx) {
 function withoutText(base, args, ctx) {
   const skip = new Set();
   const after = (re) => args.forEach((a, i) => { if (re.test(a)) skip.add(i + 1); });
-  const first = () => skip.add(args.findIndex((a) => !a.startsWith('-')));
+  // only plain switches may stand before the letter: -trust is -t with its value
+  const takes = base === 'rg' ? /^(-[chHiInNoPsSuUvwxFlLabpqz0]*[ABCmgtTjMEr]|--(glob|type|type-not|max-count|context|after-context|before-context|replace))$/ : /^(-[EFGPivwxyczsonHhLlqbTUZarRI]*[ABCmdD]|--(max-count|context|after-context|before-context))$/;
+  const first = () => skip.add(args.findIndex((a, i) => !a.startsWith('-') && !(/grep$|^rg$/.test(base) && takes.test(args[i - 1] ?? ''))));
   const byFlag = /^(-[a-zA-Z]*e|--regexp|--expression)$/;
   if (['grep', 'egrep', 'fgrep', 'rg', 'sed'].includes(base)) {
     if (args.some((a) => byFlag.test(a))) after(byFlag);
     else if (!args.some((a) => /^(-[a-zA-Z]*[ef]|--regexp=|--expression=|--file|--type-list)/.test(a))) first();
   } else if (['awk', 'gawk', 'jq'].includes(base)) first();
   else if (base === 'findstr' && ctx.shell === 'cmd') args.forEach((a, i) => { if (/^\/c:/i.test(a)) skip.add(i); });
-  else if (base === 'git' && ['commit', 'tag', 'merge', 'stash', 'revert', 'log', 'grep'].includes(args[0])) {
+  else if (base === 'git' && ['commit', 'tag', 'merge', 'stash', 'revert', 'log', 'grep'].includes(args[firstOperand(args, ['-C'])])) {
     after(/^(-[a-zA-Z]*m|--message|--grep|--author|--format|-S|-G)$/);
-    args.forEach((a, i) => { if (/^--(message|grep|author|format|pretty)=/.test(a)) skip.add(i); });
+    args.forEach((a, i) => { if (/^--(message|grep|author|format|pretty)=|^-[aqsn]*m./.test(a)) skip.add(i); });
   }
   return args.filter((_, i) => !skip.has(i));
 }
 
 const PS_DRIVE = /^(env|hklm|hkcu|registry|cert|variable|function|alias|wsman):/i; // not files: settings, keys, variables
 
+/** Options that take a path, stuck to others before them: grep -nf/etc/passwd, make -sC../x. */
+const CLUSTERED = { grep: /^-[a-df-zA-Z0-9]*?f(.+)$/s, make: /^-[a-zA-Z]*?[Cf](.+)$/s };
+Object.assign(CLUSTERED, { egrep: CLUSTERED.grep, fgrep: CLUSTERED.grep, rg: CLUSTERED.grep, ninja: CLUSTERED.make });
+
 /** Every argument that names a path has to stay in the project. */
-function pathsStay(args, ctx) {
+function pathsStay(args, ctx, base = '') {
   for (const a of args) {
     if (ctx.shell === 'powershell' && PS_DRIVE.test(a.replace(/^-\w+:/, ''))) return OUTSIDE;
     if (/^file:/i.test(a)) return OUTSIDE;
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(a)) continue; // a URL
     if (ctx.shell === 'cmd' && /^\/[a-z?][a-z0-9:+-]*$/i.test(a)) continue; // dir /b
     const flag = a.startsWith('-');
-    const v = !flag ? a.replace(/^\w+=(?=~)/, '') : a.includes('=') ? a.slice(a.indexOf('=') + 1) : ctx.shell === 'powershell' && /^-\w+:/.test(a) ? a.slice(a.indexOf(':') + 1) : a.replace(/^-\w/, '');
+    const inCluster = CLUSTERED[base]?.exec(a)?.[1];
+    if (inCluster && !stays(inCluster, ctx)) return OUTSIDE;
+    const named = !flag ? a.replace(/^\w+=(?=~)/, '') : a.includes('=') ? a.slice(a.indexOf('=') + 1) : ctx.shell === 'powershell' && /^-\w+:/.test(a) ? a.slice(a.indexOf(':') + 1) : a.replace(/^-\w/, '');
+    const v = named.replace(/^@(?=~?[\\/]|\.\.[\\/]|[a-zA-Z]:[\\/])/, ''); // @file: read its arguments from there
     const isPath = /^[~\\/]|^[a-zA-Z]:|(^|[\\/])\.\.([\\/]|$)/.test(v) || (!flag && exists(full(v, ctx)));
     if (isPath && !stays(v, ctx)) return OUTSIDE;
   }
@@ -439,7 +528,7 @@ function writesTo(p, ctx, { appends = false } = {}) {
   if (!stays(p, ctx)) return OUTSIDE;
   if (guarded(p, ctx)) return SETTINGS;
   if (appends) return null;
-  const file = full(p, ctx); const key = WIN ? file.toLowerCase() : file;
+  const file = full(p, ctx); const key = ONE_CASE ? file.toLowerCase() : file;
   if (/[*?]/.test(p) || exists(file) || ctx.made?.has(key) || (ctx.moved && !path.isAbsolute(p))) return loss('it can overwrite a file');
   ctx.making?.add(key);
   return null;
@@ -471,10 +560,11 @@ function reviewWords(words, ctx) {
   }
   if (!known) return unknown(first);
   const own = known(args, ctx);
-  if (own?.loss) return pathsStay(withoutText(base, args, ctx), ctx) ? { ...own, outside: true } : own;
+  const strays = () => pathsStay(withoutText(base, args, ctx), ctx, base);
+  if (own?.loss) return strays() ? { ...own, outside: true } : own;
   if (TEXT_ONLY.has(base)) return own;
   const setting = MAKERS.includes(base) && operands(args).some((a) => guarded(a, ctx));
-  return pathsStay(withoutText(base, args, ctx), ctx) ?? (setting ? SETTINGS : own);
+  return strays() ?? (setting ? SETTINGS : own);
 }
 
 const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!']); // sh's, before a command

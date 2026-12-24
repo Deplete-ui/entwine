@@ -609,10 +609,10 @@ test('ui: the Activity view module is served and the sidebar has an Activity but
 test('engine: a work thread for an unknown agent is 400; for Grok without a key it is 409 and says why', async (t) => {
   const { e, post } = await workServer(t);
   assert.throws(() => e.newWorkThread('site', { agent: 'nobody' }), (err) => err.status === 400);
-  assert.throws(() => e.newWorkThread('site', { agent: 'grok' }), (err) => err.status === 409 && /xAI API key/.test(err.message));
+  assert.throws(() => e.newWorkThread('site', { agent: 'grok' }), (err) => err.status === 409 && /Grok isn't signed in/.test(err.message));
   const r = await post('/api/thread/new-work', { project: 'site', agent: 'grok' });
   assert.equal(r.status, 409);
-  assert.match(r.body, /xAI API key/);
+  assert.match(r.body, /Grok isn't signed in/);
   e.providers.grok.apiKey = 'xai-set-in-this-test';
   const ok = await post('/api/thread/new-work', { project: 'site', agent: 'grok' });
   assert.equal(ok.status, 200);
@@ -639,7 +639,7 @@ test('engine: new-work takes a list of agents and refuses an unknown, duplicate 
   for (const agents of [[], ['claude', 'claude'], ['claude', 'nobody']]) {
     assert.throws(() => e.newWorkThread('site', { agents }), (err) => err.status === 400, JSON.stringify(agents));
   }
-  assert.throws(() => e.newWorkThread('site', { agents: ['claude', 'grok'] }), (err) => err.status === 409 && /xAI API key/.test(err.message));
+  assert.throws(() => e.newWorkThread('site', { agents: ['claude', 'grok'] }), (err) => err.status === 409 && /Grok isn't signed in/.test(err.message));
   e.providers.grok.apiKey = 'xai-set-in-this-test';
   const r = await post('/api/thread/new-work', { project: 'site', agents: ['claude', 'grok'] });
   assert.equal(r.status, 200);

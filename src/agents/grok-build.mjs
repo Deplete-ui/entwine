@@ -207,6 +207,7 @@ export function runGrokBuildTask({
     const late = setTimeout(() => killTree(state.child, { group: true, platform }), goodbyeMs);
     await state.closed;
     clearTimeout(late);
+    if (platform !== 'win32') killTree(state.child, { group: true, platform }); // gone by itself, or crashed: what it started may still run
   }
 
   async function* events() {

@@ -76,7 +76,7 @@ export function handoffHtml(e) {
 export function chipsHtml({ members = [], lanes = {}, agents = [] } = {}) {
   return members.map((a) => {
     const l = lanes[a] ?? {}; const info = agents.find((x) => x.id === a);
-    const problem = l.problem ? (a === 'grok' ? 'no API key: add one in Settings' : l.problem) : (info && !info.available ? info.why : null);
+    const problem = l.problem ? (a === 'grok' ? 'not signed in: sign in with Grok in Settings' : l.problem) : (info && !info.available ? info.why : null);
     return `<span class="${esc(a)}"><b>${esc(info?.label ?? name(a))}</b>${esc(l.model || 'default model')}${problem ? ` · <span class="bad">${esc(problem)}</span>` : ''}</span>`;
   }).join('');
 }

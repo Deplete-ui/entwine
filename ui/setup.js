@@ -2,6 +2,10 @@
 // Everything shown is escaped; links open in the user's browser (the desktop app routes target=_blank there).
 
 import { esc } from './cards.js';
+
+/** An example folder, written the way this computer writes one. `home`: C:\Users\you, /Users/you or /home/you. */
+export const folderHint = (home, name = 'my-site') => ['', 'code', name].reduce((p, part) => (part ? `${p}${home.startsWith('/') ? '/' : '\\'}${part}` : p), home);
+
 const link = (href, text) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
 const mark = (ok) => `<span class="mark ${ok ? 'ok' : 'no'}" aria-label="${ok ? 'done' : 'not done'}">${ok ? '✓' : '✕'}</span>`;
 const fix = (part, linkText) => (part.ok ? '' : `<p class="fix">${esc(part.fix)} ${link(part.link, linkText)}</p>`);
@@ -31,13 +35,13 @@ export function grokHtml(g) {
   return `<p>Use your own Grok plan, with no API key.${g.key ? ' Until then Grok uses your xAI key.' : ''}</p>${note}<div class="row"><button type="button" data-grok-signin="1">Sign in with Grok</button></div>`;
 }
 
-function projectStep(p, canPickFolder) {
+function projectStep(p, canPickFolder, folder) {
   if (p.ok) {
     return step(true, 'A project folder', `<p>${esc(p.name)} <code>${esc(p.folder)}</code> <button type="button" class="ghost mini" data-change-folder="${esc(p.id)}">Change folder</button></p>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}`);
   }
   return step(false, 'A project folder', '<p>The folder Claude and Grok work in, like a website or an app you are building.</p>'
     + '<p class="note">They do normal work there by themselves and ask before anything risky. That is a good guess, not a sandbox: a script could do something it misses, so keep a backup of anything important.</p>'
-    + `<div class="row"><input id="setupProjFolder" type="text" placeholder="C:\\Users\\you\\code\\my-site" spellcheck="false" aria-label="Project folder">${canPickFolder ? '<button type="button" id="pickFolder" class="ghost">Choose…</button>' : ''}</div>`
+    + `<div class="row"><input id="setupProjFolder" type="text" placeholder="${esc(folder)}" spellcheck="false" aria-label="Project folder">${canPickFolder ? '<button type="button" id="pickFolder" class="ghost">Choose…</button>' : ''}</div>`
     + '<div class="row"><input id="setupProjName" type="text" placeholder="Name (my-site)" spellcheck="false" aria-label="Project name"><button type="button" id="setupCreateProject">Add project</button></div>'
     + '<p class="fix" id="setupProjErr" role="alert"></p>');
 }
@@ -45,9 +49,9 @@ function projectStep(p, canPickFolder) {
 /**
  * The setup screen.
  * @param {object} s GET /api/setup
- * @param {{ canPickFolder: boolean }} opts
+ * @param {{ canPickFolder: boolean, folder: string }} opts
  */
-export function setupHtml(s, { canPickFolder = false } = {}) {
+export function setupHtml(s, { canPickFolder = false, folder = folderHint('C:\\Users\\you') } = {}) {
   const claudeOk = s.claudeCli.ok && s.anthropicKey.ok;
   const claude = `<p>${s.claudeCli.ok ? `Claude Code ${esc(s.claudeCli.version)} ${mark(true)}` : ''}</p>${fix(s.claudeCli, 'Install Claude Code')}`
     + `<p>${s.anthropicKey.ok ? 'API key saved.' : esc(s.anthropicKey.fix)} ${s.anthropicKey.ok ? '' : link(s.anthropicKey.link, 'Get a key')}</p>${keyField('anthropic', 'sk-ant-…', s.anthropicKey.ok)}`;
@@ -65,7 +69,7 @@ export function setupHtml(s, { canPickFolder = false } = {}) {
     + step(claudeOk, 'Claude', claude, { optional: s.grok.ok && !claudeOk ? other : '' })
     + step(s.grok.ok, 'Grok', grok, { optional: claudeOk && !s.grok.ok ? other : '' })
     + step(s.cap.ok, 'A spending cap', cap, { optional: s.cap.ok || s.cap.needed ? '' : 'optional: your Grok plan isn\'t billed per use' })
-    + projectStep(s.project, canPickFolder)
+    + projectStep(s.project, canPickFolder, folder)
     + '</ol>'
     + (missing.length ? `<p class="needed">Still needed: ${esc(missing.join(', '))}.</p>` : '')
     + `<div class="actions"><button type="button" id="setupLater" class="ghost">${canChat && !s.ready ? 'Just chat for now' : 'Set up later'}</button><span class="grow"></span><button type="button" id="setupCheck" class="ghost">Check again</button><button type="button" id="setupDone" class="send"${s.ready ? '' : ' disabled'}>Start using entwine</button></div>`

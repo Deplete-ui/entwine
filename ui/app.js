@@ -7,7 +7,7 @@ import { sandboxHtml, windowsSetupHtml } from '/sandbox.js';
 import { AGENTS, LIVE, NAME, UNKNOWN, agentLive, chatHtml, dirLabel, memberStatus, money, tandem, workHtml, workMembers } from '/thread.js';
 import { patch } from '/patch.js';
 import { atToken, insertFile, filePickHtml, pickKey } from '/files.js';
-import { grokHtml, setupHtml, setupBannerHtml } from '/setup.js';
+import { grokHtml, folderHint, setupHtml, setupBannerHtml } from '/setup.js';
 import { updateBannerHtml } from '/update.js';
 import { shortcutFor, stepKey, shortcutsHtml } from '/keys.js';
 import { applyTheme, nextTheme, themeLabel } from '/theme.js';
@@ -94,6 +94,7 @@ import { activityHtml } from '/activity.js';
   on('busy', ({ busy, ...at }) => {
     Object.assign(S, { busy, busyIn: busy ? at : null });
     if (isHere(at)) S.thread ??= at.thread; // a new chat has a name once something is asked in it
+    if (busy && (isHere(at) || !S.session)) { S.notes = S.notes.filter((n) => n.bad); renderNotes(); } // what the last step said would sit under this one
     if (!busy && isHere(at)) { S.live = null; renderLive(); }
     queueSessions();
     renderBusy(); renderTrack();
@@ -444,6 +445,7 @@ import { activityHtml } from '/activity.js';
   document.addEventListener('click', (e) => { if (!e.target.closest('.workmenu, [data-work]')) closeWorkMenu(); });
   $('new').addEventListener('click', () => { openThread(S.project, null); $('input').focus(); });
   $('menu').addEventListener('click', () => document.body.classList.toggle('nav'));
+  $('main').addEventListener('pointerdown', (e) => { if (!e.target.closest('#menu')) document.body.classList.remove('nav'); }); // a narrow window's sidebar closes by a click beside it
 
   // ---- Activity: every agent and every approval across projects ------------------------------
   let actAv = []; let actTimer = null;
@@ -693,6 +695,10 @@ import { activityHtml } from '/activity.js';
   setInterval(loadUpdate, UPDATE_POLL_MS);
 
   // ---- first-run setup (Task 7) -------------------------------------------------------------
+  const MAC = /mac/i.test(navigator.platform);
+  const HOME = /win/i.test(navigator.platform) ? 'C:\\Users\\you' : MAC ? '/Users/you' : '/home/you';
+  $('projFolder').placeholder = folderHint(HOME, 'gainscape');
+  if (HOME.startsWith('/')) $('vault').placeholder = `${HOME}/Documents/Claude brain`;
   let setup = null; let setupOpen = false; let setupTimer = null;
   function renderSetup() {
     $('setup').hidden = !setupOpen;
@@ -700,7 +706,7 @@ import { activityHtml } from '/activity.js';
     if (setupOpen) {
       const typed = [...$('setup').querySelectorAll('input')].map((i) => [i.id, i.value]);
       const keyOpen = $('setup').querySelector('details')?.open;
-      $('setup').innerHTML = setupHtml(setup, { canPickFolder: setup.canPickFolder });
+      $('setup').innerHTML = setupHtml(setup, { canPickFolder: setup.canPickFolder, folder: folderHint(HOME) });
       for (const [id, value] of typed) if (value && $(id)) $(id).value = value; // saving one field doesn't empty the others
       if (keyOpen && $('setup').querySelector('details')) $('setup').querySelector('details').open = true;
     }
@@ -748,7 +754,6 @@ import { activityHtml } from '/activity.js';
   });
 
   // ---- keyboard shortcuts (ui/keys.js) --------------------------------------------------------
-  const MAC = /mac/i.test(navigator.platform);
   async function stepThread(dir) {
     const keys = [...$('sessions').querySelectorAll('.thr')].map((b) => `${b.dataset.project}/${b.dataset.thread}`);
     const key = stepKey(keys, steppingTo ?? `${S.project}/${S.thread}`, dir);
@@ -766,7 +771,7 @@ import { activityHtml } from '/activity.js';
     new: () => $('new').click(),
     next: () => stepThread(1),
     prev: () => stepThread(-1),
-    stop: () => { if (document.querySelector('.workmenu')) closeWorkMenu(); else if (!$('stop').hidden) $('stop').click(); },
+    stop: () => { if (document.querySelector('.workmenu')) closeWorkMenu(); else if (document.body.classList.contains('nav')) document.body.classList.remove('nav'); else if (!$('stop').hidden) $('stop').click(); },
     diff: () => toggleDiff(),
     models: () => { $('settingsBtn').click(); $('claudeModel').focus(); },
     settings: () => $('settingsBtn').click(),

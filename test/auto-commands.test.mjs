@@ -18,7 +18,7 @@ put('.git/config', '');
 put('ok.js', 'console.log(1)'); put('ok.py', 'print(1)');
 put('build.sh', '#!/bin/sh\nset -e\nrm -rf dist\nif [ -n "$CI" ]; then\n  npm run build -- --mode "$MODE"\nfi\necho "done"\n');
 put('wipe.sh', 'if [ -f "$1" ]; then\n  rm b.txt\nfi\n'); put('w.bat', '@echo off\r\ndel b.txt\r\n');
-put('package.json', JSON.stringify({ scripts: { test: 'node --test', build: 'vite build', lint: 'eslint .', dev: 'vite', typecheck: 'tsc --noEmit', format: 'prettier --write .', wipe: 'rm -rf src', e2e: 'playwright test', 'build:prod': 'cross-env NODE_ENV=production webpack', start: 'node ok.js', check: 'npm run lint && npm run typecheck' } }));
+put('package.json', JSON.stringify({ scripts: { test: 'node --test', build: 'vite build', lint: 'eslint .', dev: 'vite', typecheck: 'tsc --noEmit', format: 'prettier --write .', wipe: 'rm -rf src', e2e: 'playwright test', 'build:prod': 'cross-env NODE_ENV=production webpack', start: 'node ok.js', check: 'npm run lint && npm run typecheck', unit: 'node --import ./setup.mjs --test', 'unit:odd': 'node --import ./setup.mjs ok.js' } }));
 test.after(() => fs.rmSync(top, { recursive: true, force: true }));
 
 const why = (command, shell) => reviewCall({ tool: shell === 'powershell' ? 'PowerShell' : 'Bash', input: { command }, cwd: root, shell });
@@ -532,6 +532,51 @@ const ASKS = {
 };
 for (const [shell, list] of Object.entries(RUNS)) for (const c of list) test(`auto (${shell}) runs: ${JSON.stringify(c)}`, () => assert.equal(why(c, shell), null));
 for (const [shell, list] of Object.entries(ASKS)) for (const c of list) test(`auto (${shell}) asks: ${JSON.stringify(c)}`, () => assert.ok(why(c, shell), 'it would run without asking'));
+
+// From an outside audit: commands that hid a deletion or a path outside, and plain ones that were stopped.
+test('auto: a program that runs other code or commands is judged by what it runs', () => {
+  put('evil.mjs', "import fs from 'node:fs'; fs.rmSync('src', { recursive: true })"); put('fine.mjs', 'console.log(1)'); put('evil.py', "import shutil; shutil.rmtree('src')");
+  for (const c of [
+    "tsx -e \"require('fs').rmSync('.')\"", "ts-node -e \"require('child_process').execSync('rm -rf .')\"", "npx tsx -e \"require('fs').rmSync('.')\"", 'tsx evil.mjs', 'tsx watch evil.mjs', 'ts-node -P package.json evil.mjs',
+    'timeout .5 rm -rf .', 'timeout +5 rm -rf .', 'timeout inf rm -rf .', 'timeout 0x5 rm -rf .', 'timeout -k 5 10 rm -rf .', 'timeout -s KILL .5 rm -rf .', 'timeout --what 5 ls',
+    'node --test -r ./evil.mjs', 'node --test --import ./evil.mjs', 'node --check --require ./evil.mjs', 'node --test --import=./evil.mjs', 'node -r ./evil.mjs ok.js', 'node --test --import some-package', 'node --test --test-global-setup=./evil.mjs', 'node -C package.json evil.mjs',
+    'cmake -E rm -rf .', 'cmake -E remove_directory src', 'cmake -E env rm -rf .', 'cmake -P wipe.cmake', "make --eval='$(shell rm -rf src)'", "rake -e 'rm_rf 1'",
+    'c8 rm -rf src', 'npx c8 -r text rm -rf src', 'nyc node evil.mjs', 'coverage run evil.py', 'python -m coverage run evil.py', 'yarn run rimraf src', 'bun run evil.mjs', 'yarn run nothing-here',
+  ]) assert.ok(why(c, 'sh'), `it would run without asking: ${c}`);
+  for (const c of [
+    'tsx fine.mjs', 'npx tsx watch fine.mjs', 'ts-node -P package.json fine.mjs', 'tsx --test', 'timeout 1.5m npm test', 'timeout -k 5 60 npm test', 'timeout --signal=KILL 60s npm test', 'timeout 5',
+    'node --import ./fine.mjs --test', 'node --import=./fine.mjs --test', 'node --import tsx --test', 'node -r dotenv/config ok.js', 'node --test --test-reporter spec', 'node --test-name-pattern x --test',
+    'cmake -B build', 'cmake --build build', 'cmake -E echo hi', 'make -j4 test', 'c8 npm test', 'c8 --reporter text npm test', 'c8 report', 'coverage run -m pytest', 'coverage run --branch ok.py', 'coverage html', 'yarn run build', 'yarn run eslint .', 'bun run fine.mjs',
+  ]) assert.equal(why(c, 'sh'), null, c);
+});
+
+test('auto: options with a value of their own hide neither the script nor the path after them', () => {
+  put('src/index.ts', 'console.log(1)'); put('src/gone.ts', "fs.rmSync('x')"); put('.coveragerc', '');
+  for (const c of ['rg -trust foo /etc/passwd', 'rg -tdart x ../outside', 'rg -tr x /etc', 'grep -dskip foo /etc/passwd', 'rg -g x foo /etc/passwd',
+    'coverage run --rcfile .coveragerc evil.py', 'python -m coverage run --data-file a.txt evil.py', 'coverage run --include ok.py evil.py', 'coverage run --source src -m nothing',
+    'nyc --require ./evil.mjs mocha', 'nyc -e .ts rm -rf src', 'c8 --config a.txt rm -rf src', 'tsx src/gone', 'cmake -E time rm -rf src', 'yarn run node evil.mjs', 'yarn run rm -rf src', 'node --import @someone/thing --test']) assert.ok(why(c, 'sh'), `it would run without asking: ${c}`);
+  for (const c of ['rg -trust /api/x src', 'rg -it js /api/x src', 'coverage run --source src -m pytest', 'python -m coverage run --source . -m pytest', 'coverage run --omit "tests/*" -m pytest',
+    'nyc --extension .ts mocha', 'nyc -e .ts mocha', 'nyc --require ts-node/register mocha', 'c8 --config .c8rc.json npm test', 'ts-node -r tsconfig-paths/register src/index.ts', 'node --test --import global-jsdom/register', 'node --import @swc-node/register/esm-register ok.js',
+    'tsx src/index', 'ts-node --transpiler ts-node/transpilers/swc src/index.ts', 'cmake -E touch a.stamp', 'cmake -E time npm test', 'cmake -E sha256sum a.txt', 'yarn run node ok.js', 'bun run --filter web build']) assert.equal(why(c, 'sh'), null, c);
+});
+
+test('auto: a project\'s own test script may have a setup file that clears up after itself', () => {
+  put('setup.mjs', "import fs from 'node:fs'; process.on('exit', () => fs.rmSync('tmp', { recursive: true }))");
+  assert.equal(why('npm run unit', 'sh'), null);
+  assert.ok(why('npm run unit:odd', 'sh'));
+  assert.ok(why('node --import ./setup.mjs --test', 'sh'));
+});
+
+test('auto: a path outside is seen inside a cluster of options and behind an @', () => {
+  for (const c of ['grep -nf/etc/passwd a.txt', 'grep -f../outside/x a.txt', 'make -sC../outside', 'curl -w @/etc/passwd https://example.com', 'curl -w@a.txt https://example.com', "curl -w '%output{a.txt}x' https://example.com", 'gcc @/etc/passwd']) assert.ok(why(c, 'sh'), `it would run without asking: ${c}`);
+  for (const c of ['gcc -Isrc/include -Lsrc/lib src/app.js', 'grep -nfa.txt b.txt', 'make -Csub', 'git show @~2', 'git diff @..']) assert.equal(why(c, 'sh'), null, c);
+});
+
+test('auto: everyday commands with a pattern or message like a path, and plain look-ups, run', () => {
+  for (const c of ['grep -C 3 "/api/users" a.txt', 'grep -nA 2 "/api/users" a.txt', 'rg -A 2 "/api/users" a.txt', "rg -g '*.js' /api/users", 'git --no-pager commit -m "/api/users fix"', 'git -C sub commit -m "/api fix"', 'git commit -am/api/users',
+    'curl --max-time=5 http://localhost:3000', 'curl -m5 http://localhost:3000', "curl -so /dev/null -w '%{http_code}' http://localhost:3000", 'curl -XGET http://localhost:3000', 'gh status', 'gh -R owner/repo pr view 123', 'gh pr -R owner/repo list', 'gh run watch 5', 'gh --version']) assert.equal(why(c, 'sh'), null, c);
+  for (const c of ['grep -C 3 x /etc/passwd', 'git -C ../outside commit -m x', 'gh pr --repo view merge 12', 'gh pr merge 1', 'gh api -X DELETE x', 'curl -XPOST http://localhost:3000', 'curl -so a.txt http://localhost:3000', 'curl --output=a.txt http://localhost:3000', 'curl -H@a.txt http://localhost:3000']) assert.ok(why(c, 'sh'), `it would run without asking: ${c}`);
+});
 
 test('auto: a file fed into itself, which grows until the disk is full, asks', () => {
   for (const c of ['tee -a a.txt < a.txt', 'cat *.txt | tee -a a.txt', 'cat ./a.txt | sort >> src/../a.txt']) assert.match(why(c, 'sh') ?? '', /disk/, c);

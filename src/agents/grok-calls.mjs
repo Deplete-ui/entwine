@@ -34,6 +34,7 @@ const CALLS = {
 const BY_NAME = {
   read_file: 'ReadFile', list_dir: 'ListDir', grep: 'Grep', write: 'Write', search_replace: 'SearchReplace', run_terminal_command: 'Bash', monitor: 'Monitor',
   get_command_or_subagent_output: 'TaskOutput', kill_command_or_subagent: 'KillTask', spawn_subagent: 'Task', todo_write: 'TodoWrite', search_tool: 'SearchTool', use_tool: 'UseTool', web_search: 'WebSearch', web_fetch: 'WebFetch',
+  apply_patch: 'ApplyPatch', hashline_edit: 'HashlineEdit', mcp_tool: 'MCPTool',
 };
 /** Calls that change something. One that ran without entwine being asked means the asking doesn't work, and the run stops. */
 const CHANGES = new Set(['Bash', 'Monitor', 'Write', 'SearchReplace', 'ApplyPatch', 'HashlineEdit', 'UseTool', 'MCPTool', 'Dynamic']);

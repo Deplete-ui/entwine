@@ -136,7 +136,7 @@ test('cards: a work thread shows a chip for each member, including agents beyond
   assert.match(html, /<b>Gemini<\/b>default model · <span class="bad">no &lt;gemini&gt; CLI<\/span>/);
   assert.doesNotMatch(html, /Grok/);
   const grok = chipsHtml({ members: ['grok'], lanes: { grok: { model: 'grok-4', problem: 'missing key' } }, agents: [] });
-  assert.match(grok, /no API key: add one in Settings/);
+  assert.match(grok, /not signed in: sign in with Grok in Settings/);
 });
 
 test('cards: a hand-off whose diff could not be read says so', () => {

@@ -220,7 +220,7 @@ function slug(name) {
 }
 
 function checkFolder(folder) {
-  if (!folder || !path.isAbsolute(String(folder))) throw new WorkspaceError(400, 'the folder must be a full path, like C:\\Users\\you\\code\\app');
+  if (!folder || !path.isAbsolute(String(folder))) throw new WorkspaceError(400, `the folder must be a full path, like ${process.platform === 'win32' ? 'C:\\Users\\you\\code\\app' : '/home/you/code/app'}`);
   if (!isDir(String(folder))) throw new WorkspaceError(400, `no folder at ${folder}`);
 }
 

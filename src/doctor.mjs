@@ -66,6 +66,8 @@ function checkKey({ say, keychain, baseUrl, grokModel }) {
   const key = describeKey(resolved.value ?? undefined);
   say(key.ok, `${key.line}${resolved.source ? ` (from ${resolved.source === 'env' ? 'the XAI_API_KEY env var, an explicit override' : 'the OS keychain'})` : ' (store one with: entwine key set xai)'}`);
 
+  if (!resolved.value) { say(null, 'Grok needs one of the two: sign in to Grok in the app and use your plan, or an xAI key from console.x.ai.'); return false; }
+
   const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
   const routes = hasProxy ? [['direct', false], ['via proxy', true]] : [['direct', false]];
   let models = null;

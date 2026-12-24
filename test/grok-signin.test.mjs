@@ -190,6 +190,17 @@ test('the screens: sign in first, the key as the other way; everything shown is 
   assert.match(setupHtml(s), /isn't billed per use|isn&#39;t billed per use/);
 });
 
+test('doctor: with neither a plan nor a key, it says so and asks xAI nothing', () => {
+  const saved = process.env.XAI_API_KEY; delete process.env.XAI_API_KEY;
+  let said = '';
+  try {
+    runDoctor({ grokModel: 'grok-4.7', grok: { why: () => 'not signed in', bin: null }, claude: { command: process.execPath, prefix: [], env: {}, path: 'node', source: 'test' }, out: { write: (t) => { said += t; } }, keychain: keychain() });
+  } finally { if (saved !== undefined) process.env.XAI_API_KEY = saved; }
+  assert.match(said, /XAI_API_KEY: not set/);
+  assert.match(said, /sign in to Grok/);
+  assert.doesNotMatch(said, /\/models|the key is wrong/);
+});
+
 test('doctor: signed in to the plan, no xAI key is asked for', () => {
   let said = '';
   const s = { why: () => null, bin: '/g/grok' };

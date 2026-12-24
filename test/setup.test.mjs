@@ -10,7 +10,7 @@ import { evaluateSetup, DEFAULT_CAP_USD, LINKS } from '../src/setup.mjs';
 import { Engine } from '../src/engine.mjs';
 import { startServer } from '../src/server.mjs';
 import { MockProvider } from '../src/providers/mock.mjs';
-import { setupHtml, setupBannerHtml } from '../ui/setup.js';
+import { folderHint, setupHtml, setupBannerHtml } from '../ui/setup.js';
 import { updateBannerHtml } from '../ui/update.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-setup-'));
@@ -137,6 +137,8 @@ test('setup: the screen shows each check with its fix and link, all escaped, and
   const noProject = evaluateSetup({ ...base, project: null });
   assert.doesNotMatch(setupHtml(noProject, { canPickFolder: false }), /id="pickFolder"/);
   assert.match(setupHtml(noProject, { canPickFolder: true }), /id="pickFolder"/);
+  assert.match(setupHtml(noProject), /placeholder="C:\\Users\\you\\code\\my-site"/);
+  assert.match(setupHtml(noProject, { folder: folderHint('/home/you') }), /placeholder="\/home\/you\/code\/my-site"/);
   const ok = setupHtml(evaluateSetup(base), { canPickFolder: false });
   assert.doesNotMatch(ok.match(/<button[^>]*id="setupDone"[^>]*>/)[0], /disabled/);
 });

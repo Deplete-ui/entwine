@@ -16,6 +16,7 @@ import { Engine } from '../src/engine.mjs';
 import { ClaudeCodeProvider } from '../src/providers/claude-code.mjs';
 import { MockProvider } from '../src/providers/mock.mjs';
 import { XaiProvider } from '../src/providers/xai.mjs';
+import { Transcript } from '../src/transcript.mjs';
 import { Workspace } from '../src/workspace.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-hard-'));
@@ -251,4 +252,11 @@ test('undo: a record that can\'t be written doesn\'t end the run it is about', (
   store.save(run, file);
   fs.writeFileSync(path.join(dir, run, 'files.json'), 'not json');
   assert.doesNotThrow(() => store.seal(run, file));
+});
+
+test('two terminal runs started in the same second get a transcript each', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'entwine-same-'));
+  const files = new Set();
+  for (let i = 0; i < 3; i++) { const f = Transcript.defaultFile(dir); files.add(f); fs.writeFileSync(f, ''); }
+  assert.equal(files.size, 3);
 });

@@ -90,6 +90,17 @@ test('grok on a plan: a crash ends the run even when something it started still 
   assert.ok(Date.now() - from < 6000, 'not only once that ends');
 });
 
+test('grok on a plan: what it started ends with it, also when it crashed', { skip: process.platform === 'win32' && 'no process groups' }, async () => {
+  const running = (pid) => { try { process.kill(pid, 0); return !/^State:\s*Z/m.test(process.platform === 'linux' ? fs.readFileSync(`/proc/${pid}/status`, 'utf8') : ''); } catch { return false; } };
+  for (const last of [{ crash: true }, { say: 'done' }]) {
+    const file = path.join(tmp(), 'pid');
+    await run([{ starts: file }, last]);
+    const pid = Number(fs.readFileSync(file, 'utf8'));
+    for (let i = 0; i < 80 && running(pid); i++) await new Promise((r) => { setTimeout(r, 50); });
+    assert.equal(running(pid), false, JSON.stringify(last));
+  }
+});
+
 test('grok on a plan: stopped while it starts, it is given no task and asks nothing', async () => {
   const log = path.join(tmp(), 'log'); const start = fakeGrok({ steps: [{ say: 'ok' }] }, log);
   const h = runGrokBuildTask({ cwd: tmp(), runs: tmp(), bin: 'grok', prompt: 'x', ask: allow, goodbyeMs: 1500, spawnFn: (...a) => { const child = start(...a); child.stdout.once('data', () => h.stop()); return child; } });

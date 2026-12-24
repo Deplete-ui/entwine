@@ -83,6 +83,7 @@ async function agent(plan, log) {
       if (step.tool && !(await call(sessionId, step.tool))) return { stopReason: 'cancelled' };
       if (step.hang) await new Promise((r) => { cancelled = r; });
       if (step.leave) spawn(process.execPath, ['-e', 'setTimeout(()=>{},8000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }).unref(); // holds the pipes
+      if (step.starts) { const c = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], { stdio: 'ignore' }); c.unref(); fs.writeFileSync(step.starts, String(c.pid)); } // in its own process group
       if (step.crash) process.exit(3);
       if (step.fail) throw step.fail;
       if (step.stop) return { stopReason: step.stop };

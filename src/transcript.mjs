@@ -39,7 +39,10 @@ export class Transcript extends EventEmitter {
 
   static defaultFile(dir = path.join(defaultHome(), 'sessions')) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    return path.join(dir, `${stamp}.jsonl`);
+    const taken = (n) => path.join(dir, `${stamp}${n ? `-${n + 1}` : ''}.jsonl`);
+    let n = 0;
+    while (fs.existsSync(taken(n))) n++; // two started in the same second
+    return taken(n);
   }
 
   /** Public append: user and model turns only. */

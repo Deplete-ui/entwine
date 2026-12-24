@@ -11,7 +11,7 @@ const SECRET_ENV = /^(XAI_|ENTWINE_|DUET_|ANTHROPIC_|CLAUDE_CODE_OAUTH)|GROK/i; 
 /**
  * Kill `child` and everything it started: taskkill /T /F on Windows; elsewhere SIGTERM to its
  * process group when it leads one (`group`), then SIGKILL to the group once `graceMs` passes;
- * else SIGTERM to the child.
+ * else the same to the child alone.
  */
 export function killTree(child, { spawnFn = spawn, platform = process.platform, group = false, killFn = process.kill, graceMs = KILL_GRACE_MS } = {}) {
   if (!child?.pid) return;
@@ -28,6 +28,7 @@ export function killTree(child, { spawnFn = spawn, platform = process.platform, 
     } catch { /* not a group leader any more: fall through */ }
   }
   child.kill('SIGTERM');
+  setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, graceMs).unref?.();
 }
 
 /**

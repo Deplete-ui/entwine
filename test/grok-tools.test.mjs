@@ -205,7 +205,8 @@ test('command: the env carries no keys', () => {
 test('command: the command itself sees no keys', async () => {
   process.env.XAI_API_KEY_TEST_ONLY = 'leak';
   try {
-    const r = await runCommand({ cwd: root(), command: `${NODE} -e "console.log(Object.keys(process.env).filter(k=>/XAI|GROK|ENTWINE|ANTHROPIC/i.test(k)).join(',')||'none')"` });
+    // npm test itself sets npm_package_bin_entwine, and some computers have names of their own like it: neither is a key
+    const r = await runCommand({ cwd: root(), command: `${NODE} -e "console.log(Object.keys(process.env).filter(k=>/^(XAI|ENTWINE|ANTHROPIC)_|GROK/i.test(k)).join(',')||'none')"` });
     assert.equal(r.text.trim(), 'none');
   } finally { delete process.env.XAI_API_KEY_TEST_ONLY; }
 });
@@ -304,6 +305,17 @@ test('command: off Windows, a group kill is forced with SIGKILL once the grace p
   assert.deepEqual(sent, [[-77, 'SIGTERM']]);
   await new Promise((r) => setTimeout(r, 60));
   assert.deepEqual(sent, [[-77, 'SIGTERM'], [-77, 'SIGKILL']]);
+});
+
+test('command: off Windows, a program that ignores SIGTERM is forced too, and one that ended is left alone', async () => {
+  const stop = async (after) => {
+    const sent = []; const child = { pid: 77, exitCode: null, signalCode: null, kill: (s) => { sent.push(s); Object.assign(child, after); } };
+    killTree(child, { platform: 'linux', graceMs: 20 });
+    await new Promise((r) => setTimeout(r, 60));
+    return sent;
+  };
+  assert.deepEqual(await stop({}), ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(await stop({ signalCode: 'SIGTERM' }), ['SIGTERM']);
 });
 
 test('tools: Read of a file that is one 600 MB line is bounded and never throws (readline would buffer the whole line)', async () => {
