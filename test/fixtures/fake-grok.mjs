@@ -15,10 +15,11 @@ export const readLog = (file) => fs.readFileSync(file, 'utf8').trim().split('\n'
 /** One tool step; `more` can set ask, from, output, status, run. */
 export const tool = (variant, input, more = {}) => ({ tool: { variant, input, ...more } });
 
-if (process.argv[1] === HERE) await main();
+// Only when a test starts it: `node --test` also runs every file in this folder by itself.
+if (process.argv[1] === HERE && process.env.FAKE_GROK) await main();
 
 async function main() {
-  const plan = JSON.parse(process.env.FAKE_GROK || '{}');
+  const plan = JSON.parse(process.env.FAKE_GROK);
   const [command] = process.argv.slice(2);
   const log = (o) => { if (process.env.FAKE_GROK_LOG) fs.appendFileSync(process.env.FAKE_GROK_LOG, `${JSON.stringify(o)}\n`); };
   log({ args: process.argv.slice(2), cwd: process.cwd(), env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(XAI|GROK|ANTHROPIC|ENTWINE)_/.test(k))) });
